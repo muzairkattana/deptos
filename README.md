@@ -19,3 +19,4 @@ View your app in AI Studio: https://ai.studio/apps/143dc81f-a48c-40e8-97ae-2a356
 3. Run the app:
    `npm run dev`
 "# deptos" 
+"# deptos" 

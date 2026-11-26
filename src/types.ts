@@ -1,0 +1,314 @@
+export type TabId = 'home' | 'forms' | 'records' | 'tools' | 'settings';
+
+export type WorkspaceRole = 'Admin' | 'Coordinator' | 'Viewer';
+
+export type FieldType =
+  | 'text'
+  | 'number'
+  | 'email'
+  | 'phone'
+  | 'dropdown'
+  | 'radio'
+  | 'date'
+  | 'file'
+  | 'location';
+
+export interface FormField {
+  id: string;
+  label: string;
+  type: FieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+export type AnnouncementTone = 'formal' | 'friendly' | 'urgent';
+
+export type FormLifecycleStatus = 'Active' | 'Paused' | 'Closed' | 'Draft';
+
+export type CertificateFieldKey =
+  | 'participantName'
+  | 'regNo'
+  | 'eventTitle'
+  | 'dateIssued'
+  | 'certificateId'
+  | 'qrCode';
+
+export interface CertificateFieldLayout {
+  key: CertificateFieldKey;
+  label: string;
+  enabled: boolean;
+  /** Horizontal center/anchor position as percentage (0-100) of certificate width */
+  x: number;
+  /** Vertical anchor position as percentage (0-100) of certificate height */
+  y: number;
+  /** Maximum bounding box width as percentage (10-95) of certificate width */
+  maxWidth: number;
+  /** Base font size in px on 1600px reference canvas (or QR width in px when key==='qrCode') */
+  fontSize: number;
+  fontFamily: 'Georgia, serif' | '"Plus Jakarta Sans", sans-serif' | '"DM Sans", sans-serif' | '"JetBrains Mono", monospace';
+  fontWeight: '400' | '600' | '700' | '800';
+  color: string;
+  align: 'left' | 'center' | 'right';
+}
+
+export interface CertificateConfig {
+  enabled: boolean;
+  autoSendOnSubmit: boolean;
+  templateDataUrl: string;
+  nameFieldId: string;
+  regFieldId: string;
+  emailFieldId: string;
+  emailSubject: string;
+  emailBody: string;
+  fields: CertificateFieldLayout[];
+}
+
+export interface DeptForm {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  status: FormLifecycleStatus;
+  deadline: string;
+  openAt?: string;
+  closeAt?: string;
+  maxResponses?: number | null;
+  closedMessage?: string;
+  preventDuplicates?: boolean;
+  venue: string;
+  venueMapUrl?: string;
+  venueLatLng?: { lat: number; lng: number };
+  createdAt: string;
+  fields: FormField[];
+  announcements: Record<AnnouncementTone, string>;
+  certificateConfig?: CertificateConfig;
+  googleFormUrl?: string;
+  googleSheetUrl?: string;
+  googleFormId?: string;
+  googleSheetId?: string;
+  isSample?: boolean;
+}
+
+export type RecordStatus = 'Verified' | 'Pending' | 'Flagged';
+
+export type CertificateDeliveryStatus = 'Sent' | 'Pending' | 'Failed' | 'Not Enabled';
+
+export interface RecordAttachment {
+  id: string;
+  name: string;
+  dataUrl: string;
+  kind: 'photo' | 'screenshot' | 'document';
+  uploadedAt: string;
+}
+
+export interface FormRecord {
+  id: string;
+  formId: string;
+  submittedAt: string;
+  status: RecordStatus;
+  syncState: 'Synced' | 'Local Only' | 'Sync Pending';
+  data: Record<string, string>;
+  notes?: string;
+  attachments?: RecordAttachment[];
+  verificationCode?: string;
+  lastEmailSentAt?: string;
+  lastEmailRecipient?: string;
+  certificateStatus?: CertificateDeliveryStatus;
+  certificateId?: string;
+  certificateSentAt?: string;
+  certificateError?: string;
+  externalResponseId?: string;
+  source?: 'local' | 'public-link' | 'google-form' | 'scanner';
+  isSample?: boolean;
+}
+
+export type ContactCategory = 'Faculty' | 'Class Rep (CR)' | 'Student Committee' | 'Admin Staff';
+
+export interface DeptContact {
+  id: string;
+  name: string;
+  role: string;
+  category: ContactCategory;
+  semester?: string;
+  section?: string;
+  whatsapp: string;
+  email: string;
+  chatHandle?: string;
+  isSample?: boolean;
+}
+
+export type NoteColor = 'white' | 'sage' | 'amber' | 'sky' | 'rose';
+
+export interface NoteChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface DeptNote {
+  id: string;
+  title: string;
+  content: string;
+  color: NoteColor;
+  pinned: boolean;
+  dueDate?: string;
+  checklist: NoteChecklistItem[];
+  updatedAt: string;
+  isSample?: boolean;
+}
+
+export interface GroundedPlace {
+  title: string;
+  uri: string;
+  reviewSnippets?: string[];
+  lat?: number;
+  lng?: number;
+}
+
+export interface WorkspaceMember {
+  id: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  addedAt: string;
+}
+
+export type ExternalConnectorType =
+  | 'none'
+  | 'apps_script'
+  | 'webhook'
+  | 'firebase_rest'
+  | 'supabase_rest';
+
+export interface DeptSettings {
+  departmentName: string;
+  universityName: string;
+  universityShortName?: string;
+  tagline: string;
+  address: string;
+  adminName: string;
+  adminTitle: string;
+  hodName: string;
+  hodTitle: string;
+  refPrefix: string;
+  universityLogoDataUrl: string;
+  logoDataUrl: string;
+  officialStampDataUrl: string;
+  authorizedSignatureDataUrl: string;
+  autoMatchThemeToLogo: boolean;
+  extractedLogoColor?: string;
+  appsScriptUrl: string;
+  externalConnectorType: ExternalConnectorType;
+  externalEndpointUrl: string;
+  externalAuthHeader?: string;
+  enableMapsConnector: boolean;
+  enableContactsSync: boolean;
+  enableChatDispatch: boolean;
+  enableDriveAutoBackup: boolean;
+  highThinkingDefault: boolean;
+  voiceLanguage: 'Auto-Detect' | 'English' | 'Urdu';
+  defaultPostSignature: string;
+  aiConciseness: 'concise' | 'balanced' | 'detailed';
+  autoDuplicateCheck: boolean;
+  adminPin: string;
+  pinHash?: string;
+  pinSalt?: string;
+  pinLockEnabled: boolean;
+  biometricLockEnabled?: boolean;
+  biometricCredentialId?: string;
+  biometricEnrolledAt?: string;
+  autoLockOnLaunch?: boolean;
+  tableDensity: 'comfortable' | 'compact';
+  defaultLandingTab: TabId;
+  accentColor: string;
+  members: WorkspaceMember[];
+}
+
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  recoveryCodeHash: string;
+  workspaceId: string;
+  role: WorkspaceRole;
+  createdAt: string;
+}
+
+export interface WorkspaceAccount {
+  id: string;
+  name: string;
+  departmentName: string;
+  ownerEmail: string;
+  isDemo?: boolean;
+  createdAt: string;
+}
+
+export interface WorkspaceSession {
+  userId: string;
+  workspaceId: string;
+  email: string;
+  fullName: string;
+  role: WorkspaceRole;
+  isDemo?: boolean;
+  signedInAt: string;
+}
+
+export interface WorkspacePersistedData {
+  workspaceId: string;
+  forms: DeptForm[];
+  records: FormRecord[];
+  contacts: DeptContact[];
+  notes: DeptNote[];
+  settings: DeptSettings;
+  updatedAt: string;
+}
+
+export interface CopilotAction {
+  type:
+    | 'create_form'
+    | 'update_form_status'
+    | 'update_form_limit'
+    | 'filter_records'
+    | 'navigate';
+  label: string;
+  payload: Record<string, unknown>;
+}
+
+export interface CopilotMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  highThinking?: boolean;
+  executedActions?: string[];
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  type: 'success' | 'info' | 'warning' | 'error';
+  undoAction?: () => void;
+}
+
+export interface AppStateBackup {
+  version: number;
+  exportedAt: string;
+  workspaceName?: string;
+  forms: DeptForm[];
+  records: FormRecord[];
+  contacts: DeptContact[];
+  notes: DeptNote[];
+  settings: DeptSettings;
+}
+
+export interface ExternalRecordFilter {
+  formId?: string;
+  certificateFilter?: 'All' | CertificateDeliveryStatus;
+  statusFilter?: 'All' | RecordStatus;
+  search?: string;
+  duplicatesOnly?: boolean;
+  explanation?: string;
+}

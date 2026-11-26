@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no"
+    />
+    <script>
+      (function () {
+        try {
+          var desc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          if (desc && desc.get && !desc.set && desc.configurable) {
+            Object.defineProperty(window, 'fetch', {
+              get: desc.get,
+              set: function () {},
+              configurable: true,
+              enumerable: desc.enumerable,
+            });
+          }
+        } catch (e) {}
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            var filename = (event && event.filename) || '';
+            var msg = (event && event.message) || '';
+            var stack = (event && event.error && event.error.stack) || '';
+            var fromExtension =
+              filename.indexOf('chrome-extension://') === 0 ||
+              (stack.indexOf('chrome-extension://') !== -1 &&
+                msg.indexOf('Cannot set property fetch') !== -1);
+            if (fromExtension) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <title>UETM — University &amp; Department AI Operations Suite</title>
+    <link id="dynamic-manifest" rel="manifest" href="/manifest.json" />
+    <link id="dynamic-favicon" rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link id="dynamic-apple-icon" rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#1B3B8C" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta id="dynamic-apple-title" name="apple-mobile-web-app-title" content="UETM" />
+    <meta
+      name="description"
+      content="Multi-tenant installable AI-powered management app for universities, departments, societies, and organizations."
+    />
+    <meta property="og:title" content="UETM — University & Department AI Operations Suite" />
+    <meta
+      property="og:description"
+      content="Multi-tenant installable AI-powered management app for universities, departments, societies, and organizations."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[var(--brand-soft-bg)] selection:text-[#0F172A]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

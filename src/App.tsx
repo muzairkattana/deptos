@@ -1758,10 +1758,10 @@ export default function App() {
         Skip to main content
       </a>
       <div className="min-h-screen text-[#0F172A] app-shell-layout">
-        {/* Desktop Left Side Menu Bar — Matches Mobile Bottom Dock Design (Circulating Orbit Border + Rounded Pills, Scrolls Naturally) */}
+        {/* Fixed Desktop Left Side Menu Bar — Matches Mobile Bottom Dock Design (Circulating Orbit Border + Rounded Pills) */}
         <aside
           data-testid="desktop-sidebar"
-          className="desktop-left-nav z-20"
+          className="desktop-left-nav"
         >
           <div className="dock-orbit-frame dock-orbit-frame-sidebar">
             <div className="dock-orbit-surface flex flex-col overflow-hidden">
@@ -1903,7 +1903,7 @@ export default function App() {
         </aside>
 
         {/* Main Column */}
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 desktop-main-column">
           {/* Sticky Top Header (Clean 3-zone contract aligned to main workspace grid) */}
           <header className="sticky top-0 z-30 pt-safe bg-white/85 backdrop-blur-xl border-b border-slate-200/75">
             <div className="w-full max-w-[1360px] mx-auto h-16 px-5 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-6">

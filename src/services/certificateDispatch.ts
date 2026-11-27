@@ -3,6 +3,7 @@ import { encodeUtf8ToBase64Url, extractRecordEmail } from '../utils/deptLogic';
 import {
   createDefaultCertificateConfig,
   generateCertificateBundle,
+  normalizeCertificateConfig,
 } from '../utils/certificateEngine';
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
 
@@ -67,7 +68,9 @@ export async function dispatchParticipantCertificate(params: {
   overrideEmail?: string;
 }): Promise<CertificateDispatchResult> {
   const { form, record, settings, origin, overrideEmail } = params;
-  const config = form.certificateConfig || createDefaultCertificateConfig(form, settings);
+  const config = normalizeCertificateConfig(
+    form.certificateConfig || createDefaultCertificateConfig(form, settings)
+  );
 
   const recipientEmail = (
     overrideEmail ||

@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
-  Brain,
   CheckCircle2,
   CloudUpload,
   Download,
   Edit3,
   Eye,
+  FileArchive,
   ImagePlus,
   LayoutGrid,
   Plus,
@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Send,
-  Sparkles,
   Table2,
   Trash2,
   X,
@@ -37,10 +36,17 @@ import {
 } from '../utils/deptLogic';
 import { getWorkspaceAccessToken, syncFormToGoogleSheet } from '../services/workspaceAuth';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
+import {
+  createDefaultCertificateConfig,
+  downloadAllCertificatesPdf,
+  normalizeCertificateConfig,
+} from '../utils/certificateEngine';
 import { readAndCompressImage } from '../utils/imageUpload';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RecordDetailModal } from './RecordDetailModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
+import { CandidateQrModal } from './CandidateQrModal';
+import { BatchCertificateExportModal } from './BatchCertificateExportModal';
 
 interface RecordsViewProps {
   forms: DeptForm[];
@@ -56,6 +62,8 @@ interface RecordsViewProps {
   ) => Promise<{ addedCount: number; mergedRecords: FormRecord[] }>;
   externalFilter?: ExternalRecordFilter | null;
   onClearExternalFilter?: () => void;
+  focusRecordId?: string | null;
+  onConsumeFocusRecord?: () => void;
   onSelectForm: (formId: string) => void;
   onAddRecord: (
     formId: string,
@@ -72,14 +80,6 @@ interface RecordsViewProps {
   onRequestGoogleSignIn: () => void;
 }
 
-interface HighThinkingInsight {
-  summary: string;
-  duplicates: string[];
-  missingFlags: string[];
-  executiveBullets: string[];
-  recommendations: string[];
-}
-
 export const RecordsView: React.FC<RecordsViewProps> = ({
   forms,
   records,
@@ -91,6 +91,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   onPullResponses,
   externalFilter,
   onClearExternalFilter,
+  focusRecordId,
+  onConsumeFocusRecord,
   onSelectForm,
   onAddRecord,
   onUpdateRecord,
@@ -114,22 +116,15 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
 
-  // Natural Language AI Filter
-  const [aiQuery, setAiQuery] = useState('');
-  const [aiFiltering, setAiFiltering] = useState(false);
-  const [aiMatchedIds, setAiMatchedIds] = useState<string[] | null>(null);
-  const [aiFilterExplanation, setAiFilterExplanation] = useState('');
-
-  // High Thinking Insights
-  const [analyzing, setAnalyzing] = useState(false);
-  const [insight, setInsight] = useState<HighThinkingInsight | null>(null);
-
-  // Selection, Certificate Modal & CRUD Drawer
+  // Selection, Certificate Modal, Shareable QR Modal & CRUD Drawer
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
+  const [qrModalRecordId, setQrModalRecordId] = useState<string | null>(null);
   const [confirmBulkCertOpen, setConfirmBulkCertOpen] = useState(false);
   const [bulkSendingCerts, setBulkSendingCerts] = useState(false);
+  const [bulkDownloadingCerts, setBulkDownloadingCerts] = useState(false);
+  const [batchExportOpen, setBatchExportOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<FormRecord | null>(null);
   const [draftData, setDraftData] = useState<Record<string, string>>({});
@@ -157,6 +152,21 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     if (typeof externalFilter.search === 'string') setSearch(externalFilter.search);
     setDuplicatesOnly(Boolean(externalFilter.duplicatesOnly));
   }, [externalFilter, onSelectForm]);
+
+  // Open a specific candidate record immediately (e.g., from QR Verification Scanner)
+  useEffect(() => {
+    if (!focusRecordId) return;
+    const target = records.find((r) => r.id === focusRecordId);
+    if (!target) return;
+    onSelectForm(target.formId);
+    setSearch('');
+    setSemesterFilter('All');
+    setStatusFilter('All');
+    setCertFilter('All');
+    setDuplicatesOnly(false);
+    setDetailRecordId(target.id);
+    onConsumeFocusRecord?.();
+  }, [focusRecordId, onConsumeFocusRecord, onSelectForm, records]);
 
   const formRecords = useMemo(
     () => (activeForm ? records.filter((r) => r.formId === activeForm.id) : []),
@@ -195,7 +205,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       status: statusFilter,
       sortBy,
       sortDir,
-      aiMatchedIds,
     });
     return base.filter((rec) => {
       if (certFilter !== 'All' && getEffectiveCertStatus(rec) !== certFilter) {
@@ -216,7 +225,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     duplicateIdSet,
     sortBy,
     sortDir,
-    aiMatchedIds,
     activeForm?.certificateConfig?.enabled,
   ]);
 
@@ -229,7 +237,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [activeForm?.id, search, semesterFilter, statusFilter, certFilter, duplicatesOnly, aiMatchedIds, pageSize]);
+  }, [activeForm?.id, search, semesterFilter, statusFilter, certFilter, duplicatesOnly, pageSize]);
 
   const executeBulkSendPendingCerts = async () => {
     setConfirmBulkCertOpen(false);
@@ -350,56 +358,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     setDrawerOpen(false);
   };
 
-  const handleRunAiFilter = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeForm || !aiQuery.trim()) return;
-    setAiFiltering(true);
-    try {
-      const res = await fetch('/api/gemini/filter-records', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: aiQuery.trim(),
-          fields: activeForm.fields,
-          records: formRecords,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI filtering failed.');
-      setAiMatchedIds(Array.isArray(data.matchedIds) ? data.matchedIds : []);
-      setAiFilterExplanation(data.explanation || `Filtered by "${aiQuery.trim()}"`);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to apply AI filter.', 'error');
-    } finally {
-      setAiFiltering(false);
-    }
-  };
-
-  const handleHighThinkingAnalysis = async () => {
-    if (!activeForm) return;
-    setAnalyzing(true);
-    setInsight(null);
-    try {
-      const res = await fetch('/api/gemini/analyze-records', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          formTitle: activeForm.title,
-          fields: activeForm.fields,
-          records: formRecords,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'High-Thinking analysis failed.');
-      setInsight(data);
-      onToast('AI executive audit complete.', 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Analysis failed.', 'error');
-    } finally {
-      setAnalyzing(false);
-    }
-  };
-
   const executeSheetSync = async () => {
     setConfirmSheetSync(false);
     if (!activeForm) return;
@@ -453,37 +411,36 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header & Form Switcher */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-4">
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="shrink-0">
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 whitespace-nowrap">
-                Records &amp; Sheet Manager
-              </h1>
-              <p className="text-xs text-slate-500">
-                Full CRUD control · <span className="font-mono-tabular font-medium text-slate-700">{formRecords.length}</span> total entries
-              </p>
-            </div>
-            {forms.length > 0 && (
-              <select
-                aria-label="Select form database"
-                value={activeForm?.id || ''}
-                onChange={(e) => {
-                  onSelectForm(e.target.value);
-                  setSelectedIds([]);
-                  setAiMatchedIds(null);
-                  setInsight(null);
-                }}
-                className="min-h-[42px] w-full sm:w-auto sm:max-w-sm rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 focus:outline-none focus:border-[var(--dept-accent)]"
-              >
-                {forms.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.title}
-                  </option>
-                ))}
-              </select>
-            )}
+      <section className="rounded-[24px] bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_10px_28px_-20px_rgba(15,23,42,0.12)] overflow-hidden">
+        <div className="bg-luminous-banner px-5 sm:px-6 py-5 text-slate-900 border-b border-sky-200/75 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="shrink-0">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight whitespace-nowrap">
+              Records &amp; Sheet Manager
+            </h1>
+            <p className="text-xs text-slate-600 mt-1">
+              Full CRUD control · <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> total entries
+            </p>
           </div>
+          {forms.length > 0 && (
+            <select
+              aria-label="Select form database"
+              value={activeForm?.id || ''}
+              onChange={(e) => {
+                onSelectForm(e.target.value);
+                setSelectedIds([]);
+              }}
+              className="min-h-[42px] w-full sm:w-auto sm:max-w-sm rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 px-3.5 text-xs font-semibold shadow-2xs focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20 focus:border-[var(--brand-primary)] transition-colors"
+            >
+              {forms.map((f) => (
+                <option key={f.id} value={f.id} className="text-slate-900 bg-white">
+                  {f.title}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <div className="p-5 space-y-4">
+        <div className="flex flex-col gap-3">
 
           <div className="flex flex-wrap items-center gap-2">
             {activeForm?.certificateConfig?.enabled && (
@@ -502,12 +459,55 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
             <button
               type="button"
-              onClick={handleHighThinkingAnalysis}
-              disabled={analyzing || !activeForm || formRecords.length === 0}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-50 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              data-testid="records-download-all-certs-btn"
+              onClick={async () => {
+                if (!activeForm || formRecords.length === 0) return;
+                setBulkDownloadingCerts(true);
+                try {
+                  const certCfg = normalizeCertificateConfig(
+                    activeForm.certificateConfig ||
+                      createDefaultCertificateConfig(activeForm, settings)
+                  );
+                  const { fileName, count } = await downloadAllCertificatesPdf({
+                    form: activeForm,
+                    records: formRecords,
+                    settings,
+                    config: certCfg,
+                    origin: window.location.origin,
+                    nameOnly: true,
+                  });
+                  onToast(
+                    `Downloaded ${count} Name-Only certificate(s): ${fileName}`,
+                    'success'
+                  );
+                } catch (err) {
+                  onToast(
+                    err instanceof Error ? err.message : 'Bulk certificate export failed.',
+                    'error'
+                  );
+                } finally {
+                  setBulkDownloadingCerts(false);
+                }
+              }}
+              disabled={!activeForm || formRecords.length === 0 || bulkDownloadingCerts}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Brain className="w-4 h-4" />
-              {analyzing ? 'Thinking…' : 'Analyze with AI'}
+              <Award className="w-4 h-4 text-[var(--brand-primary)]" />
+              {bulkDownloadingCerts
+                ? 'Exporting Certs…'
+                : `Download All Certs (${formRecords.length})`}
+            </button>
+
+            <button
+              type="button"
+              data-testid="records-batch-export-btn"
+              onClick={() => setBatchExportOpen(true)}
+              disabled={!activeForm}
+              title="Generate a single ZIP file containing individual PDF certificates for selected participants"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50/85 hover:bg-sky-100/80 disabled:opacity-45 text-sky-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <FileArchive className="w-4 h-4 text-[var(--brand-primary)]" />
+              Batch Export{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
             </button>
 
             <button
@@ -572,41 +572,18 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         )}
 
-        {/* Search, Filter & Natural Language AI Filter */}
+        {/* Search & Filter Controls */}
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2.5 pt-2 border-t border-slate-100">
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, Reg No, WhatsApp…"
+              placeholder="Search name, Reg No, email, WhatsApp…"
               aria-label="Search records"
               className="w-full min-h-[42px] pl-10 pr-3 rounded-xl border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--dept-accent)]"
             />
-          </div>
-
-          <div className="flex-[1.35] min-w-[260px]">
-            <form onSubmit={handleRunAiFilter} className="flex gap-1.5">
-              <div className="relative flex-1 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--dept-accent)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={aiQuery}
-                  onChange={(e) => setAiQuery(e.target.value)}
-                  placeholder='AI Filter: "6th semester without ID card"'
-                  aria-label="Natural language AI record filter"
-                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--dept-accent)]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={aiFiltering || !aiQuery.trim()}
-                className="min-h-[42px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-              >
-                {aiFiltering ? 'Filtering…' : 'AI Filter'}
-              </button>
-            </form>
           </div>
 
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 justify-between sm:justify-end w-full xl:w-auto shrink-0">
@@ -676,29 +653,10 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         </div>
 
-        {/* Active AI Filter / Copilot Filter / Local Duplicate Strip */}
-        {(aiMatchedIds !== null || externalFilter || duplicatesOnly || certFilter !== 'All' || duplicateGroups.length > 0) && (
+        {/* Active Filter & Local Duplicate Strip */}
+        {(externalFilter || duplicatesOnly || certFilter !== 'All' || duplicateGroups.length > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              {aiMatchedIds !== null && (
-                <div className="flex items-center gap-2 text-slate-700 bg-slate-100 rounded-lg px-3 py-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                  <span>
-                    {aiFilterExplanation} ({aiMatchedIds.length} matched)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiMatchedIds(null);
-                      setAiQuery('');
-                    }}
-                    className="text-slate-500 hover:text-slate-900 font-semibold ml-1"
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-
               {(externalFilter?.explanation || duplicatesOnly || certFilter !== 'All') && (
                 <div className="flex items-center gap-2 text-[var(--brand-text-on-soft)] bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] rounded-lg px-3 py-1.5">
                   <Award className="w-3.5 h-3.5" />
@@ -722,95 +680,53 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </div>
 
             {duplicateGroups.length > 0 && (
-              <div className="flex items-center gap-2 text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-3 py-1.5">
+              <button
+                type="button"
+                onClick={() => setDuplicatesOnly((prev) => !prev)}
+                className="flex items-center gap-2 text-amber-800 bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 rounded-lg px-3 py-1.5 transition-colors text-left"
+              >
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>
                   Duplicate registration detected:{' '}
                   {duplicateGroups.map((g) => `${g.value} (${g.recordIds.length}×)`).join(', ')}
                 </span>
-              </div>
+                <span className="font-semibold underline ml-1 whitespace-nowrap">
+                  {duplicatesOnly ? 'Show All' : 'Filter Duplicates'}
+                </span>
+              </button>
             )}
           </div>
         )}
+        </div>
       </section>
-
-      {/* High-Thinking Loading Skeleton / Insights Panel */}
-      {analyzing && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3 animate-pulse">
-          <div className="h-4 w-56 bg-slate-200 rounded" />
-          <div className="h-3 w-full bg-slate-100 rounded" />
-          <div className="h-3 w-4/5 bg-slate-100 rounded" />
-        </section>
-      )}
-
-      {insight && !analyzing && (
-        <section className="rounded-2xl bg-white border border-[var(--dept-accent)]/40 p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">AI Executive Audit</h2>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed">{insight.summary}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setInsight(null)}
-              aria-label="Dismiss analysis panel"
-              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
-              <p className="font-semibold text-slate-900 mb-2">Executive Highlights</p>
-              <ul className="space-y-1.5 text-slate-700 list-disc pl-4">
-                {insight.executiveBullets.map((b, i) => (
-                  <li key={i}>{b}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="rounded-xl bg-amber-50/70 border border-amber-200/70 p-3.5">
-              <p className="font-semibold text-amber-900 mb-2">Duplicates &amp; Missing Fields</p>
-              <ul className="space-y-1.5 text-amber-900/90 list-disc pl-4">
-                {[...insight.duplicates, ...insight.missingFlags].length > 0 ? (
-                  [...insight.duplicates, ...insight.missingFlags].map((item, i) => (
-                    <li key={i}>{item}</li>
-                  ))
-                ) : (
-                  <li>No anomalies detected.</li>
-                )}
-              </ul>
-            </div>
-            <div className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-3.5">
-              <p className="font-semibold text-slate-900 mb-2">Recommended Actions</p>
-              <ul className="space-y-1.5 text-slate-700 list-disc pl-4">
-                {insight.recommendations.map((rec, i) => (
-                  <li key={i}>{rec}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* Bulk Action Bar */}
       {selectedIds.length > 0 && (
-        <div className="rounded-xl bg-slate-900 text-white px-4 py-3 flex items-center justify-between gap-3">
-          <p className="text-xs font-medium">
-            <span className="font-mono-tabular font-bold">{selectedIds.length}</span> record(s) selected
+        <div className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-slate-900 px-4 py-3 flex items-center justify-between gap-3">
+          <p className="text-xs font-medium text-slate-800">
+            <span className="font-mono-tabular font-bold text-slate-950">{selectedIds.length}</span> record(s) selected
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="bulk-bar-batch-export-btn"
+              onClick={() => setBatchExportOpen(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <FileArchive className="w-3.5 h-3.5" />
+              Batch Export ZIP ({selectedIds.length})
+            </button>
             <button
               type="button"
               onClick={() => setSelectedIds([])}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white"
+              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-white/70 transition-colors"
             >
               Clear
             </button>
             <button
               type="button"
               onClick={() => setDeleteTargetIds(selectedIds)}
-              className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-xs font-semibold inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete Selected
@@ -854,11 +770,11 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                     />
                   </th>
                   {activeForm.fields.slice(0, 6).map((f) => (
-                    <th key={f.id} className="px-3 py-3 whitespace-nowrap">
+                    <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
                       {f.label}
                     </th>
                   ))}
-                  <th className="px-3 py-3 whitespace-nowrap">
+                  <th className="px-2.5 py-3 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => {
@@ -870,8 +786,10 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       Status
                     </button>
                   </th>
-                  <th className="px-3 py-3 whitespace-nowrap">Certificate</th>
-                  <th className="pl-3 pr-4 py-3 text-right whitespace-nowrap">Actions</th>
+                  <th className="px-2.5 py-3 whitespace-nowrap">Certificate</th>
+                  <th className="sticky right-0 bg-slate-50 pl-3 pr-4 py-3 text-right whitespace-nowrap border-l border-slate-200/80">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs text-slate-800">
@@ -881,8 +799,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   return (
                     <tr
                       key={rec.id}
-                      className={`hover:bg-slate-50/80 transition-colors ${
-                        isDupe ? 'bg-amber-50/40' : ''
+                      className={`group hover:bg-slate-50/90 transition-colors ${
+                        isDupe ? 'bg-amber-50/40' : 'bg-white'
                       }`}
                     >
                       <td className={`pl-4 pr-2 ${rowPadClass}`}>
@@ -904,7 +822,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         return (
                           <td
                             key={f.id}
-                            className={`px-3 ${rowPadClass} max-w-[200px] truncate ${
+                            title={val}
+                            className={`px-2.5 ${rowPadClass} max-w-[145px] truncate ${
                               isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
                             }`}
                           >
@@ -912,7 +831,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           </td>
                         );
                       })}
-                      <td className={`px-3 ${rowPadClass} whitespace-nowrap`}>
+                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
                         <span
                           className={`font-semibold ${
                             rec.status === 'Verified'
@@ -926,32 +845,46 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           {isDupe ? ' · Dup' : ''}
                         </span>
                       </td>
-                      <td className={`px-3 ${rowPadClass} whitespace-nowrap`}>
+                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
                         <button
                           type="button"
                           onClick={() => setCertPreviewRecordId(rec.id)}
-                          className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                          className={`text-xs font-semibold hover:underline inline-flex items-center gap-1 transition-colors ${
                             certStatus === 'Sent'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                              ? 'text-emerald-700'
                               : certStatus === 'Failed'
-                                ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100'
+                                ? 'text-red-600'
                                 : certStatus === 'Pending'
-                                  ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-500'
                           }`}
                         >
-                          <Award className="w-3 h-3" />
                           {certStatus}
                         </button>
                       </td>
-                      <td className={`pl-3 pr-4 ${rowPadClass} text-right whitespace-nowrap`}>
+                      <td
+                        className={`sticky right-0 pl-3 pr-4 ${rowPadClass} text-right whitespace-nowrap border-l border-slate-100 ${
+                          isDupe ? 'bg-[#FFFBF2] group-hover:bg-slate-50' : 'bg-white group-hover:bg-slate-50'
+                        }`}
+                      >
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`generate-qr-btn-${rec.id}`}
+                            onClick={() => setQrModalRecordId(rec.id)}
+                            aria-label={`Generate QR Code for ${rec.data.fullName || rec.id}`}
+                            title="Generate Shareable Candidate QR Code"
+                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-sky-900 hover:text-white text-[11px] font-semibold transition-colors"
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>QR</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setCertPreviewRecordId(rec.id)}
                             aria-label={`Certificate for ${rec.data.fullName || rec.id}`}
                             title="Preview, Download PDF/PNG & Send Certificate"
-                            className="min-h-[34px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-slate-700 text-[11px] font-semibold transition-colors"
+                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-slate-700 text-[11px] font-semibold transition-colors"
                           >
                             <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                             <span>Cert</span>
@@ -959,12 +892,12 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => setDetailRecordId(rec.id)}
-                            aria-label={`View verification pass for ${rec.data.fullName || rec.id}`}
-                            title="Full details, QR pass, PDF & Email"
-                            className="min-h-[34px] px-2.5 inline-flex items-center gap-1 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] font-semibold transition-colors"
+                            aria-label={`View details for ${rec.data.fullName || rec.id}`}
+                            title="Full details, PDF & Email"
+                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] font-semibold transition-colors"
                           >
-                            <QrCode className="w-3.5 h-3.5" />
-                            <span>Pass</span>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
                             {rec.attachments && rec.attachments.length > 0 && (
                               <span className="font-mono-tabular opacity-85">({rec.attachments.length})</span>
                             )}
@@ -975,7 +908,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                                 type="button"
                                 onClick={() => openEditDrawer(rec)}
                                 aria-label={`Edit ${rec.data.fullName || rec.id}`}
-                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
@@ -983,7 +916,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                                 type="button"
                                 onClick={() => setDeleteTargetIds([rec.id])}
                                 aria-label={`Delete ${rec.data.fullName || rec.id}`}
-                                className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1038,6 +971,16 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`generate-qr-card-btn-${rec.id}`}
+                      onClick={() => setQrModalRecordId(rec.id)}
+                      aria-label={`Generate QR Code for ${primary}`}
+                      className="min-h-[36px] px-2.5 rounded-xl border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-xs font-semibold text-sky-900 hover:text-white inline-flex items-center gap-1 transition-colors"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      QR
+                    </button>
                     <button
                       type="button"
                       onClick={() => setCertPreviewRecordId(rec.id)}
@@ -1309,7 +1252,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       type="button"
                       onClick={() => drawerFileRef.current?.click()}
                       disabled={draftUploading}
-                      className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
                     >
                       <ImagePlus className="w-3.5 h-3.5" />
                       {draftUploading ? 'Uploading…' : 'Attach'}
@@ -1371,6 +1314,17 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         onRequestGoogleSignIn={onRequestGoogleSignIn}
       />
 
+      {/* Shareable Candidate QR Code Modal */}
+      <CandidateQrModal
+        open={qrModalRecordId !== null}
+        form={activeForm}
+        record={records.find((r) => r.id === qrModalRecordId) || null}
+        settings={settings}
+        onClose={() => setQrModalRecordId(null)}
+        onOpenCertificate={(recId) => setCertPreviewRecordId(recId)}
+        onToast={onToast}
+      />
+
       {/* Participant Certificate Preview, Download PDF/PNG & Email Dispatch Modal */}
       <CertificatePreviewModal
         open={certPreviewRecordId !== null}
@@ -1380,6 +1334,18 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         readOnly={readOnly}
         onClose={() => setCertPreviewRecordId(null)}
         onUpdateRecord={onUpdateRecord}
+        onToast={onToast}
+      />
+
+      {/* Batch Certificate PDF ZIP Export Modal */}
+      <BatchCertificateExportModal
+        open={batchExportOpen}
+        forms={forms}
+        records={records}
+        initialFormId={activeForm?.id || ''}
+        preselectedRecordIds={selectedIds}
+        settings={settings}
+        onClose={() => setBatchExportOpen(false)}
         onToast={onToast}
       />
 

@@ -112,8 +112,8 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
 }
 
 /**
- * Ensures the extracted or user-picked brand color maintains strong readability
- * against white text on buttons (target contrast >= 3.8 for large/bold UI controls)
+ * Ensures the extracted or user-picked brand color maintains WCAG AA readability
+ * against white text on buttons (target contrast >= 4.5:1)
  * without losing its distinctive hue.
  */
 export function ensureAccessibleBrandColor(hex: string): string {
@@ -121,15 +121,15 @@ export function ensureAccessibleBrandColor(hex: string): string {
   let [h, s, l] = rgbToHsl(r, g, b);
 
   // Avoid washed-out grays if very desaturated
-  if (s < 0.14) s = 0.22;
-  // Clamp extreme lightness so white text remains crisp and dark light-theme surfaces harmonize
-  if (l > 0.52) l = 0.46;
-  if (l < 0.24) l = 0.30;
+  if (s < 0.16) s = 0.24;
+  // Clamp extreme lightness so white text remains crisp and light-theme surfaces harmonize
+  if (l > 0.48) l = 0.44;
+  if (l < 0.22) l = 0.28;
 
   [r, g, b] = hslToRgb(h, s, l);
   let tries = 0;
-  while (contrastRatio([r, g, b], [255, 255, 255]) < 3.6 && l > 0.22 && tries < 14) {
-    l -= 0.03;
+  while (contrastRatio([r, g, b], [255, 255, 255]) < 4.5 && l > 0.14 && tries < 22) {
+    l -= 0.02;
     [r, g, b] = hslToRgb(h, s, l);
     tries += 1;
   }
@@ -144,10 +144,18 @@ export function deriveBrandPalette(inputHex: string): BrandPalette {
   const [r, g, b] = hexToRgb(primary);
   const [h, s, l] = rgbToHsl(r, g, b);
 
-  const hoverRgb = hslToRgb(h, Math.min(1, s * 1.04), Math.max(0.18, l - 0.07));
-  const softRgb = hslToRgb(h, Math.min(0.68, Math.max(0.28, s * 0.62)), 0.94);
-  const borderRgb = hslToRgb(h, Math.min(0.65, Math.max(0.26, s * 0.58)), 0.80);
-  const textOnSoftRgb = hslToRgb(h, Math.min(0.85, s), Math.min(0.32, Math.max(0.20, l - 0.14)));
+  const hoverRgb = hslToRgb(h, Math.min(1, s * 1.04), Math.max(0.15, l - 0.07));
+  const softRgb = hslToRgb(h, Math.min(0.68, Math.max(0.28, s * 0.62)), 0.95);
+  const borderRgb = hslToRgb(h, Math.min(0.65, Math.max(0.26, s * 0.58)), 0.82);
+
+  let textLight = Math.min(0.32, Math.max(0.18, l - 0.12));
+  let textOnSoftRgb = hslToRgb(h, Math.min(0.85, s), textLight);
+  let tries = 0;
+  while (contrastRatio(textOnSoftRgb, softRgb) < 4.5 && textLight > 0.12 && tries < 14) {
+    textLight -= 0.02;
+    textOnSoftRgb = hslToRgb(h, Math.min(0.85, s), textLight);
+    tries += 1;
+  }
 
   return {
     primary,

@@ -6,7 +6,10 @@ import type {
   FormRecord,
   WorkspacePersistedData,
 } from '../types';
-import { createDefaultCertificateFields } from '../utils/certificateEngine';
+import {
+  createDefaultCertificateFields,
+  DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+} from '../utils/certificateEngine';
 
 export const DEFAULT_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
 export const DEFAULT_DEPARTMENT_LOGO_PATH =
@@ -60,7 +63,7 @@ export function createDefaultSettings(params?: {
     externalConnectorType: 'none',
     externalEndpointUrl: '',
     externalAuthHeader: '',
-    enableMapsConnector: true,
+    enableMapsConnector: false,
     enableContactsSync: true,
     enableChatDispatch: true,
     enableDriveAutoBackup: false,
@@ -144,7 +147,9 @@ export function createBlankWorkspaceData(
       emailFieldId: 'email',
       emailSubject: `Official Certificate — General Event & Program Registration (${settings.departmentName})`,
       emailBody: `Dear {{Participant Name}},\n\nThank you for participating. Your verified certificate ({{Certificate ID}}) is attached.\n\nBest regards,\n${settings.departmentName}`,
-      fields: createDefaultCertificateFields(settings.accentColor),
+      autoMatchTextColor: true,
+      detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+      fields: createDefaultCertificateFields(DEFAULT_CERT_PRIMARY_TEXT_COLOR),
     },
   };
 
@@ -269,7 +274,9 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
         emailSubject: 'Official Certificate — Annual Applied AI & Cloud Summit',
         emailBody:
           'Congratulations {{Participant Name}}!\n\nYour verified digital certificate ({{Certificate ID}}) for the Annual Applied AI & Cloud Summit is attached.\n\nWarm regards,\nDepartment of Computing & Innovation',
-        fields: createDefaultCertificateFields('#0F766E'),
+        autoMatchTextColor: true,
+        detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+        fields: createDefaultCertificateFields(DEFAULT_CERT_PRIMARY_TEXT_COLOR),
       },
     },
     {
@@ -320,7 +327,9 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
         emailFieldId: 'email',
         emailSubject: 'Award Nomination Certificate',
         emailBody: 'Thank you {{Participant Name}} for your nomination.',
-        fields: createDefaultCertificateFields('#0F766E'),
+        autoMatchTextColor: true,
+        detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+        fields: createDefaultCertificateFields(DEFAULT_CERT_PRIMARY_TEXT_COLOR),
       },
     },
   ];

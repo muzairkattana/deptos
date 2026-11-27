@@ -16,6 +16,7 @@ import {
   downloadCertificatePdf,
   downloadCertificatePng,
   getCertificateId,
+  normalizeCertificateConfig,
   renderCertificateToCanvas,
 } from '../utils/certificateEngine';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
@@ -50,17 +51,22 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
 
   const config = useMemo(
-    () => (form ? form.certificateConfig || createDefaultCertificateConfig(form, settings) : null),
+    () =>
+      form
+        ? normalizeCertificateConfig(
+            form.certificateConfig || createDefaultCertificateConfig(form, settings)
+          )
+        : null,
     [form, settings]
   );
 
   const participantName = useMemo(() => {
-    if (!record || !config) return 'Participant';
+    if (!record || !config) return 'Candidate';
     return (
       record.data[config.nameFieldId] ||
       record.data.fullName ||
       Object.values(record.data)[0] ||
-      'Participant'
+      'Candidate'
     );
   }, [record, config]);
 
@@ -75,6 +81,17 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       (config.emailFieldId ? record.data[config.emailFieldId] : '') || extractRecordEmail(record);
     setRecipientEmail(initialEmail);
   }, [open, record?.id, config]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !confirmSendOpen) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, confirmSendOpen, onClose]);
 
   useEffect(() => {
     if (!open || !form || !record || !config || !canvasRef.current) return;
@@ -296,7 +313,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <button
                 type="submit"
                 disabled={readOnly || sending}
-                className="min-h-[42px] px-5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                className="min-h-[42px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Send className="w-3.5 h-3.5" />
                 {sending

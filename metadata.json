@@ -1,6 +1,6 @@
 {
   "name": "DeptOS — Departmental AI Management Suite",
-  "description": "All-in-one AI-powered administrative command center for a university Computer Science Department featuring conversational form generation, full record CRUD, official PDF/Excel exports, campus mapping, image-to-sheet scanning, and Google Workspace sync.",
-  "requestFramePermissions": ["microphone", "geolocation", "camera"],
+  "description": "All-in-one AI-powered administrative command center for a university department featuring conversational form generation, live candidate record tracking, auto-fitted certificates, official PDF/Excel exports, image-to-sheet scanning, and Google Workspace sync.",
+  "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

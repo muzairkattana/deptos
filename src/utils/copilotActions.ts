@@ -44,6 +44,170 @@ export function evaluateLocalCopilotCommand(
   const lower = text.toLowerCase();
   const { forms, records, contacts, notes, settings } = state;
 
+  // 0. Bulk Download Certificates for ALL participants at once (Name-Only on uploaded template)
+  if (
+    /\b(certificate|certificates|certs?)\b/.test(lower) &&
+    /\b(download|export|generate|print|save|all|sab|bulk|batch|zip|pdf)\b/.test(lower) &&
+    !/\b(pending|not received|haven't received|havent received|unsent|remaining|failed|nahi mila|baki)\b/.test(lower)
+  ) {
+    const target = findReferencedForm(text, forms);
+    if (target) {
+      const wantsZip = /\b(zip|png|images?|separate|individual)\b/.test(lower);
+      const verifiedOnly = /\b(verified only|only verified)\b/.test(lower);
+      const targetRecs = records.filter(
+        (r) => r.formId === target.id && (!verifiedOnly || r.status === 'Verified')
+      );
+      const format = wantsZip ? 'zip' : 'pdf';
+      return {
+        reply:
+          targetRecs.length > 0
+            ? `Generating Name-Only certificates for ${targetRecs.length} ${verifiedOnly ? 'verified ' : ''}participant(s) in "${target.title}" as ${format.toUpperCase()}. Only each participant's name is placed on your certificate template.`
+            : `No ${verifiedOnly ? 'verified ' : ''}participants found in "${target.title}" yet. Add or import participant records first.`,
+        actions:
+          targetRecs.length > 0
+            ? [
+                {
+                  type: 'download_all_certificates',
+                  label: `Download ${targetRecs.length} Certificates (${format.toUpperCase()})`,
+                  payload: {
+                    formId: target.id,
+                    format,
+                    verifiedOnly,
+                  },
+                },
+              ]
+            : [],
+      };
+    }
+  }
+
+  // 0b. Verify or Flag records (individual or all pending)
+  if (
+    /\b(verify|approve|confirm|mark verified|flag)\b/.test(lower) &&
+    /\b(record|records|participant|participants|candidate|candidates|student|students|pending|all|sab)\b/.test(lower)
+  ) {
+    const isFlag = /\bflag\b/.test(lower);
+    const nextStatus = isFlag ? 'Flagged' : 'Verified';
+    const target = findReferencedForm(text, forms);
+    const wantsAllPending = /\b(all|sab|every|pending)\b/.test(lower);
+    const candidateRecs = target
+      ? records.filter((r) => r.formId === target.id)
+      : records;
+    const pendingCount = candidateRecs.filter((r) => r.status === 'Pending').length;
+
+    if (wantsAllPending) {
+      return {
+        reply:
+          pendingCount > 0
+            ? `Marked ${pendingCount} pending record(s) in "${target?.title || 'workspace'}" as ${nextStatus}.`
+            : `All records in "${target?.title || 'workspace'}" are already verified.`,
+        actions:
+          pendingCount > 0
+            ? [
+                {
+                  type: 'verify_records',
+                  label: `Mark ${pendingCount} Pending -> ${nextStatus}`,
+                  payload: {
+                    formId: target?.id || '',
+                    status: nextStatus,
+                    recordName: '',
+                  },
+                },
+              ]
+            : [],
+      };
+    }
+  }
+
+  // 0c. Add a Quick Note via prompt or voice
+  const noteMatch = text.match(/^(?:please\s+)?(?:add|create|save|write|likho)\s+(?:a\s+)?(?:quick\s+)?note(?:\s*[:,-]|\s+that|\s+about)?\s+(.+)$/i);
+  if (noteMatch && noteMatch[1]?.trim()) {
+    const content = noteMatch[1].trim();
+    const title = content.length > 44 ? `${content.slice(0, 44).trim()}…` : content;
+    return {
+      reply: `Saved a pinned quick note: "${content}".`,
+      actions: [
+        {
+          type: 'add_note',
+          label: `Save Note: "${title}"`,
+          payload: {
+            title,
+            content,
+            pinned: true,
+          },
+        },
+      ],
+    };
+  }
+
+  // 0d. Add a Contact via prompt or voice
+  const contactMatch = text.match(/^(?:please\s+)?(?:add|save|create)\s+(?:a\s+)?contact(?:\s*[:,-])?\s+(.+)$/i);
+  if (contactMatch && contactMatch[1]?.trim()) {
+    const body = contactMatch[1].trim();
+    const emailFound = body.match(/[^\s,;]+@[^\s,;]+\.[^\s,;]+/)?.[0] || '';
+    const phoneFound = body.match(/(?:\+?\d[\d\s-]{7,15}\d)/)?.[0]?.trim() || '';
+    const cleaned = body
+      .replace(emailFound, '')
+      .replace(phoneFound, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const [rawName, rawRole] = cleaned.split(/\s*[-,|]\s*/);
+    const name = (rawName || cleaned || 'New Contact').trim();
+    const role = (rawRole || 'Department Contact').trim();
+
+    return {
+      reply: `Added "${name}" (${role}) to your department contacts directory.`,
+      actions: [
+        {
+          type: 'add_contact',
+          label: `Add Contact: ${name}`,
+          payload: {
+            name,
+            role,
+            phone: phoneFound,
+            email: emailFound,
+            category: 'Faculty',
+          },
+        },
+      ],
+    };
+  }
+
+  // 0e. Add a Candidate / Participant Record directly via prompt or voice
+  const addRecMatch = text.match(
+    /^(?:please\s+)?(?:add|register|enroll)\s+(?:a\s+)?(?:new\s+)?(?:participant|candidate|student|record)(?:\s*[:,-]|\s+named?)?\s+(.+)$/i
+  );
+  if (addRecMatch && addRecMatch[1]?.trim() && forms.length > 0) {
+    const body = addRecMatch[1].trim();
+    const target = findReferencedForm(text, forms) || forms[0];
+    const emailFound = body.match(/[^\s,;]+@[^\s,;]+\.[^\s,;]+/)?.[0] || '';
+    const regFound = body.match(/\b(?:[A-Z]{2,6}-)?\d{2,4}-[A-Z0-9-]{2,12}\b/i)?.[0] || '';
+    const cleanName = body
+      .replace(emailFound, '')
+      .replace(regFound, '')
+      .replace(/\b(to|in|for)\s+.*$/i, '')
+      .replace(/[,|-]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const fullName = cleanName || 'New Participant';
+    return {
+      reply: `Added "${fullName}" to "${target.title}" and opened the Records workspace.`,
+      actions: [
+        {
+          type: 'add_record',
+          label: `Add "${fullName}" -> ${target.title}`,
+          payload: {
+            formId: target.id,
+            fullName,
+            email: emailFound,
+            regNo: regFound,
+            status: 'Verified',
+          },
+        },
+      ],
+    };
+  }
+
   // 1. Pause / Stop / Close / Start / Reopen a Form
   const wantsPause = /\b(pause|rok|hold)\b/.test(lower) && /\b(form|registration|event|summit|workshop|award)\b/.test(lower);
   const wantsClose = /\b(stop|close|band|end)\b/.test(lower) && /\b(form|registration|event|summit|workshop|award)\b/.test(lower);
@@ -242,6 +406,94 @@ export function evaluateLocalCopilotCommand(
     };
   }
 
+  // 8. Direct Navigation to any Tab or Tool Sub-Tab
+  if (/^(?:please\s+)?(?:open|go to|show|switch to|navigate to|kholo)\b/i.test(lower)) {
+    if (/\b(qr\s*scanner|scan\s*qr|verify\s*qr|qr\s*code)\b/.test(lower)) {
+      return {
+        reply: 'Opened the live QR Verification Scanner in Tools.',
+        actions: [
+          {
+            type: 'navigate',
+            label: 'Open Tools -> QR Scanner',
+            payload: { tab: 'tools', subTab: 'qr-scanner' },
+          },
+        ],
+      };
+    }
+    if (/\b(certificate studio|certificates?|cert studio|blank certificate)\b/.test(lower)) {
+      return {
+        reply: 'Opened the Certificate Studio where you can upload a blank certificate and download certificates for all participants.',
+        actions: [
+          {
+            type: 'navigate',
+            label: 'Open Forms -> Certificates',
+            payload: { tab: 'forms', subTab: 'certificates' },
+          },
+        ],
+      };
+    }
+    if (/\b(sheet scanner|image scanner|scan sheet|ocr)\b/.test(lower)) {
+      return {
+        reply: 'Opened the Image-to-Sheet Scanner in Tools.',
+        actions: [
+          {
+            type: 'navigate',
+            label: 'Open Tools -> Sheet Scanner',
+            payload: { tab: 'tools', subTab: 'scanner' },
+          },
+        ],
+      };
+    }
+    if (/\b(contacts?|directory)\b/.test(lower)) {
+      return {
+        reply: 'Opened Contacts in Tools.',
+        actions: [
+          {
+            type: 'navigate',
+            label: 'Open Tools -> Contacts',
+            payload: { tab: 'tools', subTab: 'contacts' },
+          },
+        ],
+      };
+    }
+    if (/\b(notes?|quick notes?)\b/.test(lower)) {
+      return {
+        reply: 'Opened Quick Notes in Tools.',
+        actions: [
+          {
+            type: 'navigate',
+            label: 'Open Tools -> Notes',
+            payload: { tab: 'tools', subTab: 'notes' },
+          },
+        ],
+      };
+    }
+    if (/\b(records?|submissions?|participants?|candidates?)\b/.test(lower)) {
+      return {
+        reply: 'Opened the Records workspace.',
+        actions: [{ type: 'navigate', label: 'Open Records', payload: { tab: 'records' } }],
+      };
+    }
+    if (/\b(forms?|form builder)\b/.test(lower)) {
+      return {
+        reply: 'Opened the Forms workspace.',
+        actions: [{ type: 'navigate', label: 'Open Forms', payload: { tab: 'forms' } }],
+      };
+    }
+    if (/\b(settings?|branding|theme|backup)\b/.test(lower)) {
+      return {
+        reply: 'Opened Settings.',
+        actions: [{ type: 'navigate', label: 'Open Settings', payload: { tab: 'settings' } }],
+      };
+    }
+    if (/\b(home|dashboard)\b/.test(lower)) {
+      return {
+        reply: 'Returned to the Home dashboard.',
+        actions: [{ type: 'navigate', label: 'Open Home', payload: { tab: 'home' } }],
+      };
+    }
+  }
+
   return null;
 }
 
@@ -263,7 +515,7 @@ export function buildOfflineFallbackReply(
 
   const stats = computeDepartmentStats(state.forms, state.records, state.contacts, state.notes);
   return {
-    reply: `I'm connected directly to your live ${state.settings.departmentName} workspace (${stats.totalForms} forms, ${stats.totalRecords} records). You can ask me right now to:\n• "Summarize registrations and certificate stats"\n• "Pause [Form Name]" or "Set limit to 50 on [Form Name]"\n• "Show participants who haven't received their certificate yet"\n• "Find duplicate emails"\n• "Create a Workshop Registration form with 100 seats"\n• "Draft an official notice for [Form Name]"`,
+    reply: `I'm connected directly to your live ${state.settings.departmentName} workspace (${stats.totalForms} forms, ${stats.totalRecords} records). You can type or speak commands right now:\n• "Download all certificates"\n• "Verify all pending records"\n• "Add note: Prepare stage audio"\n• "Add participant Ali Raza ali@uetm.edu.pk"\n• "Open QR scanner" or "Open certificates"\n• "Create a Workshop Registration form with 100 seats"\n• "Summarize registrations and duplicate entries"`,
     actions: [],
   };
 }

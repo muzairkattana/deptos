@@ -6,8 +6,10 @@
 export const GROQ_MODELS = {
   reasoning: 'openai/gpt-oss-120b',
   versatile: 'llama-3.3-70b-versatile',
-  fast: 'openai/gpt-oss-20b',
-  vision: 'qwen/qwen3.8-27b',
+  fast: 'llama-3.1-8b-instant',
+  vision: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  visionFallback: 'meta-llama/llama-4-maverick-17b-128e-instruct',
+  whisper: 'whisper-large-v3-turbo',
 } as const;
 
 export type AiProvider = 'groq' | 'gemini' | 'none';
@@ -112,3 +114,17 @@ export function sanitizeImageMimeType(mimeType: unknown): string {
   }
   return 'image/jpeg';
 }
+
+/**
+ * Remaps gateway/availability HTTP status codes (502, 503, 504) to proxy-safe JSON error codes
+ * so reverse proxies do not intercept API JSON errors and replace them with an HTML fallback page.
+ */
+export function sanitizeProxySafeHttpStatus(status: number): number {
+  if (!Number.isInteger(status) || status < 100 || status > 599) {
+    return 500;
+  }
+  if (status === 503) return 429;
+  if (status === 502 || status === 504) return 500;
+  return status;
+}
+

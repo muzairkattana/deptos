@@ -5,6 +5,7 @@ import {
   parseJsonFromModelText,
   resolveActiveProvider,
   sanitizeImageMimeType,
+  sanitizeProxySafeHttpStatus,
 } from './aiServerHelpers.ts';
 
 test('resolveActiveProvider prefers GROQ_API_KEY over GEMINI_API_KEY', () => {
@@ -41,3 +42,14 @@ test('sanitizeImageMimeType allows only safe raster image MIME types', () => {
   assert.equal(sanitizeImageMimeType('image/svg+xml'), 'image/jpeg');
   assert.equal(sanitizeImageMimeType('text/html'), 'image/jpeg');
 });
+
+test('sanitizeProxySafeHttpStatus remaps 502/503/504 so reverse proxy never returns HTML', () => {
+  assert.equal(sanitizeProxySafeHttpStatus(503), 429);
+  assert.equal(sanitizeProxySafeHttpStatus(502), 500);
+  assert.equal(sanitizeProxySafeHttpStatus(504), 500);
+  assert.equal(sanitizeProxySafeHttpStatus(400), 400);
+  assert.equal(sanitizeProxySafeHttpStatus(403), 403);
+  assert.equal(sanitizeProxySafeHttpStatus(429), 429);
+  assert.equal(sanitizeProxySafeHttpStatus(500), 500);
+});
+

@@ -1,25 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { APIProvider, AdvancedMarker, Map as GoogleMap, Pin } from '@vis.gl/react-google-maps';
+import React, { useState } from 'react';
 import {
-  Camera,
   Check,
   CheckSquare,
   CloudUpload,
   ExternalLink,
   Mail,
-  MapPin,
   MessageSquare,
-  Mic,
-  MicOff,
   Pin as PinIcon,
   Plus,
-  ScanLine,
+  QrCode,
   Search,
   Send,
   Square,
   StickyNote,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -29,7 +23,7 @@ import type {
   DeptForm,
   DeptNote,
   DeptSettings,
-  GroundedPlace,
+  FormRecord,
   NoteColor,
 } from '../types';
 import {
@@ -41,29 +35,21 @@ import {
   sendGoogleChatMessage,
   type GoogleChatSpace,
 } from '../services/workspaceAuth';
-import { startSpeechDictation, type DictationHandle } from '../services/liveAudio';
 import { buildShareableFormUrl, formatAnnouncementPost } from '../utils/deptLogic';
-import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { ConfirmDialog } from './ConfirmDialog';
+import { QrVerificationScanner } from './QrVerificationScanner';
 
-export type ToolSubTab = 'scanner' | 'maps' | 'contacts' | 'notes';
+export type ToolSubTab = 'qr-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
   onChangeSubTab: (tab: ToolSubTab) => void;
   forms: DeptForm[];
+  records: FormRecord[];
   contacts: DeptContact[];
   notes: DeptNote[];
   settings: DeptSettings;
-  attachVenueFormId: string | null;
-  onClearAttachVenueFormId: () => void;
-  onAppendScannedRows: (formId: string, rows: Array<Record<string, string>>) => void;
-  onAttachVenueToForm: (
-    formId: string,
-    venue: string,
-    venueMapUrl: string,
-    latLng?: { lat: number; lng: number }
-  ) => void;
+  onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
   onAddContact: (contact: DeptContact) => void;
   onUpdateContact: (contact: DeptContact) => void;
   onDeleteContact: (id: string) => void;
@@ -83,19 +69,15 @@ const NOTE_BG_MAP: Record<NoteColor, string> = {
   rose: 'bg-rose-50/80 border-rose-200',
 };
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
-
 export const ToolsView: React.FC<ToolsViewProps> = ({
   activeSubTab,
   onChangeSubTab,
   forms,
+  records,
   contacts,
   notes,
   settings,
-  attachVenueFormId,
-  onClearAttachVenueFormId,
-  onAppendScannedRows,
-  onAttachVenueToForm,
+  onOpenScannedRecord,
   onAddContact,
   onUpdateContact,
   onDeleteContact,
@@ -106,25 +88,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onToast,
   onRequestGoogleSignIn,
 }) => {
-  // === 1. Image-to-Sheet Scanner State ===
-  const [scanTargetFormId, setScanTargetFormId] = useState(forms[0]?.id || '');
-  const [scanPreviewUrl, setScanPreviewUrl] = useState<string>('');
-  const [scanMimeType, setScanMimeType] = useState('image/jpeg');
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanHeaders, setScanHeaders] = useState<string[]>([]);
-  const [scanRows, setScanRows] = useState<string[][]>([]);
-  const [scanMeta, setScanMeta] = useState<{ documentType: string; confidenceNote: string } | null>(null);
-
-  // === 2. Campus & Event Maps State ===
-  const [mapQuery, setMapQuery] = useState('');
-  const [mapSearching, setMapSearching] = useState(false);
-  const [mapResultText, setMapResultText] = useState('');
-  const [groundedPlaces, setGroundedPlaces] = useState<GroundedPlace[]>([]);
-  const [mapTargetFormId, setMapTargetFormId] = useState(attachVenueFormId || forms[0]?.id || '');
-  const [pinnedCoord, setPinnedCoord] = useState<{ lat: number; lng: number } | null>(null);
-  const [customVenueName, setCustomVenueName] = useState('');
-
-  // === 3. Contacts & Google Chat State ===
+  // === 1. Contacts & Google Chat State ===
   const [contactSearch, setContactSearch] = useState('');
   const [contactCategory, setContactCategory] = useState<'All' | ContactCategory>('All');
   const [contactFormOpen, setContactFormOpen] = useState(false);
@@ -148,179 +112,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [confirmChatSend, setConfirmChatSend] = useState(false);
   const [importingContacts, setImportingContacts] = useState(false);
 
-  // === 4. Quick Notes State ===
+  // === 2. Quick Notes State ===
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
   const [noteColor, setNoteColor] = useState<NoteColor>('sage');
   const [noteDueDate, setNoteDueDate] = useState('');
   const [noteCheckDraft, setNoteCheckDraft] = useState('');
-  const [noteDictating, setNoteDictating] = useState(false);
   const [confirmNotesBackup, setConfirmNotesBackup] = useState(false);
-  const noteDictationRef = useRef<DictationHandle | null>(null);
-
-  useEffect(() => {
-    if (attachVenueFormId) {
-      setMapTargetFormId(attachVenueFormId);
-    }
-  }, [attachVenueFormId]);
-
-  useEffect(() => {
-    return () => {
-      noteDictationRef.current?.stop();
-    };
-  }, []);
-
-  // === Scanner Handlers ===
-  const handleScanFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const optimized = await compressImageFileToDataUrl(file, {
-        maxDim: 1600,
-        preserveAlpha: false,
-        quality: 0.85,
-      });
-      setScanMimeType('image/jpeg');
-      setScanPreviewUrl(optimized);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to read image.', 'error');
-    }
-  };
-
-  const handleAnalyzeImage = async () => {
-    if (!scanPreviewUrl) {
-      onToast('Upload or capture an image first.', 'warning');
-      return;
-    }
-    setIsScanning(true);
-    try {
-      const targetForm = forms.find((f) => f.id === scanTargetFormId);
-      const res = await fetch('/api/gemini/scan-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: scanPreviewUrl,
-          mimeType: scanMimeType,
-          targetFields: targetForm ? targetForm.fields.map((f) => f.label) : [],
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Image scan failed.');
-      setScanHeaders(Array.isArray(data.headers) ? data.headers : []);
-      setScanRows(Array.isArray(data.rows) ? data.rows : []);
-      setScanMeta({
-        documentType: data.documentType || 'Scanned Document',
-        confidenceNote: data.confidenceNote || '',
-      });
-      onToast(`Extracted ${Array.isArray(data.rows) ? data.rows.length : 0} row(s) from image.`, 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to scan image.', 'error');
-    } finally {
-      setIsScanning(false);
-    }
-  };
-
-  const handleAppendScannedToForm = () => {
-    const targetForm = forms.find((f) => f.id === scanTargetFormId);
-    if (!targetForm) {
-      onToast('Select a destination form first.', 'warning');
-      return;
-    }
-    if (scanRows.length === 0) {
-      onToast('No extracted rows to append.', 'warning');
-      return;
-    }
-
-    const mapped = scanRows.map((row) => {
-      const obj: Record<string, string> = {};
-      targetForm.fields.forEach((field, idx) => {
-        const matchedHeaderIdx = scanHeaders.findIndex(
-          (h) =>
-            h.toLowerCase().includes(field.label.toLowerCase()) ||
-            field.label.toLowerCase().includes(h.toLowerCase())
-        );
-        if (matchedHeaderIdx >= 0) {
-          obj[field.id] = row[matchedHeaderIdx] ?? '';
-        } else if (row[idx] !== undefined) {
-          obj[field.id] = row[idx];
-        } else {
-          obj[field.id] = '';
-        }
-      });
-      return obj;
-    });
-
-    onAppendScannedRows(targetForm.id, mapped);
-    onToast(`Appended ${mapped.length} scanned row(s) into "${targetForm.title}".`, 'success');
-    setScanRows([]);
-    setScanHeaders([]);
-    setScanMeta(null);
-  };
-
-  // === Maps Grounding & Pin Handlers ===
-  const handleMapsSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mapQuery.trim()) return;
-    setMapSearching(true);
-    setMapResultText('');
-    setGroundedPlaces([]);
-    try {
-      let coords: { lat?: number; lng?: number } = {};
-      if (navigator.geolocation) {
-        coords = await new Promise((resolve) => {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-            () => resolve({}),
-            { timeout: 3000 }
-          );
-        });
-      }
-
-      const res = await fetch('/api/gemini/maps-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: mapQuery.trim(),
-          lat: coords.lat,
-          lng: coords.lng,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Maps search failed.');
-      setMapResultText(data.text || '');
-      setGroundedPlaces(Array.isArray(data.places) ? data.places : []);
-      onToast('Retrieved live Google Maps location details.', 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to search venue.', 'error');
-    } finally {
-      setMapSearching(false);
-    }
-  };
-
-  const handleAttachGroundedPlace = (place: GroundedPlace) => {
-    const targetId = mapTargetFormId || forms[0]?.id;
-    if (!targetId) {
-      onToast('Create a form first before attaching a venue.', 'warning');
-      return;
-    }
-    onAttachVenueToForm(targetId, place.title, place.uri, place.lat && place.lng ? { lat: place.lat, lng: place.lng } : undefined);
-    onClearAttachVenueFormId();
-    onToast(`Attached "${place.title}" directions to form & announcement post.`, 'success');
-  };
-
-  const handleAttachPinnedCoord = () => {
-    if (!pinnedCoord) return;
-    const targetId = mapTargetFormId || forms[0]?.id;
-    if (!targetId) {
-      onToast('Create a form first before attaching a venue.', 'warning');
-      return;
-    }
-    const label = customVenueName.trim() || `Pinned Venue (${pinnedCoord.lat.toFixed(4)}, ${pinnedCoord.lng.toFixed(4)})`;
-    const url = `https://www.google.com/maps/search/?api=1&query=${pinnedCoord.lat},${pinnedCoord.lng}`;
-    onAttachVenueToForm(targetId, label, url, pinnedCoord);
-    onClearAttachVenueFormId();
-    onToast(`Pinned "${label}" to form & announcement post.`, 'success');
-  };
 
   // === Contacts & Chat Handlers ===
   const filteredContacts = contacts.filter((c) => {
@@ -451,24 +249,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     onToast('Saved departmental note.', 'success');
   };
 
-  const toggleNoteDictation = () => {
-    if (noteDictating) {
-      noteDictationRef.current?.stop();
-      setNoteDictating(false);
-      return;
-    }
-    setNoteDictating(true);
-    noteDictationRef.current = startSpeechDictation(
-      settings.voiceLanguage,
-      (txt) => setNoteContent(txt),
-      (err) => {
-        setNoteDictating(false);
-        onToast(err, 'warning');
-      },
-      () => setNoteDictating(false)
-    );
-  };
-
   const executeNotesDriveBackup = async () => {
     setConfirmNotesBackup(false);
     const token = getWorkspaceAccessToken();
@@ -496,22 +276,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Sub-navigation Hub */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">Integrated Smart Tools Hub</h1>
-            <p className="text-xs text-slate-500">
-              Vision sheet scanner, campus venue maps, faculty/CR dispatch, and pinned admin notes
+      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-5 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
+        <div className="flex flex-col gap-4">
+          <div className="min-w-0">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+              Departmental Tools Hub
+            </h1>
+            <p className="text-xs text-slate-600 mt-1">
+              Live QR verification scanner, faculty &amp; CR dispatch directory, and pinned admin notes
             </p>
           </div>
           <div
             role="tablist"
-            aria-label="Smart tools modules"
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100"
+            aria-label="Departmental tools"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/85 backdrop-blur-sm border border-sky-200/85 shadow-2xs self-start"
           >
             {[
-              { id: 'scanner', label: 'Sheet Scanner', icon: ScanLine },
-              { id: 'maps', label: 'Campus Maps', icon: MapPin },
+              { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
               { id: 'contacts', label: 'Contacts & Chat', icon: Users },
               { id: 'notes', label: 'Quick Notes', icon: StickyNote },
             ].map((item) => {
@@ -521,12 +302,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   key={item.id}
                   type="button"
                   role="tab"
+                  data-testid={`tools-tab-${item.id}`}
                   aria-selected={activeSubTab === item.id}
                   onClick={() => onChangeSubTab(item.id as ToolSubTab)}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                     activeSubTab === item.id
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[var(--brand-primary)] text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-950 hover:bg-white/90'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -538,326 +320,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         </div>
       </section>
 
-      {/* === MODULE 1: IMAGE-TO-SHEET SCANNER === */}
-      {activeSubTab === 'scanner' && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Image-to-Sheet Scanner</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Upload or capture a handwritten attendance sheet, printed roster, or ID card to extract structured rows with Gemini Vision.
-              </p>
-            </div>
-            <select
-              aria-label="Target form for scanned rows"
-              value={scanTargetFormId}
-              onChange={(e) => setScanTargetFormId(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
-            >
-              {forms.map((f) => (
-                <option key={f.id} value={f.id}>
-                  Destination: {f.title}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-5 space-y-3">
-              <label
-                htmlFor="scanner-file-input"
-                className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-200 hover:border-[var(--dept-accent)] bg-slate-50/60 p-6 text-center cursor-pointer transition-colors min-h-[210px]"
-              >
-                {scanPreviewUrl ? (
-                  <img
-                    src={scanPreviewUrl}
-                    alt="Uploaded document preview"
-                    className="max-h-52 rounded-xl object-contain"
-                  />
-                ) : (
-                  <>
-                    <div className="w-12 h-12 rounded-2xl bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] flex items-center justify-center mb-3">
-                      <Camera className="w-6 h-6" />
-                    </div>
-                    <p className="text-sm font-semibold text-slate-800">Upload or Capture Sheet Photo</p>
-                    <p className="text-xs text-slate-500 mt-1">PNG, JPG, or camera capture</p>
-                  </>
-                )}
-                <input
-                  id="scanner-file-input"
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleScanFileChange}
-                  className="hidden"
-                />
-              </label>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleAnalyzeImage}
-                  disabled={isScanning || !scanPreviewUrl}
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-                >
-                  <Upload className="w-4 h-4" />
-                  {isScanning ? 'Extracting Rows…' : 'Analyze Image with AI'}
-                </button>
-                {scanPreviewUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setScanPreviewUrl('');
-                      setScanRows([]);
-                      setScanHeaders([]);
-                      setScanMeta(null);
-                    }}
-                    className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="lg:col-span-7 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Extracted Grid Preview</h3>
-                  <p className="text-xs text-slate-500">
-                    {scanMeta
-                      ? `${scanMeta.documentType}${scanMeta.confidenceNote ? ` · ${scanMeta.confidenceNote}` : ''}`
-                      : 'Review and edit extracted cells before appending to your form sheet'}
-                  </p>
-                </div>
-                {scanRows.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleAppendScannedToForm}
-                    className="min-h-[40px] px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap"
-                  >
-                    Append {scanRows.length} Row(s)
-                  </button>
-                )}
-              </div>
-
-              {scanRows.length === 0 ? (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-8 text-center text-xs text-slate-500">
-                  Upload an attendance roster or ID photo and click <strong>Analyze Image with AI</strong> to populate editable rows here.
-                </div>
-              ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200">
-                        {scanHeaders.map((h, i) => (
-                          <th key={i} className="px-3 py-2 font-semibold text-slate-700 whitespace-nowrap">
-                            {h}
-                          </th>
-                        ))}
-                        <th className="px-2 py-2 w-10" />
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {scanRows.map((row, rIdx) => (
-                        <tr key={rIdx}>
-                          {scanHeaders.map((_, cIdx) => (
-                            <td key={cIdx} className="p-1.5">
-                              <input
-                                type="text"
-                                value={row[cIdx] ?? ''}
-                                onChange={(e) => {
-                                  const next = scanRows.map((r, ri) =>
-                                    ri === rIdx
-                                      ? r.map((cell, ci) => (ci === cIdx ? e.target.value : cell))
-                                      : r
-                                  );
-                                  setScanRows(next);
-                                }}
-                                className="w-full min-w-[100px] rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-900"
-                              />
-                            </td>
-                          ))}
-                          <td className="p-1.5 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setScanRows((prev) => prev.filter((_, i) => i !== rIdx))}
-                              aria-label={`Remove extracted row ${rIdx + 1}`}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
+      {/* === MODULE 1: LIVE CAMERA QR VERIFICATION SCANNER === */}
+      {activeSubTab === 'qr-scanner' && (
+        <QrVerificationScanner
+          forms={forms}
+          records={records}
+          settings={settings}
+          onNavigateToRecord={onOpenScannedRecord}
+          onToast={onToast}
+        />
       )}
 
-      {/* === MODULE 2: CAMPUS & EVENT MAPS === */}
-      {activeSubTab === 'maps' && (
-        <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Campus &amp; Event Maps</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Search live venues via Google Maps Grounding, pin coordinates, and attach directions directly to departmental forms and posts.
-              </p>
-            </div>
-            <select
-              aria-label="Form to attach venue location"
-              value={mapTargetFormId}
-              onChange={(e) => setMapTargetFormId(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
-            >
-              {forms.map((f) => (
-                <option key={f.id} value={f.id}>
-                  Attach to: {f.title}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Gemini Maps Grounding Search */}
-          <form onSubmit={handleMapsSearch} className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={mapQuery}
-                onChange={(e) => setMapQuery(e.target.value)}
-                placeholder="Search university campus, auditorium, lab, or trip venue…"
-                aria-label="Search campus or event venue on Google Maps"
-                className="w-full min-h-[44px] pl-10 pr-4 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[var(--dept-accent)]"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={mapSearching || !mapQuery.trim()}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] disabled:opacity-50 text-white text-sm font-semibold whitespace-nowrap"
-            >
-              {mapSearching ? 'Searching Maps…' : 'Search Google Maps'}
-            </button>
-          </form>
-
-          {/* Interactive Google Map Canvas (when VITE_GOOGLE_MAPS_API_KEY is configured) */}
-          {MAPS_API_KEY ? (
-            <div className="space-y-3">
-              <div className="rounded-2xl overflow-hidden border border-slate-200 h-[340px]">
-                <APIProvider apiKey={MAPS_API_KEY} language="en" region="US" libraries={['marker']}>
-                  <GoogleMap
-                    mapId="DEMO_MAP_ID"
-                    defaultZoom={14}
-                    defaultCenter={pinnedCoord || { lat: 33.6844, lng: 73.0479 }}
-                    gestureHandling="greedy"
-                    internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-                    style={{ width: '100%', height: '100%' }}
-                    onClick={(ev) => {
-                      if (ev.detail.latLng) {
-                        setPinnedCoord({ lat: ev.detail.latLng.lat, lng: ev.detail.latLng.lng });
-                      }
-                    }}
-                  >
-                    {pinnedCoord && (
-                      <AdvancedMarker position={pinnedCoord} title={customVenueName || 'Pinned Event Venue'}>
-                        <Pin
-                          background={settings.accentColor || '#2563EB'}
-                          borderColor={settings.accentColor || '#1D4ED8'}
-                          glyphColor="#FFFFFF"
-                        />
-                      </AdvancedMarker>
-                    )}
-                  </GoogleMap>
-                </APIProvider>
-              </div>
-              {pinnedCoord && (
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3">
-                  <input
-                    type="text"
-                    value={customVenueName}
-                    onChange={(e) => setCustomVenueName(e.target.value)}
-                    placeholder="Label this pinned venue (e.g., CS Seminar Hall)"
-                    className="flex-1 min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
-                  />
-                  <span className="text-xs font-mono-tabular text-slate-600 self-center">
-                    {pinnedCoord.lat.toFixed(5)}, {pinnedCoord.lng.toFixed(5)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAttachPinnedCoord}
-                    className="min-h-[40px] px-4 rounded-lg bg-[var(--dept-accent)] text-white text-xs font-semibold whitespace-nowrap"
-                  >
-                    Attach Pin to Form
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <p>
-                <strong>Gemini Google Maps Grounding</strong> is active for live campus venue search, venue details, and verified Google Maps directions links.
-              </p>
-            </div>
-          )}
-
-          {/* Grounded Results & Direct Google Maps Links */}
-          {(mapResultText || groundedPlaces.length > 0) && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2">
-              {mapResultText && (
-                <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-slate-50/50 p-4 text-xs text-slate-700 leading-relaxed whitespace-pre-line">
-                  {mapResultText}
-                </div>
-              )}
-              <div className={mapResultText ? 'lg:col-span-5 space-y-2.5' : 'lg:col-span-12 space-y-2.5'}>
-                <h3 className="text-xs font-bold text-slate-900">Verified Google Maps Places</h3>
-                {groundedPlaces.length === 0 ? (
-                  <p className="text-xs text-slate-500">No direct map place links returned for this query.</p>
-                ) : (
-                  groundedPlaces.map((place, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-slate-900">{place.title}</p>
-                          <a
-                            href={place.uri}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1 mt-0.5"
-                          >
-                            Open in Google Maps <ExternalLink className="w-3 h-3" />
-                          </a>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleAttachGroundedPlace(place)}
-                          className="min-h-[36px] px-3 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] hover:opacity-90 text-xs font-semibold whitespace-nowrap shrink-0"
-                        >
-                          Attach to Form
-                        </button>
-                      </div>
-                      {place.reviewSnippets && place.reviewSnippets.length > 0 && (
-                        <p className="text-[11px] text-slate-500 italic">
-                          &ldquo;{place.reviewSnippets[0]}&rdquo;
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* === MODULE 3: DEPARTMENT CONTACTS & GOOGLE CHAT DISPATCH === */}
+      {/* === MODULE 2: DEPARTMENT CONTACTS & GOOGLE CHAT DISPATCH === */}
       {activeSubTab === 'contacts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Directory */}
@@ -1136,19 +610,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">New Admin Note</h2>
-              <button
-                type="button"
-                onClick={toggleNoteDictation}
-                aria-label="Voice dictate note"
-                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-                  noteDictating
-                    ? 'bg-red-50 border-red-200 text-red-700'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {noteDictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                {noteDictating ? 'Stop' : 'Dictate'}
-              </button>
             </div>
 
             <input
@@ -1164,7 +625,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               rows={3}
               value={noteContent}
               onChange={(e) => setNoteContent(e.target.value)}
-              placeholder="Meeting minutes, reminders, or voice-dictated notes…"
+              placeholder="Meeting minutes, reminders, or departmental action items…"
               aria-label="Note content"
               className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-800"
             />

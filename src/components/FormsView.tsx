@@ -1,17 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowDown,
   ArrowUp,
   Award,
   Check,
+  CheckCircle2,
+  ClipboardList,
   Copy,
   ExternalLink,
+  Eye,
+  Globe,
   Link2,
   Lock,
-  MapPin,
-  Mic,
-  MicOff,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -20,8 +21,8 @@ import {
   Send,
   Share2,
   ShieldAlert,
-  Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type {
   AnnouncementTone,
@@ -47,10 +48,20 @@ import {
   getWorkspaceAccessToken,
   syncFormToGoogleSheet,
 } from '../services/workspaceAuth';
-import { startSpeechDictation, type DictationHandle } from '../services/liveAudio';
 import { parseFormPromptLocally } from '../utils/smartFormParser';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
+import { CertificatePreviewModal } from './CertificatePreviewModal';
+import { RecordDetailModal } from './RecordDetailModal';
+import { GoogleFormsHubPanel } from './GoogleFormsHubPanel';
+
+export type FormsLaunchTab =
+  | 'preview'
+  | 'responses'
+  | 'announcement'
+  | 'editor'
+  | 'certificates'
+  | 'sync';
 
 interface FormsViewProps {
   forms: DeptForm[];
@@ -59,6 +70,8 @@ interface FormsViewProps {
   settings: DeptSettings;
   workspaceId?: string;
   role?: WorkspaceRole;
+  initialLaunchTab?: FormsLaunchTab;
+  launchTabTrigger?: number;
   isPullingResponses?: boolean;
   onPullResponses?: (
     formId?: string,
@@ -68,16 +81,32 @@ interface FormsViewProps {
   onAddForm: (form: DeptForm) => void;
   onUpdateForm: (form: DeptForm) => void;
   onDeleteForm: (formId: string) => void;
-  onSubmitRecord: (formId: string, data: Record<string, string>) => void;
+  onSubmitRecord: (formId: string, data: Record<string, string>) => FormRecord | void;
+  onMergeRecords?: (incoming: FormRecord[]) => number;
+  onUpdateRecord: (record: FormRecord) => void;
+  onDeleteRecords?: (recordIds: string[]) => void;
+  onOpenRecordsForForm: (formId: string) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
   onRequestGoogleSignIn: () => void;
-  onOpenMapsForForm: (formId: string) => void;
 }
 
-const PROMPT_TEMPLATES = [
-  'Create an Event Registration form for AI Seminar with Full Name, Reg No, Semester, Section, WhatsApp Number, and Venue Map',
-  'FYP Proposal Defense registration form banao with Group Leader, Reg No, Supervisor Name, Project Title, and Track',
-  'Create a Lab Equipment Requisition form for GPU Lab with Student Name, Roll No, Semester, Date Needed, and Hardware Item',
+const QUICK_FORM_TEMPLATES: Array<{ label: string; spec: string }> = [
+  {
+    label: 'Event Registration',
+    spec: 'Create an Event Registration form for Department Seminar with Full Name, Reg No, Semester, Section, Email, and WhatsApp Number',
+  },
+  {
+    label: 'FYP Proposal Defense',
+    spec: 'Create a FYP Proposal Defense registration form with Group Leader, Reg No, Email, Supervisor Name, Project Title, and Track',
+  },
+  {
+    label: 'Lab Equipment Requisition',
+    spec: 'Create a Lab Equipment Requisition form for Computing Lab with Student Name, Roll No, Email, Semester, Date Needed, and Hardware Item',
+  },
+  {
+    label: 'Workshop Attendance',
+    spec: 'Create a Workshop Attendance & Certificate form with Full Name, Reg No, Email, Semester, and Department',
+  },
 ];
 
 const FIELD_TYPES: Array<{ value: FieldType; label: string }> = [
@@ -89,7 +118,7 @@ const FIELD_TYPES: Array<{ value: FieldType; label: string }> = [
   { value: 'radio', label: 'Multiple Choice' },
   { value: 'date', label: 'Date / Time' },
   { value: 'file', label: 'File Upload' },
-  { value: 'location', label: 'Campus Location Pin' },
+  { value: 'location', label: 'Room / Venue' },
 ];
 
 export const FormsView: React.FC<FormsViewProps> = ({
@@ -99,6 +128,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
   settings,
   workspaceId,
   role = 'Admin',
+  initialLaunchTab,
+  launchTabTrigger,
   isPullingResponses = false,
   onPullResponses,
   onSelectForm,
@@ -106,53 +137,73 @@ export const FormsView: React.FC<FormsViewProps> = ({
   onUpdateForm,
   onDeleteForm,
   onSubmitRecord,
+  onMergeRecords,
+  onUpdateRecord,
+  onDeleteRecords,
+  onOpenRecordsForForm,
   onToast,
   onRequestGoogleSignIn,
-  onOpenMapsForForm,
 }) => {
   const readOnly = role === 'Viewer';
-  const [prompt, setPrompt] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [isDictating, setIsDictating] = useState(false);
-  const [launchTab, setLaunchTab] = useState<'preview' | 'announcement' | 'editor' | 'certificates' | 'sync'>('preview');
+  const [quickSpec, setQuickSpec] = useState('');
+  const [launchTab, setLaunchTab] = useState<FormsLaunchTab>(initialLaunchTab || 'preview');
   const [tone, setTone] = useState<AnnouncementTone>('formal');
   const [announcementDraft, setAnnouncementDraft] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Fillable preview state
+  // Fillable preview state & live candidate record highlight
   const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
   const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
+  const [recentRecordId, setRecentRecordId] = useState<string | null>(null);
+  const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
+  const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
 
   // Workspace sync / delete confirmations
   const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
   const [isSyncingWorkspace, setIsSyncingWorkspace] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  const dictationRef = useRef<DictationHandle | null>(null);
   const launchCardRef = useRef<HTMLElement | null>(null);
+  const liveRecordsRef = useRef<HTMLDivElement | null>(null);
 
   const activeForm = forms.find((f) => f.id === selectedFormId) || forms[0] || null;
-  const activeFormRecords = activeForm ? records.filter((r) => r.formId === activeForm.id) : [];
+  const activeFormRecords = useMemo(
+    () =>
+      activeForm
+        ? [...records]
+            .filter((r) => r.formId === activeForm.id)
+            .sort(
+              (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+            )
+        : [],
+    [activeForm, records]
+  );
   const availability = activeForm
     ? evaluateFormAvailability(activeForm, activeFormRecords)
     : null;
   const shareUrl = activeForm
     ? buildShareableFormUrl(activeForm.id, window.location.origin, workspaceId)
     : '';
+  const detailRecord = detailRecordId
+    ? activeFormRecords.find((r) => r.id === detailRecordId) || null
+    : null;
+  const certPreviewRecord = certPreviewRecordId
+    ? activeFormRecords.find((r) => r.id === certPreviewRecordId) || null
+    : null;
 
   useEffect(() => {
-    return () => {
-      dictationRef.current?.stop();
-    };
-  }, []);
+    if (initialLaunchTab && launchTabTrigger) {
+      setLaunchTab(initialLaunchTab);
+    }
+  }, [initialLaunchTab, launchTabTrigger]);
 
   useEffect(() => {
     if (!activeForm) return;
     setPreviewValues({});
     setPreviewErrors({});
     setAnnouncementDraft(formatAnnouncementPost(activeForm, tone, settings, window.location.origin));
-  }, [activeForm?.id, activeForm?.venueMapUrl, activeForm?.googleFormUrl, tone, settings]);
+  }, [activeForm?.id, activeForm?.googleFormUrl, tone, settings]);
 
   useEffect(() => {
     if (!shareUrl) {
@@ -179,151 +230,81 @@ export const FormsView: React.FC<FormsViewProps> = ({
     }
   };
 
-  const toggleDictation = () => {
-    if (isDictating) {
-      dictationRef.current?.stop();
-      setIsDictating(false);
+  const handleQuickBuildForm = (overrideSpec?: string) => {
+    const query = (overrideSpec ?? quickSpec).trim();
+    if (!query) {
+      onToast('Enter a form title or list of fields first, or pick a template below.', 'warning');
       return;
     }
-    setIsDictating(true);
-    dictationRef.current = startSpeechDictation(
-      settings.voiceLanguage,
-      (transcript) => {
-        setPrompt(transcript);
-      },
-      (err) => {
-        setIsDictating(false);
-        onToast(err, 'warning');
-      },
-      () => {
-        setIsDictating(false);
+
+    const data = parseFormPromptLocally({
+      prompt: query,
+      deptName: settings.departmentName,
+      universityName: settings.universityName,
+    });
+
+    const rawFields = Array.isArray(data.fields) ? data.fields : [];
+    const mappedFields: FormField[] = rawFields.map(
+      (
+        f: { label?: string; type?: string; required?: boolean; placeholder?: string; options?: string[] },
+        idx: number
+      ) => {
+        const validType = FIELD_TYPES.some((ft) => ft.value === f.type)
+          ? (f.type as FieldType)
+          : 'text';
+        const cleanId =
+          (f.label || `field_${idx + 1}`)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_|_$/g, '') || `field_${idx + 1}`;
+        return {
+          id: `${cleanId}_${idx}`,
+          label: f.label || `Field ${idx + 1}`,
+          type: validType,
+          required: Boolean(f.required),
+          placeholder: f.placeholder || '',
+          options: Array.isArray(f.options) && f.options.length > 0 ? f.options : undefined,
+        };
       }
     );
-  };
 
-  const handleGenerateForm = async (overridePrompt?: string) => {
-    const query = (overridePrompt ?? prompt).trim();
-    if (!query) {
-      onToast('Enter or dictate a form description first.', 'warning');
-      return;
-    }
-    setIsGenerating(true);
-    try {
-      let data: {
-        title?: string;
-        description?: string;
-        category?: string;
-        deadline?: string;
-        maxResponses?: number | null;
-        venue?: string;
-        fields?: Array<{
-          label?: string;
-          type?: string;
-          required?: boolean;
-          placeholder?: string;
-          options?: string[];
-        }>;
-        announcements?: { formal?: string; friendly?: string; urgent?: string };
-        generatedBy?: string;
-      };
+    const parsedMax =
+      typeof data.maxResponses === 'number' && Number.isFinite(data.maxResponses) && data.maxResponses > 0
+        ? Math.floor(data.maxResponses)
+        : null;
 
-      try {
-        const res = await fetch('/api/gemini/generate-form', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: query,
-            deptName: settings.departmentName,
-            universityName: settings.universityName,
-            language: settings.voiceLanguage,
-          }),
-        });
-        const payload = await res.json().catch(() => ({}));
-        if (!res.ok || !Array.isArray(payload.fields)) {
-          throw new Error(payload.error || 'AI service busy');
-        }
-        data = payload;
-      } catch {
-        // Seamless offline / busy-network smart parser fallback so mobile form creation never fails
-        data = parseFormPromptLocally({
-          prompt: query,
-          deptName: settings.departmentName,
-          universityName: settings.universityName,
-        });
-      }
+    const newForm: DeptForm = {
+      id: `form-${Date.now()}`,
+      title: data.title || 'New Departmental Form',
+      description: data.description || '',
+      category: data.category || 'Departmental',
+      status: 'Active',
+      deadline: data.deadline || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      venue: data.venue || settings.departmentName || 'Main Campus',
+      maxResponses: parsedMax,
+      preventDuplicates: true,
+      createdAt: new Date().toISOString(),
+      fields:
+        mappedFields.length > 0
+          ? mappedFields
+          : [
+              { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+              { id: 'regNo', label: 'Registration No', type: 'text', required: true },
+            ],
+      announcements: {
+        formal: data.announcements?.formal || '',
+        friendly: data.announcements?.friendly || '',
+        urgent: data.announcements?.urgent || '',
+      },
+    };
 
-      const rawFields = Array.isArray(data.fields) ? data.fields : [];
-      const mappedFields: FormField[] = rawFields.map(
-        (
-          f: { label?: string; type?: string; required?: boolean; placeholder?: string; options?: string[] },
-          idx: number
-        ) => {
-          const validType = FIELD_TYPES.some((ft) => ft.value === f.type)
-            ? (f.type as FieldType)
-            : 'text';
-          const cleanId =
-            (f.label || `field_${idx + 1}`)
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, '_')
-              .replace(/^_|_$/g, '') || `field_${idx + 1}`;
-          return {
-            id: `${cleanId}_${idx}`,
-            label: f.label || `Field ${idx + 1}`,
-            type: validType,
-            required: Boolean(f.required),
-            placeholder: f.placeholder || '',
-            options: Array.isArray(f.options) && f.options.length > 0 ? f.options : undefined,
-          };
-        }
-      );
-
-      const parsedMax =
-        typeof data.maxResponses === 'number' && Number.isFinite(data.maxResponses) && data.maxResponses > 0
-          ? Math.floor(data.maxResponses)
-          : null;
-
-      const newForm: DeptForm = {
-        id: `form-${Date.now()}`,
-        title: data.title || 'New Departmental Form',
-        description: data.description || '',
-        category: data.category || 'Departmental',
-        status: 'Active',
-        deadline: data.deadline || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-        venue: data.venue || settings.departmentName || 'Main Campus',
-        maxResponses: parsedMax,
-        preventDuplicates: true,
-        createdAt: new Date().toISOString(),
-        fields:
-          mappedFields.length > 0
-            ? mappedFields
-            : [
-                { id: 'fullName', label: 'Full Name', type: 'text', required: true },
-                { id: 'regNo', label: 'Registration No', type: 'text', required: true },
-              ],
-        announcements: {
-          formal: data.announcements?.formal || '',
-          friendly: data.announcements?.friendly || '',
-          urgent: data.announcements?.urgent || '',
-        },
-      };
-
-      onAddForm(newForm);
-      setPrompt('');
-      setLaunchTab('preview');
-      onToast(
-        `Created "${newForm.title}" with ${newForm.fields.length} fields${
-          data.generatedBy === 'local-fallback' ? ' (Smart Offline Builder)' : ''
-        }.`,
-        'success'
-      );
-      setTimeout(() => {
-        launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 80);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to generate form.', 'error');
-    } finally {
-      setIsGenerating(false);
-    }
+    onAddForm(newForm);
+    setQuickSpec('');
+    setLaunchTab('preview');
+    onToast(`Created "${newForm.title}" with ${newForm.fields.length} fields.`, 'success');
+    setTimeout(() => {
+      launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const handleCreateBlankForm = () => {
@@ -376,10 +357,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
       );
       return;
     }
-    onSubmitRecord(activeForm.id, previewValues);
+    const created = onSubmitRecord(activeForm.id, previewValues);
+    if (created && created.id) {
+      setRecentRecordId(created.id);
+    }
     setPreviewValues({});
     setPreviewErrors({});
-    onToast('Live submission recorded! View it in the Records tab.', 'success');
+    onToast('Candidate record saved and displayed below!', 'success');
+    setTimeout(() => {
+      liveRecordsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 80);
   };
 
   // Schema editor actions
@@ -508,81 +495,89 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* AI Voice & Text Form Generator */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+      {/* Departmental Form Studio & Quick Builder */}
+      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-5 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
           <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">
-              AI Voice &amp; Text Form Generator
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-balance">
+              Form Studio &amp; Quick Builder
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Describe your departmental form in English or Roman Urdu to generate the live schema, QR link, and group announcement.
+            <p className="text-xs text-slate-600 mt-1">
+              Launch a ready-made departmental template, list your fields for instant creation, or build a custom form manually.
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="create-manual-form-btn"
-            disabled={readOnly}
-            onClick={handleCreateBlankForm}
-            className="min-h-[42px] px-4 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-xs font-semibold text-[var(--brand-text-on-soft)] hover:opacity-90 disabled:opacity-40 inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Create Manual Form
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              data-testid="open-google-forms-hub-btn"
+              onClick={() => {
+                setLaunchTab('sync');
+                setTimeout(
+                  () => launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                  60
+                );
+              }}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Globe className="w-4 h-4 text-[var(--brand-primary)]" />
+              Google Forms &amp; Scraper
+            </button>
+            <button
+              type="button"
+              data-testid="create-manual-form-btn"
+              disabled={readOnly}
+              onClick={handleCreateBlankForm}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold shadow-sm disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Create Blank Form
+            </button>
+          </div>
         </div>
 
         <div className="space-y-3">
-          <label htmlFor="ai-form-prompt" className="sr-only">
-            Describe the departmental form to generate
-          </label>
-          <textarea
-            id="ai-form-prompt"
-            rows={3}
-            disabled={readOnly}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            placeholder='e.g., "Create an Event Registration form for AI Seminar with Full Name, Reg No, Email, Semester, and Venue Map"'
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/30 focus:border-[var(--brand-primary)] resize-none"
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <button
-              type="button"
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <label htmlFor="quick-form-spec" className="sr-only">
+              Quickly specify form title and fields
+            </label>
+            <input
+              id="quick-form-spec"
+              type="text"
               disabled={readOnly}
-              onClick={toggleDictation}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap disabled:opacity-40 ${
-                isDictating
-                  ? 'bg-red-50 border-red-200 text-red-700'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {isDictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              {isDictating ? 'Stop Dictation' : 'Voice Dictate'}
-            </button>
-
+              value={quickSpec}
+              onChange={(e) => setQuickSpec(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleQuickBuildForm();
+                }
+              }}
+              placeholder='Quick build: e.g., "Seminar Registration with Full Name, Reg No, Email, Semester, Phone"'
+              className="flex-1 min-h-[44px] rounded-xl border border-sky-200/90 bg-white/95 focus:bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20 focus:border-[var(--brand-primary)] transition-colors"
+            />
             <button
               type="button"
-              onClick={() => handleGenerateForm()}
-              disabled={readOnly || isGenerating || !prompt.trim()}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+              onClick={() => handleQuickBuildForm()}
+              disabled={readOnly || !quickSpec.trim()}
+              className="min-h-[44px] px-5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white disabled:opacity-45 text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap"
             >
-              <Sparkles className="w-4 h-4" />
-              {isGenerating ? 'Generating Form…' : 'Generate Form'}
+              <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
+              Build Form
             </button>
           </div>
 
-          {/* Quick Prompt Starters */}
-          <div className="pt-1 flex flex-wrap gap-2">
-            {PROMPT_TEMPLATES.map((tpl, idx) => (
+          {/* Instant Departmental Templates */}
+          <div className="pt-1 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-600 mr-1">Templates:</span>
+            {QUICK_FORM_TEMPLATES.map((tpl) => (
               <button
-                key={idx}
+                key={tpl.label}
                 type="button"
                 disabled={readOnly}
-                onClick={() => setPrompt(tpl)}
-                className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 text-xs text-slate-700 text-left transition-colors truncate max-w-full sm:max-w-[320px]"
-                title={tpl}
+                onClick={() => handleQuickBuildForm(tpl.spec)}
+                className="px-3 py-1.5 rounded-lg bg-white/85 hover:bg-white border border-sky-200/80 hover:border-[var(--brand-primary)] text-xs font-medium text-slate-700 hover:text-slate-950 transition-colors shadow-2xs"
               >
-                {tpl}
+                + {tpl.label}
               </button>
             ))}
           </div>
@@ -608,17 +603,19 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-semibold whitespace-nowrap">{form.title}</p>
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
+                    className={`text-[10px] font-bold uppercase tracking-wide shrink-0 ${
                       formAvail.canAccept
-                        ? 'bg-emerald-500'
+                        ? 'text-emerald-700'
                         : form.status === 'Paused'
-                          ? 'bg-amber-500'
-                          : 'bg-red-500'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
                     }`}
-                  />
+                  >
+                    {formAvail.canAccept ? 'Open' : form.status}
+                  </span>
                 </div>
                 <p className="text-[11px] text-slate-500 font-mono-tabular">
                   {count}
@@ -641,17 +638,19 @@ export const FormsView: React.FC<FormsViewProps> = ({
           <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-100 space-y-4">
             <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">{activeForm.title}</h2>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                  {activeForm.title}
+                </h2>
+                <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   {availability && (
                     <span
                       data-testid="form-availability-badge"
-                      className={`px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${
+                      className={`font-semibold ${
                         availability.canAccept
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          ? 'text-emerald-700'
                           : availability.reason === 'paused'
-                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                            : 'bg-red-50 text-red-700 border border-red-200'
+                            ? 'text-amber-700'
+                            : 'text-red-700'
                       }`}
                     >
                       {availability.canAccept
@@ -661,11 +660,18 @@ export const FormsView: React.FC<FormsViewProps> = ({
                         : availability.title}
                     </span>
                   )}
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {activeForm.category} · Deadline {activeForm.deadline || 'Open'} · Venue{' '}
-                  {activeForm.venue || 'Campus'}
-                  {activeForm.preventDuplicates ? ' · Duplicate Guard ON' : ''}
+                  <span aria-hidden="true">·</span>
+                  <span>{activeForm.category}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Deadline <span className="font-mono-tabular text-slate-700">{activeForm.deadline || 'Open'}</span></span>
+                  <span aria-hidden="true">·</span>
+                  <span>Venue {activeForm.venue || 'Campus'}</span>
+                  {activeForm.preventDuplicates && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Duplicate Guard ON</span>
+                    </>
+                  )}
                 </p>
               </div>
 
@@ -725,14 +731,15 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600" /> : <Link2 className="w-4 h-4" />}
                   Copy Link
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenMapsForForm(activeForm.id)}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                <a
+                  href={shareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <MapPin className="w-4 h-4" />
-                  Pin Venue
-                </button>
+                  <ExternalLink className="w-4 h-4" />
+                  Open Candidate Form
+                </a>
               </div>
             </div>
 
@@ -742,7 +749,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
               className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100"
             >
               {[
-                { id: 'preview', label: 'Live Preview & QR' },
+                { id: 'preview', label: 'Live Preview & Entry' },
+                { id: 'responses', label: `Candidate Records (${activeFormRecords.length})` },
                 { id: 'announcement', label: 'Group Announcement' },
                 { id: 'editor', label: 'Schema & Limits' },
                 { id: 'certificates', label: 'Certificates' },
@@ -753,7 +761,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={launchTab === t.id}
-                  onClick={() => setLaunchTab(t.id as typeof launchTab)}
+                  onClick={() => setLaunchTab(t.id as FormsLaunchTab)}
                   className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                     launchTab === t.id
                       ? 'bg-white text-slate-900 shadow-xs'
@@ -761,31 +769,21 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   }`}
                 >
                   {t.id === 'certificates' && <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />}
+                  {t.id === 'responses' && <Users className="w-3.5 h-3.5 text-[var(--brand-primary)]" />}
                   {t.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Tab 1: Interactive Fillable Form Preview + QR */}
+          {/* Tab 1: Interactive Fillable Form Preview + QR + Live Generated Form Records */}
           {launchTab === 'preview' && (
-            <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <form onSubmit={handlePreviewSubmit} className="lg:col-span-8 space-y-4">
-                <div className="pb-2 border-b border-slate-100">
-                  <p className="text-sm text-slate-600 leading-relaxed">{activeForm.description}</p>
-                  {activeForm.venueMapUrl && (
-                    <a
-                      href={activeForm.venueMapUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline"
-                    >
-                      <MapPin className="w-3.5 h-3.5" />
-                      Open Venue Directions on Google Maps
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                </div>
+            <div className="p-5 sm:p-6 space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <form onSubmit={handlePreviewSubmit} className="lg:col-span-8 space-y-4">
+                  <div className="pb-2 border-b border-slate-100">
+                    <p className="text-sm text-slate-600 leading-relaxed">{activeForm.description}</p>
+                  </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {activeForm.fields.map((field) => {
@@ -858,7 +856,9 @@ export const FormsView: React.FC<FormsViewProps> = ({
                                   ? 'email'
                                   : field.type === 'date'
                                     ? 'date'
-                                    : 'text'
+                                    : field.type === 'phone'
+                                      ? 'tel'
+                                      : 'text'
                             }
                             value={val}
                             onChange={(e) => {
@@ -868,7 +868,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                             placeholder={
                               field.placeholder ||
                               (field.type === 'location'
-                                ? activeForm.venue || 'Enter campus room or paste Maps link'
+                                ? activeForm.venue || 'Enter room or hall name'
                                 : `Enter ${field.label.toLowerCase()}`)
                             }
                             className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--dept-accent)]"
@@ -893,10 +893,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
                   >
                     <Send className="w-4 h-4" />
-                    Submit Live Test Entry
+                    Submit Candidate Entry
                   </button>
                 </div>
               </form>
@@ -909,7 +909,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     Public Form QR Code
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    Print on notice boards or project in auditorium for instant student registration.
+                    Share this link or QR so candidates can submit entries straight into the live table below.
                   </p>
                 </div>
 
@@ -953,6 +953,301 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   )}
                 </div>
               </div>
+              </div>
+
+              {/* Live Generated Form Records Feed (updates immediately when candidates enter data) */}
+              <div
+                ref={liveRecordsRef}
+                data-testid="generated-form-records-panel"
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden"
+              >
+                <div className="px-4 sm:px-5 py-3.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Live Candidate Records for &ldquo;{activeForm.title}&rdquo; (
+                      <span className="font-mono-tabular">{activeFormRecords.length}</span>)
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Every entry submitted above or via the public candidate link appears here immediately.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onPullResponses && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPullResponses(activeForm.id, { includeGoogle: true, interactive: true })
+                        }
+                        disabled={isPullingResponses}
+                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isPullingResponses ? 'animate-spin' : ''}`} />
+                        {isPullingResponses ? 'Refreshing…' : 'Pull New Entries'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecordsForForm(activeForm.id)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      Open Full Sheet
+                    </button>
+                  </div>
+                </div>
+
+                {activeFormRecords.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-600">
+                    No candidate records yet for this form. Submit an entry in the form above or share the public candidate link to see live records appear here instantly.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto bg-white">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                          <th className="px-4 py-2.5 font-semibold whitespace-nowrap">#</th>
+                          {activeForm.fields.slice(0, 4).map((f) => (
+                            <th key={f.id} className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                              {f.label}
+                            </th>
+                          ))}
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Status</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">Entered</th>
+                          <th className="px-4 py-2.5 font-semibold text-right whitespace-nowrap">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {activeFormRecords.slice(0, 8).map((rec, idx) => {
+                          const isNew = rec.id === recentRecordId;
+                          return (
+                            <tr
+                              key={rec.id}
+                              data-testid="generated-form-record-row"
+                              className={
+                                isNew
+                                  ? 'bg-[var(--brand-soft-bg)]/60 transition-colors'
+                                  : 'hover:bg-slate-50/80 transition-colors'
+                              }
+                            >
+                              <td className="px-4 py-3 font-mono-tabular text-slate-500 whitespace-nowrap">
+                                {idx + 1}
+                                {isNew && (
+                                  <span className="ml-1.5 text-[10px] font-bold uppercase text-[var(--brand-text-on-soft)]">
+                                    New
+                                  </span>
+                                )}
+                              </td>
+                              {activeForm.fields.slice(0, 4).map((f, colIdx) => (
+                                <td
+                                  key={f.id}
+                                  className={`px-3 py-3 max-w-[200px] truncate ${
+                                    colIdx === 0 ? 'font-semibold text-slate-900' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {rec.data[f.id] || '—'}
+                                </td>
+                              ))}
+                              <td className="px-3 py-3 whitespace-nowrap">
+                                <span
+                                  className={`font-semibold ${
+                                    rec.status === 'Verified'
+                                      ? 'text-emerald-700'
+                                      : rec.status === 'Flagged'
+                                        ? 'text-red-700'
+                                        : 'text-amber-800'
+                                  }`}
+                                >
+                                  {rec.status}
+                                </span>
+                              </td>
+                              <td className="px-3 py-3 font-mono-tabular text-slate-500 whitespace-nowrap">
+                                {new Date(rec.submittedAt).toLocaleString([], {
+                                  month: 'short',
+                                  day: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </td>
+                              <td className="px-4 py-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailRecordId(rec.id)}
+                                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setCertPreviewRecordId(rec.id)}
+                                    className="min-h-[32px] px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-[11px] font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Award className="w-3.5 h-3.5" />
+                                    Certificate
+                                  </button>
+                                  {rec.status !== 'Verified' && !readOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateRecord({ ...rec, status: 'Verified' });
+                                        onToast('Marked candidate record as Verified.', 'success');
+                                      }}
+                                      aria-label="Verify candidate record"
+                                      className="min-h-[32px] px-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      Verify
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {activeFormRecords.length > 8 && (
+                      <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                        <span>
+                          Showing latest 8 of{' '}
+                          <strong className="font-mono-tabular">{activeFormRecords.length}</strong>{' '}
+                          candidate records
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLaunchTab('responses')}
+                          className="font-semibold text-[var(--brand-text-on-soft)] hover:underline"
+                        >
+                          View All {activeFormRecords.length} Records
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 2: Dedicated Complete Candidate Records Table for Active Form */}
+          {launchTab === 'responses' && (
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    All Candidate Entries — {activeForm.title} (
+                    <span className="font-mono-tabular">{activeFormRecords.length}</span>)
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Full field-by-field record list with instant certificate preview and verification actions.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onPullResponses && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPullResponses(activeForm.id, { includeGoogle: true, interactive: true })
+                      }
+                      disabled={isPullingResponses}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isPullingResponses ? 'animate-spin' : ''}`} />
+                      {isPullingResponses ? 'Pulling…' : 'Pull New Entries'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onOpenRecordsForForm(activeForm.id)}
+                    className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    Manage &amp; Export in Records
+                  </button>
+                </div>
+              </div>
+
+              {activeFormRecords.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center space-y-2">
+                  <p className="text-sm font-semibold text-slate-800">
+                    No candidate records submitted yet
+                  </p>
+                  <p className="text-xs text-slate-600 max-w-md mx-auto">
+                    Switch to <strong>Live Preview &amp; Entry</strong> or share the candidate form link to collect responses. Every entry appears here immediately.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                        <th className="px-4 py-3 font-semibold whitespace-nowrap">#</th>
+                        {activeForm.fields.map((f) => (
+                          <th key={f.id} className="px-3 py-3 font-semibold whitespace-nowrap">
+                            {f.label}
+                          </th>
+                        ))}
+                        <th className="px-3 py-3 font-semibold whitespace-nowrap">Status</th>
+                        <th className="px-3 py-3 font-semibold whitespace-nowrap">Submitted</th>
+                        <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeFormRecords.map((rec, idx) => (
+                        <tr key={rec.id} className="hover:bg-slate-50/80 transition-colors">
+                          <td className="px-4 py-3 font-mono-tabular text-slate-500">{idx + 1}</td>
+                          {activeForm.fields.map((f, colIdx) => (
+                            <td
+                              key={f.id}
+                              className={`px-3 py-3 max-w-[220px] truncate ${
+                                colIdx === 0 ? 'font-semibold text-slate-900' : 'text-slate-700'
+                              }`}
+                            >
+                              {rec.data[f.id] || '—'}
+                            </td>
+                          ))}
+                          <td className="px-3 py-3 whitespace-nowrap">
+                            <span
+                              className={`font-semibold ${
+                                rec.status === 'Verified'
+                                  ? 'text-emerald-700'
+                                  : rec.status === 'Flagged'
+                                    ? 'text-red-700'
+                                    : 'text-amber-800'
+                              }`}
+                            >
+                              {rec.status}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 font-mono-tabular text-slate-500 whitespace-nowrap">
+                            {new Date(rec.submittedAt).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setDetailRecordId(rec.id)}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                View
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCertPreviewRecordId(rec.id)}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                Certificate
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -1356,88 +1651,35 @@ export const FormsView: React.FC<FormsViewProps> = ({
             />
           )}
 
-          {/* Tab 5: Google Forms & Google Sheets Sync */}
+          {/* Tab 5: Google Forms Creator, Scraper & Full Response Manager */}
           {launchTab === 'sync' && (
-            <div className="p-5 sm:p-6 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/50">
-                  <p className="text-xs font-semibold text-slate-700">Synced Google Form URL</p>
-                  {activeForm.googleFormUrl ? (
-                    <a
-                      href={activeForm.googleFormUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-1.5 text-xs font-mono-tabular text-blue-600 hover:underline inline-flex items-center gap-1 break-all"
-                    >
-                      {activeForm.googleFormUrl}
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    </a>
-                  ) : (
-                    <p className="mt-1.5 text-xs text-slate-500">
-                      Not published to Google Forms yet. Built-in live preview &amp; local database are active.
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/50">
-                  <p className="text-xs font-semibold text-slate-700">Linked Google Sheet URL</p>
-                  {activeForm.googleSheetUrl ? (
-                    <a
-                      href={activeForm.googleSheetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-1.5 text-xs font-mono-tabular text-emerald-700 hover:underline inline-flex items-center gap-1 break-all"
-                    >
-                      {activeForm.googleSheetUrl}
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    </a>
-                  ) : (
-                    <p className="mt-1.5 text-xs text-slate-500">
-                      Not linked to a Google Sheet yet. Click Sync to create and populate automatically.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setConfirmSyncOpen(true)}
-                  disabled={isSyncingWorkspace}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] disabled:opacity-50 text-white text-sm font-semibold transition-colors"
-                >
-                  {isSyncingWorkspace
-                    ? 'Publishing to Google Workspace…'
-                    : activeForm.googleFormUrl
-                      ? 'Re-Sync Sheet Responses'
-                      : 'Publish to Google Forms & Sheets'}
-                </button>
-                {onPullResponses && (
-                  <button
-                    type="button"
-                    data-testid="forms-pull-responses-btn"
-                    onClick={() =>
-                      onPullResponses(activeForm.id, { includeGoogle: true, interactive: true })
-                    }
-                    disabled={isPullingResponses}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-50 text-[var(--brand-text-on-soft)] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isPullingResponses ? 'animate-spin' : ''}`} />
-                    {isPullingResponses ? 'Pulling Responses…' : 'Pull Google Form Responses'}
-                  </button>
-                )}
-                <p className="text-xs text-slate-500">
-                  Pulls entries submitted from any other Google account or public shareable link straight into Records.
-                </p>
-              </div>
-            </div>
+            <GoogleFormsHubPanel
+              activeForm={activeForm}
+              formRecords={activeFormRecords}
+              settings={settings}
+              readOnly={readOnly}
+              isSyncingWorkspace={isSyncingWorkspace}
+              isPullingResponses={isPullingResponses}
+              onRequestPublishSync={() => setConfirmSyncOpen(true)}
+              onPullResponses={onPullResponses}
+              onAddForm={onAddForm}
+              onUpdateForm={onUpdateForm}
+              onMergeRecords={onMergeRecords || (() => 0)}
+              onUpdateRecord={onUpdateRecord}
+              onDeleteRecords={onDeleteRecords}
+              onOpenRecordDetail={setDetailRecordId}
+              onOpenRecordCert={setCertPreviewRecordId}
+              onOpenFullRecords={onOpenRecordsForForm}
+              onRequestGoogleSignIn={onRequestGoogleSignIn}
+              onToast={onToast}
+            />
           )}
         </section>
       ) : (
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
           <p className="text-sm font-semibold text-slate-800">No forms available</p>
           <p className="text-xs text-slate-500 mt-1">
-            Generate a form above with AI or start from a blank form.
+            Use a departmental template above, scrape a Google Form link, or create a blank form.
           </p>
         </div>
       )}
@@ -1464,6 +1706,32 @@ export const FormsView: React.FC<FormsViewProps> = ({
           if (activeForm) onDeleteForm(activeForm.id);
         }}
         onCancel={() => setConfirmDeleteOpen(false)}
+      />
+
+      <RecordDetailModal
+        open={Boolean(detailRecord && activeForm)}
+        form={activeForm}
+        record={detailRecord}
+        settings={settings}
+        onClose={() => setDetailRecordId(null)}
+        onEdit={() => {
+          setDetailRecordId(null);
+          if (activeForm) onOpenRecordsForForm(activeForm.id);
+        }}
+        onUpdateRecord={onUpdateRecord}
+        onToast={onToast}
+        onRequestGoogleSignIn={onRequestGoogleSignIn}
+      />
+
+      <CertificatePreviewModal
+        open={Boolean(certPreviewRecord && activeForm)}
+        form={activeForm}
+        record={certPreviewRecord}
+        settings={settings}
+        readOnly={readOnly}
+        onClose={() => setCertPreviewRecordId(null)}
+        onUpdateRecord={onUpdateRecord}
+        onToast={onToast}
       />
     </div>
   );

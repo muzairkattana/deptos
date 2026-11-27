@@ -1,0 +1,324 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // === Phase 3: Hardened Global Primitives ===
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'uzairkattana@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // === Phase 4: Validation Blueprints (Anti-Update-Gap) ===
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'departmentName', 'universityName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        isOptionalString(data, 'photoUrl', 1000) &&
+        isOptionalString(data, 'departmentName', 160) &&
+        isOptionalString(data, 'universityName', 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudForm(data, userId, formId) {
+      return data.keys().hasAll(['ownerId', 'formId', 'title', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'formId', 'title', 'description', 'category', 'status', 'deadline', 'venue', 'fieldCount', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.formId) &&
+        data.formId == formId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isOptionalString(data, 'description', 2000) &&
+        isOptionalString(data, 'category', 80) &&
+        data.status in ['Active', 'Paused', 'Closed', 'Draft'] &&
+        isOptionalString(data, 'deadline', 40) &&
+        isOptionalString(data, 'venue', 200) &&
+        (!('fieldCount' in data) || (data.fieldCount is int && data.fieldCount >= 0 && data.fieldCount <= 200)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudRecord(data, userId, recordId) {
+      return data.keys().hasAll(['ownerId', 'recordId', 'formId', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'recordId', 'formId', 'status', 'participantName', 'verificationCode', 'certificateStatus', 'submittedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.recordId) &&
+        data.recordId == recordId &&
+        isValidId(data.formId) &&
+        data.status in ['Verified', 'Pending', 'Flagged'] &&
+        isOptionalString(data, 'participantName', 160) &&
+        isOptionalString(data, 'verificationCode', 80) &&
+        (!('certificateStatus' in data) || data.certificateStatus in ['Sent', 'Pending', 'Failed', 'Not Enabled']) &&
+        isOptionalString(data, 'submittedAt', 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatThread(data, userId, threadId) {
+      return data.keys().hasAll(['ownerId', 'threadId', 'title', 'model', 'roleName', 'messageCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'threadId', 'title', 'model', 'roleName', 'systemInstruction', 'messageCount', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.threadId) &&
+        data.threadId == threadId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.model in ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-4-neon', 'gemini-4-carbon'] &&
+        data.roleName is string && data.roleName.size() >= 1 && data.roleName.size() <= 100 &&
+        isOptionalString(data, 'systemInstruction', 2000) &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, threadId) {
+      return data.keys().hasAll(['ownerId', 'threadId', 'role', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'threadId', 'role', 'text', 'model', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.threadId) &&
+        data.threadId == threadId &&
+        data.role in ['user', 'assistant'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 16000 &&
+        isOptionalString(data, 'model', 64) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidImageCreation(data, userId, creationId) {
+      return data.keys().hasAll(['ownerId', 'creationId', 'prompt', 'mode', 'model', 'aspectRatio', 'imageSize', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'creationId', 'prompt', 'mode', 'model', 'aspectRatio', 'imageSize', 'caption', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.creationId) &&
+        data.creationId == creationId &&
+        data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 1200 &&
+        data.mode in ['create', 'edit'] &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 64 &&
+        data.aspectRatio in ['1:1', '16:9', '4:3', '3:4', '9:16', '4:1', '1:4'] &&
+        data.imageSize in ['1K', '2K', '4K'] &&
+        isOptionalString(data, 'caption', 1000) &&
+        data.createdAt is timestamp;
+    }
+
+    // === Admin Registry (Read-only for verified admins; never client-writable) ===
+    match /admins/{adminId} {
+      allow get: if isVerifiedOwner(adminId) || isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    // === User Profiles ===
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'departmentName', 'universityName', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Isolated PII Subcollection (email)
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          );
+        allow delete: if false;
+      }
+
+      // Synced Departmental Forms
+      match /forms/{formId} {
+        allow get: if isValidId(userId) && isValidId(formId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(formId) &&
+          isValidCloudForm(incoming(), userId, formId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(formId) &&
+          isValidCloudForm(incoming(), userId, formId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().formId == existing().formId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'status', 'deadline', 'venue', 'fieldCount', 'updatedAt'])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(formId);
+      }
+
+      // Synced Candidate Records (with parent Form existence invariant)
+      match /records/{recordId} {
+        allow get: if isValidId(userId) && isValidId(recordId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidCloudRecord(incoming(), userId, recordId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)/forms/$(incoming().formId));
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(recordId) &&
+          isValidCloudRecord(incoming(), userId, recordId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().recordId == existing().recordId &&
+          incoming().formId == existing().formId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantName', 'verificationCode', 'certificateStatus', 'submittedAt', 'updatedAt'])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
+      }
+
+      // Multi-turn Gemini Chat Threads
+      match /chatThreads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(threadId) &&
+          isValidChatThread(incoming(), userId, threadId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(threadId) &&
+          isValidChatThread(incoming(), userId, threadId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().threadId == existing().threadId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'roleName', 'systemInstruction', 'messageCount', 'updatedAt'])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(threadId);
+
+        // Master Gate Subcollection: Chat Messages
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) &&
+            isValidId(threadId) &&
+            isValidId(messageId) &&
+            (isOwner(userId) || isAdmin()) &&
+            get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == userId;
+          allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(threadId) &&
+            isValidId(messageId) &&
+            isValidChatMessage(incoming(), userId, threadId) &&
+            incoming().createdAt == request.time &&
+            get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isVerifiedOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(threadId) &&
+            isValidId(messageId) &&
+            get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == request.auth.uid;
+        }
+      }
+
+      // Gemini Image Studio Creation/Edit Metadata Logs
+      match /imageCreations/{creationId} {
+        allow get: if isValidId(userId) && isValidId(creationId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(creationId) &&
+          isValidImageCreation(incoming(), userId, creationId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(creationId);
+      }
+    }
+  }
+}

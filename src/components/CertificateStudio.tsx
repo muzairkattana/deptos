@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Award,
   Download,
   Eye,
+  FileText,
   Mail,
   Move,
+  Pipette,
   RotateCcw,
   Sparkles,
   Upload,
+  Users,
 } from 'lucide-react';
 import type {
   CertificateConfig,
@@ -18,10 +22,15 @@ import type {
   FormRecord,
 } from '../types';
 import {
+  DEFAULT_CERT_PRIMARY_TEXT_COLOR,
   createDefaultCertificateConfig,
   createDefaultCertificateFields,
+  downloadAllCertificatesPdf,
+  downloadAllCertificatesZip,
   downloadCertificatePdf,
   downloadCertificatePng,
+  extractCertificatePrimaryTextColor,
+  normalizeCertificateConfig,
   renderCertificateToCanvas,
 } from '../utils/certificateEngine';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
@@ -53,7 +62,10 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   onToast,
 }) => {
   const config = useMemo<CertificateConfig>(
-    () => form.certificateConfig || createDefaultCertificateConfig(form, settings),
+    () =>
+      normalizeCertificateConfig(
+        form.certificateConfig || createDefaultCertificateConfig(form, settings)
+      ),
     [form, settings]
   );
 
@@ -61,11 +73,33 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   const [showGuides, setShowGuides] = useState(true);
   const [testLongName, setTestLongName] = useState(false);
   const [fittedFontSizes, setFittedFontSizes] = useState<Record<string, number>>({});
+  const [appliedInkColor, setAppliedInkColor] = useState<string>(
+    config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [downloading, setDownloading] = useState<'png' | 'pdf' | null>(null);
+  const [detectingColor, setDetectingColor] = useState(false);
+  const [bulkScope, setBulkScope] = useState<'all' | 'verified'>('all');
+  const [bulkNameOnly, setBulkNameOnly] = useState(true);
+  const [bulkExporting, setBulkExporting] = useState<'pdf' | 'zip' | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{
+    completed: number;
+    total: number;
+    currentName: string;
+  } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const formRecords = useMemo(
+    () => records.filter((r) => r.formId === form.id),
+    [records, form.id]
+  );
+  const verifiedFormRecords = useMemo(
+    () => formRecords.filter((r) => r.status === 'Verified'),
+    [formRecords]
+  );
+  const bulkTargetRecords = bulkScope === 'verified' ? verifiedFormRecords : formRecords;
 
   const sampleRecord = useMemo<FormRecord>(() => {
     const existing = records.find((r) => r.formId === form.id);
@@ -79,7 +113,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
       data: {
         [config.nameFieldId]: 'Elena Vance',
         [config.regFieldId]: 'REG-2026-042',
-        [config.emailFieldId]: 'participant@organization.edu',
+        [config.emailFieldId]: 'candidate@organization.edu',
       },
     };
   }, [records, form.id, config.nameFieldId, config.regFieldId, config.emailFieldId]);
@@ -89,8 +123,10 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
 
   const updateField = (key: CertificateFieldKey, patch: Partial<CertificateFieldLayout>) => {
     if (readOnly) return;
+    const isManualColorOverride = key === 'participantName' && patch.color !== undefined;
     onUpdateConfig({
       ...config,
+      autoMatchTextColor: isManualColorOverride ? false : config.autoMatchTextColor,
       fields: config.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)),
     });
   };
@@ -110,7 +146,10 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
       overrideValues: testLongName ? { participantName: LONG_NAME_SAMPLE } : undefined,
     })
       .then((res) => {
-        if (active) setFittedFontSizes(res.fittedFontSizes);
+        if (active) {
+          setFittedFontSizes(res.fittedFontSizes);
+          setAppliedInkColor(res.appliedPrimaryTextColor);
+        }
       })
       .catch(() => {
         // Ignore transient canvas errors
@@ -130,8 +169,27 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
         quality: 0.88,
       });
       if (dataUrl) {
-        onUpdateConfig({ ...config, templateDataUrl: dataUrl, enabled: true });
-        onToast('Optimized certificate background saved to IndexedDB.', 'success');
+        const primaryInk = await extractCertificatePrimaryTextColor(
+          dataUrl,
+          DEFAULT_CERT_PRIMARY_TEXT_COLOR
+        );
+        const nextFields = config.fields.map((f) =>
+          f.key === 'participantName'
+            ? { ...f, enabled: true, color: primaryInk }
+            : f
+        );
+        onUpdateConfig({
+          ...config,
+          templateDataUrl: dataUrl,
+          enabled: true,
+          autoMatchTextColor: true,
+          detectedPrimaryTextColor: primaryInk,
+          fields: nextFields,
+        });
+        onToast(
+          `Template saved & matched candidate name color to certificate text (${primaryInk}).`,
+          'success'
+        );
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Unable to upload certificate template.', 'error');
@@ -140,12 +198,55 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     }
   };
 
+  const handleAutoDetectInkColor = async () => {
+    if (readOnly) return;
+    setDetectingColor(true);
+    try {
+      const primaryInk = config.templateDataUrl
+        ? await extractCertificatePrimaryTextColor(
+            config.templateDataUrl,
+            DEFAULT_CERT_PRIMARY_TEXT_COLOR
+          )
+        : DEFAULT_CERT_PRIMARY_TEXT_COLOR;
+      onUpdateConfig({
+        ...config,
+        autoMatchTextColor: true,
+        detectedPrimaryTextColor: primaryInk,
+        fields: config.fields.map((f) =>
+          f.key === 'participantName' ? { ...f, color: primaryInk } : f
+        ),
+      });
+      onToast(`Candidate name matched to certificate primary text color (${primaryInk}).`, 'success');
+    } finally {
+      setDetectingColor(false);
+    }
+  };
+
+  const handleApplyNameOnlyCleanMode = () => {
+    if (readOnly) return;
+    const primaryInk = config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR;
+    onUpdateConfig({
+      ...config,
+      autoMatchTextColor: true,
+      detectedPrimaryTextColor: primaryInk,
+      fields: createDefaultCertificateFields(primaryInk),
+    });
+    setSelectedKey('participantName');
+    onToast('Applied clean Candidate-Name-Only layout with auto-matched primary text color.', 'success');
+  };
+
   const positionSelectedFromPointer = (clientX: number, clientY: number) => {
     if (readOnly || !canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const xPct = Math.max(5, Math.min(95, Math.round(((clientX - rect.left) / rect.width) * 1000) / 10));
-    const yPct = Math.max(5, Math.min(95, Math.round(((clientY - rect.top) / rect.height) * 1000) / 10));
+    const xPct = Math.max(
+      5,
+      Math.min(95, Math.round(((clientX - rect.left) / rect.width) * 1000) / 10)
+    );
+    const yPct = Math.max(
+      5,
+      Math.min(95, Math.round(((clientY - rect.top) / rect.height) * 1000) / 10)
+    );
     updateField(selectedKey, { x: xPct, y: yPct });
   };
 
@@ -172,9 +273,64 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     }
   };
 
+  const handleBulkExportAll = async (format: 'pdf' | 'zip') => {
+    if (bulkTargetRecords.length === 0) {
+      onToast(
+        bulkScope === 'verified'
+          ? 'No verified participants found for this form yet.'
+          : 'No participant records found for this form yet.',
+        'warning'
+      );
+      return;
+    }
+
+    setBulkExporting(format);
+    setBulkProgress({ completed: 0, total: bulkTargetRecords.length, currentName: '' });
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const onProgress = (completed: number, total: number, currentName: string) => {
+        setBulkProgress({ completed, total, currentName });
+      };
+      const result =
+        format === 'pdf'
+          ? await downloadAllCertificatesPdf({
+              form,
+              records: bulkTargetRecords,
+              settings,
+              config,
+              origin,
+              nameOnly: bulkNameOnly,
+              onProgress,
+            })
+          : await downloadAllCertificatesZip({
+              form,
+              records: bulkTargetRecords,
+              settings,
+              config,
+              origin,
+              nameOnly: bulkNameOnly,
+              onProgress,
+            });
+
+      onToast(
+        `Downloaded ${result.count} ${bulkNameOnly ? 'Name-Only ' : ''}certificate(s): ${result.fileName}`,
+        'success'
+      );
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'Bulk certificate export failed.',
+        'error'
+      );
+    } finally {
+      setBulkExporting(null);
+      setBulkProgress(null);
+    }
+  };
+
   const fittedNameSize = fittedFontSizes.participantName;
   const baseNameSize =
-    config.fields.find((f) => f.key === 'participantName')?.fontSize || 66;
+    config.fields.find((f) => f.key === 'participantName')?.fontSize || 68;
+  const enabledFieldCount = config.fields.filter((f) => f.enabled).length;
 
   return (
     <div className="p-5 sm:p-6 space-y-6">
@@ -186,8 +342,8 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               <Award className="w-4 h-4 text-[var(--brand-primary)]" />
               Enable Certificates for this Form
             </span>
-            <span className="text-xs text-slate-500 block mt-0.5">
-              Unlocks per-participant certificate generation, preview, download, and email dispatch.
+            <span className="text-xs text-slate-600 block mt-0.5">
+              Generates clean, QR-free certificates with each candidate&apos;s name auto-fitted in the certificate&apos;s primary text color.
             </span>
           </div>
           <input
@@ -205,8 +361,8 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               <Mail className="w-4 h-4 text-[var(--brand-primary)]" />
               Auto-Send Certificate on Submission
             </span>
-            <span className="text-xs text-slate-500 block mt-0.5">
-              Automatically emails PDF + PNG certificate to the participant when they submit the public form.
+            <span className="text-xs text-slate-600 block mt-0.5">
+              Automatically emails the personalized PDF + PNG certificate to the candidate when they submit the form.
             </span>
           </div>
           <input
@@ -226,8 +382,8 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Certificate Background Template</h3>
-            <p className="text-xs text-slate-500">
-              Upload your high-resolution PNG/JPG artwork (stored permanently in IndexedDB) or use the built-in branded template.
+            <p className="text-xs text-slate-600">
+              Upload your PNG/JPG certificate artwork. Only the candidate&apos;s name is placed on top—automatically sized and matched to your certificate&apos;s primary text color (no QR code).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -242,7 +398,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               type="button"
               disabled={readOnly}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               Upload Template (PNG/JPG)
@@ -252,10 +408,20 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 type="button"
                 disabled={readOnly}
                 onClick={() => {
-                  onUpdateConfig({ ...config, templateDataUrl: '' });
+                  onUpdateConfig({
+                    ...config,
+                    templateDataUrl: '',
+                    autoMatchTextColor: true,
+                    detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+                    fields: config.fields.map((f) =>
+                      f.key === 'participantName'
+                        ? { ...f, color: DEFAULT_CERT_PRIMARY_TEXT_COLOR }
+                        : f
+                    ),
+                  });
                   onToast('Switched back to built-in branded certificate template.', 'info');
                 }}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Use Built-in Template
@@ -267,7 +433,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
           <div>
             <label htmlFor="cert-map-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Participant Name Field
+              Candidate Name Field
             </label>
             <select
               id="cert-map-name"
@@ -306,7 +472,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
 
           <div>
             <label htmlFor="cert-map-email" className="block text-xs font-semibold text-slate-700 mb-1">
-              Participant Email Field
+              Candidate Email Field
             </label>
             <select
               id="cert-map-email"
@@ -336,7 +502,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 type="button"
                 onClick={() => setTestLongName((v) => !v)}
                 aria-pressed={testLongName}
-                className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   testLongName
                     ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-primary)] text-[var(--brand-text-on-soft)]'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -350,7 +516,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 type="button"
                 onClick={() => setShowGuides((v) => !v)}
                 aria-pressed={showGuides}
-                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Eye className="w-3.5 h-3.5" />
                 {showGuides ? 'Hide Guides' : 'Show Guides'}
@@ -360,21 +526,24 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
             {fittedNameSize !== undefined && (
               <span
                 data-testid="certificate-autofit-badge"
-                className="text-[11px] font-mono-tabular font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700"
+                className="text-xs font-mono-tabular font-semibold text-slate-700"
               >
-                Name Size: {fittedNameSize}px
-                {fittedNameSize < baseNameSize ? ` (Auto-Fit from ${baseNameSize}px)` : ' (Exact)'}
+                Name: {fittedNameSize}px
+                {fittedNameSize < baseNameSize ? ' (Auto-Fit)' : ' (Exact)'} ·{' '}
+                {enabledFieldCount === 1 ? 'Name Only' : `${enabledFieldCount} Fields`}
               </span>
             )}
           </div>
 
           <div
             data-no-swipe="true"
-            className="rounded-2xl border border-slate-200 bg-slate-100 p-2.5 overflow-hidden shadow-inner"
+            className="rounded-2xl border border-slate-200/90 bg-studio-mat p-4 sm:p-5 overflow-hidden"
           >
             <canvas
               ref={canvasRef}
               data-testid="certificate-studio-canvas"
+              data-qr-code="disabled"
+              data-primary-ink={appliedInkColor}
               onPointerDown={(e) => {
                 if (readOnly) return;
                 setIsDragging(true);
@@ -386,13 +555,13 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               }}
               onPointerUp={() => setIsDragging(false)}
               onPointerLeave={() => setIsDragging(false)}
-              className={`w-full h-auto rounded-xl bg-white shadow-sm block ${
+              className={`w-full h-auto rounded-lg bg-white ring-1 ring-slate-900/10 shadow-[0_20px_48px_-18px_rgba(11,17,32,0.38)] block ${
                 readOnly ? 'cursor-default' : 'cursor-crosshair'
               }`}
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <Move className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
               Click or drag on the canvas to position <strong>{activeField?.label}</strong>.
@@ -402,7 +571,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 type="button"
                 onClick={() => handleDownloadSample('png')}
                 disabled={downloading !== null}
-                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloading === 'png' ? 'Rendering…' : 'Sample PNG'}
@@ -411,7 +580,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 type="button"
                 onClick={() => handleDownloadSample('pdf')}
                 disabled={downloading !== null}
-                className="min-h-[36px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 {downloading === 'pdf' ? 'Rendering…' : 'Sample PDF'}
@@ -422,23 +591,54 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
 
         {/* Field Styling & Placement Inspector (5 cols) */}
         <div className="xl:col-span-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              Dynamic Fields &amp; Auto-Fit Box
-            </h3>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                Candidate Name &amp; Text Placement
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Clean Name-Only default · No QR code added
+              </p>
+            </div>
             <button
               type="button"
               disabled={readOnly}
-              onClick={() =>
-                onUpdateConfig({
-                  ...config,
-                  fields: createDefaultCertificateFields(settings.accentColor || '#2563EB'),
-                })
-              }
-              className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
+              onClick={handleApplyNameOnlyCleanMode}
+              className="text-xs font-semibold text-[var(--brand-text-on-soft)] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" />
-              Reset Layout
+              Reset Name-Only
+            </button>
+          </div>
+
+          {/* Primary Ink Auto-Match Banner */}
+          <div className="rounded-xl bg-white border border-slate-200 p-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                aria-hidden="true"
+                className="w-7 h-7 rounded-lg border border-slate-300 shrink-0 shadow-2xs"
+                style={{ backgroundColor: appliedInkColor }}
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-900 truncate">
+                  Primary Text Ink:{' '}
+                  <span className="font-mono-tabular">{appliedInkColor}</span>
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {config.autoMatchTextColor !== false
+                    ? 'Matched to certificate ink'
+                    : 'Custom manual ink color'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={readOnly || detectingColor}
+              onClick={handleAutoDetectInkColor}
+              className="min-h-[34px] px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap hover:opacity-90"
+            >
+              <Pipette className="w-3 h-3" />
+              {detectingColor ? 'Matching…' : 'Auto-Match'}
             </button>
           </div>
 
@@ -454,15 +654,17 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                   className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-1.5 transition-colors ${
                     active
                       ? 'bg-white border-[var(--brand-primary)] text-slate-900 shadow-2xs'
-                      : 'bg-white/60 border-slate-200 text-slate-600 hover:bg-white'
+                      : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
                   }`}
                 >
                   <span className="truncate">{field.label}</span>
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      field.enabled ? 'bg-emerald-500' : 'bg-slate-300'
+                    className={`text-[10px] font-bold uppercase shrink-0 ${
+                      field.enabled ? 'text-emerald-700' : 'text-slate-400'
                     }`}
-                  />
+                  >
+                    {field.enabled ? 'On' : 'Off'}
+                  </span>
                 </button>
               );
             })}
@@ -481,11 +683,11 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                       onChange={(e) => updateField(activeField.key, { enabled: e.target.checked })}
                       className="w-4 h-4 accent-[var(--brand-primary)]"
                     />
-                    Visible
+                    Show on Certificate
                   </label>
                 ) : (
                   <span className="text-[11px] font-semibold text-[var(--brand-text-on-soft)]">
-                    Required
+                    Always Shown · Auto-Fit
                   </span>
                 )}
               </div>
@@ -493,11 +695,15 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               {/* X / Y Position Sliders */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="flex justify-between text-[11px] font-medium text-slate-600 mb-1">
+                  <label
+                    htmlFor="cert-slider-x"
+                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
                     <span>Horizontal (X)</span>
                     <span className="font-mono-tabular">{activeField.x}%</span>
                   </label>
                   <input
+                    id="cert-slider-x"
                     type="range"
                     min={5}
                     max={95}
@@ -509,11 +715,15 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="flex justify-between text-[11px] font-medium text-slate-600 mb-1">
+                  <label
+                    htmlFor="cert-slider-y"
+                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
                     <span>Vertical (Y)</span>
                     <span className="font-mono-tabular">{activeField.y}%</span>
                   </label>
                   <input
+                    id="cert-slider-y"
                     type="range"
                     min={5}
                     max={95}
@@ -526,37 +736,43 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 </div>
               </div>
 
-              {/* Max Width & Font / QR Size */}
+              {/* Max Width & Base Font Size */}
               <div className="grid grid-cols-2 gap-3">
-                {activeField.key !== 'qrCode' && (
-                  <div>
-                    <label className="flex justify-between text-[11px] font-medium text-slate-600 mb-1">
-                      <span>Max Text Box</span>
-                      <span className="font-mono-tabular">{activeField.maxWidth}%</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={15}
-                      max={92}
-                      step={1}
-                      disabled={readOnly}
-                      value={activeField.maxWidth}
-                      onChange={(e) =>
-                        updateField(activeField.key, { maxWidth: Number(e.target.value) })
-                      }
-                      className="w-full accent-[var(--brand-primary)]"
-                    />
-                  </div>
-                )}
-                <div className={activeField.key === 'qrCode' ? 'col-span-2' : ''}>
-                  <label className="flex justify-between text-[11px] font-medium text-slate-600 mb-1">
-                    <span>{activeField.key === 'qrCode' ? 'QR Size (px)' : 'Base Font Size'}</span>
+                <div>
+                  <label
+                    htmlFor="cert-slider-width"
+                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    <span>Max Text Box</span>
+                    <span className="font-mono-tabular">{activeField.maxWidth}%</span>
+                  </label>
+                  <input
+                    id="cert-slider-width"
+                    type="range"
+                    min={15}
+                    max={92}
+                    step={1}
+                    disabled={readOnly}
+                    value={activeField.maxWidth}
+                    onChange={(e) =>
+                      updateField(activeField.key, { maxWidth: Number(e.target.value) })
+                    }
+                    className="w-full accent-[var(--brand-primary)]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="cert-slider-size"
+                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    <span>Base Font Size</span>
                     <span className="font-mono-tabular">{activeField.fontSize}px</span>
                   </label>
                   <input
+                    id="cert-slider-size"
                     type="range"
-                    min={activeField.key === 'qrCode' ? 90 : 16}
-                    max={activeField.key === 'qrCode' ? 240 : 96}
+                    min={16}
+                    max={96}
                     step={2}
                     disabled={readOnly}
                     value={activeField.fontSize}
@@ -568,96 +784,214 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                 </div>
               </div>
 
-              {/* Typography Controls for Text Fields */}
-              {activeField.key !== 'qrCode' && (
-                <>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Font Family
-                    </label>
-                    <select
-                      disabled={readOnly}
-                      value={activeField.fontFamily}
-                      onChange={(e) =>
-                        updateField(activeField.key, {
-                          fontFamily: e.target.value as CertificateFieldLayout['fontFamily'],
-                        })
-                      }
-                      className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                    >
-                      {FONT_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              {/* Typography Controls */}
+              <div>
+                <label
+                  htmlFor="cert-font-family"
+                  className="block text-[11px] font-medium text-slate-600 mb-1"
+                >
+                  Font Family
+                </label>
+                <select
+                  id="cert-font-family"
+                  disabled={readOnly}
+                  value={activeField.fontFamily}
+                  onChange={(e) =>
+                    updateField(activeField.key, {
+                      fontFamily: e.target.value as CertificateFieldLayout['fontFamily'],
+                    })
+                  }
+                  className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  {FONT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Weight
-                      </label>
-                      <select
-                        disabled={readOnly}
-                        value={activeField.fontWeight}
-                        onChange={(e) =>
-                          updateField(activeField.key, {
-                            fontWeight: e.target.value as CertificateFieldLayout['fontWeight'],
-                          })
-                        }
-                        className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                      >
-                        <option value="400">Regular</option>
-                        <option value="600">SemiBold</option>
-                        <option value="700">Bold</option>
-                        <option value="800">ExtraBold</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Align
-                      </label>
-                      <select
-                        disabled={readOnly}
-                        value={activeField.align}
-                        onChange={(e) =>
-                          updateField(activeField.key, {
-                            align: e.target.value as CertificateFieldLayout['align'],
-                          })
-                        }
-                        className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                      >
-                        <option value="left">Left</option>
-                        <option value="center">Center</option>
-                        <option value="right">Right</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                        Color
-                      </label>
-                      <input
-                        type="color"
-                        disabled={readOnly}
-                        value={activeField.color}
-                        onChange={(e) => updateField(activeField.key, { color: e.target.value })}
-                        className="w-full h-[36px] rounded-lg border border-slate-200 bg-white p-0.5 cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                </>
-              )}
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label
+                    htmlFor="cert-font-weight"
+                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    Weight
+                  </label>
+                  <select
+                    id="cert-font-weight"
+                    disabled={readOnly}
+                    value={activeField.fontWeight}
+                    onChange={(e) =>
+                      updateField(activeField.key, {
+                        fontWeight: e.target.value as CertificateFieldLayout['fontWeight'],
+                      })
+                    }
+                    className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+                  >
+                    <option value="400">Regular</option>
+                    <option value="600">SemiBold</option>
+                    <option value="700">Bold</option>
+                    <option value="800">ExtraBold</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="cert-text-align"
+                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    Align
+                  </label>
+                  <select
+                    id="cert-text-align"
+                    disabled={readOnly}
+                    value={activeField.align}
+                    onChange={(e) =>
+                      updateField(activeField.key, {
+                        align: e.target.value as CertificateFieldLayout['align'],
+                      })
+                    }
+                    className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+                  >
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="cert-text-color"
+                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                  >
+                    Text Color
+                  </label>
+                  <input
+                    id="cert-text-color"
+                    type="color"
+                    disabled={readOnly}
+                    value={activeField.color}
+                    onChange={(e) => updateField(activeField.key, { color: e.target.value })}
+                    className="w-full h-[36px] rounded-lg border border-slate-200 bg-white p-0.5 cursor-pointer"
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>
+      </div>
+
+      {/* Bulk Download Certificates for ALL Participants at Once */}
+      <div
+        data-testid="bulk-certificate-download-panel"
+        className="rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/45 p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 max-w-2xl">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Users className="w-4 h-4 text-[var(--brand-primary)]" />
+              Bulk Download Certificates for All Participants
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Upload your blank certificate above, drag <strong>Candidate Name</strong> onto the blank line, and download personalized certificates for all participants at once—only each participant&apos;s auto-fitted name is added.
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBulkScope('all')}
+              aria-pressed={bulkScope === 'all'}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                bulkScope === 'all'
+                  ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              All Participants ({formRecords.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBulkScope('verified')}
+              aria-pressed={bulkScope === 'verified'}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                bulkScope === 'verified'
+                  ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              Verified Only ({verifiedFormRecords.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkNameOnly}
+              onChange={(e) => setBulkNameOnly(e.target.checked)}
+              className="w-4 h-4 accent-[var(--brand-primary)]"
+            />
+            Name Only on Blank Certificate (auto-fit &amp; primary ink color — nothing else added)
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="bulk-download-pdf-btn"
+              onClick={() => void handleBulkExportAll('pdf')}
+              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
+              className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+            >
+              <FileText className="w-4 h-4" />
+              {bulkExporting === 'pdf'
+                ? 'Building PDF…'
+                : `Download All (${bulkTargetRecords.length}) · 1 PDF`}
+            </button>
+            <button
+              type="button"
+              data-testid="bulk-download-zip-btn"
+              onClick={() => void handleBulkExportAll('zip')}
+              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
+              className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+            >
+              <Archive className="w-4 h-4" />
+              {bulkExporting === 'zip'
+                ? 'Packing ZIP…'
+                : `Download All PNGs (${bulkTargetRecords.length}) · ZIP`}
+            </button>
+          </div>
+        </div>
+
+        {bulkProgress && (
+          <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+              <span>
+                Generating {bulkProgress.completed} of {bulkProgress.total}
+                {bulkProgress.currentName ? `: ${bulkProgress.currentName}` : '…'}
+              </span>
+              <span className="font-mono-tabular">
+                {Math.round((bulkProgress.completed / Math.max(1, bulkProgress.total)) * 100)}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="h-full bg-[var(--brand-primary)] transition-all duration-150"
+                style={{
+                  width: `${Math.round((bulkProgress.completed / Math.max(1, bulkProgress.total)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Automated Email Template */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
         <div>
           <h3 className="text-sm font-bold text-slate-900">Certificate Email Subject &amp; Message Template</h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-600">
             Supports merge tags:{' '}
             <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Participant Name}}'}</code>{' '}
             <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Event Title}}'}</code>{' '}

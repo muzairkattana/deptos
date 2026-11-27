@@ -14,7 +14,6 @@ import {
   Shield,
   ShieldCheck,
   Sliders,
-  Sparkles,
   Trash2,
   Upload,
   X,
@@ -368,7 +367,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             onClick={onLockNow}
             data-testid="settings-header-lock-now"
-            className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto active:scale-95 transition-transform"
+            className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto active:scale-95 transition-all"
           >
             <Lock className="w-3.5 h-3.5" />
             Lock App Now
@@ -416,7 +415,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   University / Main App Logo
                 </p>
                 <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
-                  Updates the main app emblem, browser favicon, and phone home-screen icon immediately.
+                  Shown in the app header, browser web icon (favicon), and phone home-screen app icon.
                 </p>
               </div>
             </div>
@@ -475,12 +474,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   Department / Society Crest Logo
                 </p>
                 <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
-                  Displayed alongside the University logo on official PDFs, certificates, and forms.
+                  Shown on the Home page dashboard, official letterhead PDFs, and certificates.
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform">
+              <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all shadow-2xs">
                 <Upload className="w-3.5 h-3.5" />
                 Upload Department Logo
                 <input
@@ -540,7 +539,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <div>
                 <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  <Palette className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                   Auto-Match App Theme Color to Logo
                 </span>
                 <span className="text-[11px] text-slate-500 block">
@@ -953,9 +952,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           {[
-            { key: 'enableMapsConnector', label: 'Campus Maps & Grounding Connector' },
             { key: 'enableContactsSync', label: 'Google Contacts Directory Sync' },
             { key: 'enableChatDispatch', label: 'Google Chat Announcement Dispatch' },
             { key: 'enableDriveAutoBackup', label: 'Prompt Drive Archive on PDF Export' },
@@ -1017,7 +1015,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={onLockNow}
                 data-testid="lock-app-now-btn"
-                className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="min-h-[34px] px-3 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
               >
                 <Lock className="w-3.5 h-3.5" />
                 Lock Now
@@ -1184,7 +1182,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   disabled={enrollingBiometric || !biometricSupport.supported}
                   onClick={handleEnrollBiometric}
                   data-testid="enroll-biometric-btn"
-                  className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors"
                 >
                   <Fingerprint className="w-3.5 h-3.5" />
                   {enrollingBiometric ? 'Waiting for Sensor…' : 'Set Up Fingerprint / Biometric'}
@@ -1232,69 +1230,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </label>
       </section>
 
-      {/* 4. AI & Voice Controls */}
+      {/* 4. Announcements & Signature Defaults */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Sliders className="w-4 h-4 text-[var(--brand-primary)]" />
-          <h2 className="text-base font-bold text-slate-900">4. AI &amp; Voice Controls</h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-4 py-3 cursor-pointer">
-            <div>
-              <span className="block text-xs font-semibold text-slate-800">High Thinking Default</span>
-              <span className="text-[11px] text-slate-500">Deep reasoning in Copilot</span>
-            </div>
-            <input
-              type="checkbox"
-              disabled={readOnly}
-              checked={settings.highThinkingDefault}
-              onChange={(e) => onUpdateSettings({ highThinkingDefault: e.target.checked })}
-              className="w-4 h-4 accent-[var(--brand-primary)]"
-            />
-          </label>
-
-          <div>
-            <label htmlFor="set-voice-lang" className="block text-xs font-semibold text-slate-700 mb-1">
-              Voice Input Language
-            </label>
-            <select
-              id="set-voice-lang"
-              disabled={readOnly}
-              value={settings.voiceLanguage}
-              onChange={(e) =>
-                onUpdateSettings({
-                  voiceLanguage: e.target.value as DeptSettings['voiceLanguage'],
-                })
-              }
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="Auto-Detect">Auto-Detect (English &amp; Urdu)</option>
-              <option value="English">English</option>
-              <option value="Urdu">Urdu / Roman Urdu</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="set-concise" className="block text-xs font-semibold text-slate-700 mb-1">
-              AI Response Style
-            </label>
-            <select
-              id="set-concise"
-              disabled={readOnly}
-              value={settings.aiConciseness}
-              onChange={(e) =>
-                onUpdateSettings({
-                  aiConciseness: e.target.value as DeptSettings['aiConciseness'],
-                })
-              }
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="concise">Concise Executive</option>
-              <option value="balanced">Balanced</option>
-              <option value="detailed">Detailed Administrative</option>
-            </select>
-          </div>
+          <h2 className="text-base font-bold text-slate-900">4. Announcements &amp; Defaults</h2>
         </div>
 
         <div>
@@ -1309,6 +1249,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => onUpdateSettings({ defaultPostSignature: e.target.value })}
             className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900"
           />
+          <p className="text-[11px] text-slate-500 mt-1">
+            Automatically appended to WhatsApp, Email, and Google Chat announcements generated for your forms.
+          </p>
         </div>
       </section>
 
@@ -1405,9 +1348,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
             >
               <option value="home">Home Command Center</option>
-              <option value="forms">Forms Generator</option>
+              <option value="forms">Forms Studio</option>
               <option value="records">Records &amp; Sheets</option>
-              <option value="tools">Smart Tools Hub</option>
+              <option value="tools">Departmental Tools Hub</option>
             </select>
           </div>
         </div>

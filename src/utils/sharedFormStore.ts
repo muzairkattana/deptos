@@ -1,13 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { DeptForm, FormRecord } from '../types';
-import { getRecordVerificationCode, validateRecordInput } from './deptLogic';
-import { checkDuplicateSubmission, evaluateFormAvailability } from './formLifecycle';
+import type { DeptForm, FormRecord } from '../types.ts';
+import { getRecordVerificationCode, validateRecordInput } from './deptLogic.ts';
+import { checkDuplicateSubmission, evaluateFormAvailability } from './formLifecycle.ts';
 import {
   sanitizePublicSubmissionPayload,
   type PublicBrandingSnapshot,
-} from './formSync';
+} from './formSync.ts';
 
 export interface StoredPublicFormEntry {
   workspaceId: string;

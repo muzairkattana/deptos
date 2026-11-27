@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Cloud,
   Download,
   FilePlus2,
   Fingerprint,
@@ -13,23 +14,22 @@ import {
   ImagePlus,
   Loader2,
   Lock,
-  Mic,
+  LogOut,
+  QrCode,
+  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
-  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
 import type {
   AppStateBackup,
-  CopilotAction,
   DeptContact,
   DeptForm,
   DeptNote,
   DeptSettings,
   ExternalRecordFilter,
-  FormLifecycleStatus,
   FormRecord,
   RecordAttachment,
   RecordStatus,
@@ -41,6 +41,8 @@ import type {
 import { createDemoWorkspaceData, DEFAULT_SETTINGS, DEMO_WORKSPACE_ID } from './data/seedData';
 import { OrgDB } from './services/orgDb';
 import { BrandingProvider } from './context/BrandingContext';
+import { useFirebase } from './context/FirebaseContext';
+import { syncUserProfileToFirestore, syncWorkspaceToFirestore } from './services/firestoreSync';
 import {
   getRecordVerificationCode,
   parseBackupJson,
@@ -50,11 +52,17 @@ import {
 } from './utils/deptLogic';
 import { saveOrShareBlob } from './utils/mobileFileShare';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './utils/formLifecycle';
-import { createDefaultCertificateConfig } from './utils/certificateEngine';
+import {
+  createDefaultCertificateConfig,
+  downloadCertificatePdf,
+  downloadCertificatePng,
+  normalizeCertificateConfig,
+} from './utils/certificateEngine';
 import { dispatchParticipantCertificate } from './services/certificateDispatch';
 import { readAndCompressImage } from './utils/imageUpload';
 import { downloadEntryVerificationPdf } from './services/exports';
 import {
+  fetchGoogleSheetResponsesViaApi,
   fetchLiveGoogleFormResponses,
   getWorkspaceAccessToken,
   initWorkspaceAuth,
@@ -69,12 +77,11 @@ import {
   type TitledExternalResponse,
 } from './utils/formSync';
 import { HomeView } from './components/HomeView';
-import { FormsView } from './components/FormsView';
+import { FormsView, type FormsLaunchTab } from './components/FormsView';
 import { RecordsView } from './components/RecordsView';
 import { ToolsView, type ToolSubTab } from './components/ToolsView';
 import { SettingsView } from './components/SettingsView';
 import { ExportSheet } from './components/ExportSheet';
-import { CopilotDrawer } from './components/CopilotDrawer';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { OfflineIndicator } from './components/PWAInstallUI';
 import { computeUniversityShortName } from './utils/brandingEngine';
@@ -104,24 +111,36 @@ export default function App() {
   const [swipeDir, setSwipeDir] = useState<-1 | 0 | 1>(0);
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const [selectedFormId, setSelectedFormId] = useState<string>('');
-  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('scanner');
-  const [attachVenueFormId, setAttachVenueFormId] = useState<string | null>(null);
+  const [formsLaunchTab, setFormsLaunchTab] = useState<FormsLaunchTab>('preview');
+  const [formsLaunchTrigger, setFormsLaunchTrigger] = useState<number>(0);
+  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('qr-scanner');
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
+  const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
 
-  // Quick search, Export sheet & Copilot
+  // Quick search & Export sheet
   const [searchOpen, setSearchOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [exportFormId, setExportFormId] = useState<string | null>(null);
-  const [copilotOpen, setCopilotOpen] = useState(false);
-  const [copilotInitialMode, setCopilotInitialMode] = useState<'chat' | 'voice'>('chat');
 
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
+
+  // Firebase Auth & Firestore Cloud Sync
+  const {
+    firebaseUser,
+    authReady: firebaseAuthReady,
+    isSigningIn: isFirebaseSigningIn,
+    signInWithGoogle: firebaseSignInWithGoogle,
+    signOut: firebaseSignOut,
+  } = useFirebase();
+  const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
+  const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
 
   // Google Workspace OAuth state
   const [workspaceUser, setWorkspaceUser] = useState<{
     displayName: string | null;
     email: string | null;
+    photoURL?: string | null;
   } | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -171,10 +190,12 @@ export default function App() {
   const [publicSubmitting, setPublicSubmitting] = useState(false);
   const [publicSubmitOutcome, setPublicSubmitOutcome] = useState<{
     recordId: string;
+    record: FormRecord;
     verificationCode: string;
     certificateStatus?: string;
     certificateNote?: string;
   } | null>(null);
+  const [publicCertDownloading, setPublicCertDownloading] = useState<'pdf' | 'png' | null>(null);
 
   const showToast = useCallback(
     (message: string, type: ToastItem['type'] = 'info', undoAction?: () => void) => {
@@ -456,7 +477,7 @@ export default function App() {
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
-    if (e.touches.length !== 1 || copilotOpen || searchOpen || exportFormId) return;
+    if (e.touches.length !== 1 || searchOpen || exportFormId) return;
     const t = e.touches[0];
     touchStartRef.current = {
       x: t.clientX,
@@ -483,7 +504,11 @@ export default function App() {
   useEffect(() => {
     const unsub = initWorkspaceAuth(
       (user) => {
-        setWorkspaceUser({ displayName: user.displayName, email: user.email });
+        setWorkspaceUser({
+          displayName: user.displayName,
+          email: user.email,
+          photoURL: user.photoURL,
+        });
       },
       () => {
         setWorkspaceUser(null);
@@ -492,13 +517,84 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  // Automatically sync signed-in Firebase user profile & isolated PII doc to Firestore
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser) return;
+    void syncUserProfileToFirestore(
+      firebaseUser,
+      settings.departmentName,
+      settings.universityName
+    ).catch((err) => {
+      console.warn('Firestore profile sync warning:', err);
+    });
+  }, [firebaseAuthReady, firebaseUser, settings.departmentName, settings.universityName]);
+
+  const handleSyncFirestoreNow = useCallback(async () => {
+    if (!firebaseUser) {
+      showToast('Sign in with Google first to sync workspace data to Firestore.', 'info');
+      return;
+    }
+    setIsSyncingFirestore(true);
+    try {
+      await syncUserProfileToFirestore(
+        firebaseUser,
+        settings.departmentName,
+        settings.universityName
+      );
+      const result = await syncWorkspaceToFirestore(
+        firebaseUser,
+        formsRef.current,
+        recordsRef.current
+      );
+      const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setLastFirestoreSyncLabel(timeLabel);
+      showToast(
+        `Synced ${result.formsSynced} form(s) and ${result.recordsSynced} record(s) to Firestore.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Firestore sync failed. Please check permissions.',
+        'error'
+      );
+    } finally {
+      setIsSyncingFirestore(false);
+    }
+  }, [firebaseUser, settings.departmentName, settings.universityName, showToast]);
+
+  const handleFirebaseGoogleSignIn = useCallback(async () => {
+    try {
+      const user = await firebaseSignInWithGoogle();
+      if (user) {
+        showToast(`Signed in as ${user.displayName || user.email}. Syncing to Firestore…`, 'success');
+        await syncUserProfileToFirestore(user, settings.departmentName, settings.universityName);
+        const result = await syncWorkspaceToFirestore(user, formsRef.current, recordsRef.current);
+        setLastFirestoreSyncLabel(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
+        showToast(
+          `Cloud database connected (${result.formsSynced} forms, ${result.recordsSynced} records synced).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Google Sign-in canceled or blocked.',
+        'warning'
+      );
+    }
+  }, [firebaseSignInWithGoogle, settings.departmentName, settings.universityName, showToast]);
+
   const handleWorkspaceSignIn = async () => {
     setIsSigningIn(true);
     try {
       const { user } = await signInWithGoogleWorkspace();
-      setWorkspaceUser({ displayName: user.displayName, email: user.email });
+      setWorkspaceUser({
+        displayName: user.displayName,
+        email: user.email,
+        photoURL: user.photoURL,
+      });
       showToast(`Connected Google Workspace (${user.email})`, 'success');
-      // Immediately pull any Google Form responses after connecting Google Workspace
       window.setTimeout(() => {
         handlePullResponses(undefined, { includeGoogle: true, interactive: false }).catch(() => {});
       }, 200);
@@ -512,7 +608,18 @@ export default function App() {
     }
   };
 
-  // === Unified Cross-Account & Google Forms Response Puller ===
+  // Merge scraped or imported external records into workspace state cleanly
+  const handleMergeIncomingRecords = useCallback((incoming: FormRecord[]): number => {
+    if (!incoming.length) return 0;
+    const { merged, addedCount } = mergeIncomingRecords(recordsRef.current, incoming);
+    if (addedCount > 0) {
+      recordsRef.current = merged;
+      setRecords(merged);
+    }
+    return addedCount;
+  }, []);
+
+  // === Unified Cross-Account & Google Forms / Sheets Response Puller ===
   const handlePullResponses = useCallback(
     async (
       targetFormId?: string,
@@ -548,10 +655,12 @@ export default function App() {
           // Offline-safe: continue to Google Forms check if available
         }
 
-        // 2. Pull live responses from linked Google Forms (via OAuth token or Apps Script URL)
+        // 2. Pull live responses from linked Google Forms & linked Google Sheets
         if (includeGoogle) {
           const targetGoogleForms = currentForms.filter(
-            (f) => Boolean(f.googleFormId) && (!targetFormId || f.id === targetFormId)
+            (f) =>
+              Boolean(f.googleFormId || f.googleSheetId || f.googleSheetUrl) &&
+              (!targetFormId || f.id === targetFormId)
           );
           if (targetGoogleForms.length > 0) {
             const token = getWorkspaceAccessToken();
@@ -559,53 +668,100 @@ export default function App() {
 
             if (token) {
               for (const gForm of targetGoogleForms) {
-                try {
-                  const pulled = await fetchLiveGoogleFormResponses(
-                    gForm,
-                    token,
-                    [...currentRecords, ...incoming],
-                    settings.refPrefix
-                  );
-                  if (pulled.imported.length > 0) {
-                    incoming.push(...pulled.imported);
-                  }
-                } catch (err) {
-                  googleErrors.push(
-                    err instanceof Error ? err.message : `Could not fetch responses for ${gForm.title}.`
-                  );
-                }
-              }
-            } else if (appsScriptUrl) {
-              for (const gForm of targetGoogleForms) {
-                try {
-                  const scriptRes = await fetch('/api/apps-script-proxy', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      webhookUrl: appsScriptUrl,
-                      payload: {
-                        action: 'getFormResponses',
-                        googleFormId: gForm.googleFormId,
-                      },
-                    }),
-                  });
-                  const scriptJson = await scriptRes.json().catch(() => ({}));
-                  const rawList = scriptJson?.data?.responses as TitledExternalResponse[] | undefined;
-                  if (scriptRes.ok && scriptJson?.data?.ok && Array.isArray(rawList)) {
-                    const mapped = mapTitledResponsesToRecords(
+                if (gForm.googleFormId) {
+                  try {
+                    const pulled = await fetchLiveGoogleFormResponses(
                       gForm,
-                      rawList,
+                      token,
                       [...currentRecords, ...incoming],
                       settings.refPrefix
                     );
-                    incoming.push(...mapped);
+                    if (pulled.imported.length > 0) {
+                      incoming.push(...pulled.imported);
+                    }
+                  } catch (err) {
+                    googleErrors.push(
+                      err instanceof Error ? err.message : `Could not fetch responses for ${gForm.title}.`
+                    );
                   }
-                } catch {
-                  // Ignore silent background script failure
+                }
+                if (gForm.googleSheetId) {
+                  try {
+                    const pulledSheet = await fetchGoogleSheetResponsesViaApi(
+                      gForm,
+                      gForm.googleSheetId,
+                      token,
+                      [...currentRecords, ...incoming],
+                      settings.refPrefix
+                    );
+                    if (pulledSheet.imported.length > 0) {
+                      incoming.push(...pulledSheet.imported);
+                    }
+                  } catch {
+                    // Sheet API fallback error suppressed if Form API succeeded
+                  }
                 }
               }
-            } else if (interactive) {
-              needsGoogleAuth = true;
+            } else {
+              // Try public Google Sheet scraper first for any linked Google Sheet URLs
+              for (const gForm of targetGoogleForms) {
+                if (gForm.googleSheetUrl) {
+                  try {
+                    const scrapeRes = await fetch('/api/google-forms/scrape-responses', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ url: gForm.googleSheetUrl }),
+                    });
+                    const scrapeJson = await scrapeRes.json().catch(() => ({}));
+                    const rawList = scrapeJson?.responses as TitledExternalResponse[] | undefined;
+                    if (scrapeRes.ok && scrapeJson?.ok && Array.isArray(rawList) && rawList.length > 0) {
+                      const mapped = mapTitledResponsesToRecords(
+                        gForm,
+                        rawList,
+                        [...currentRecords, ...incoming],
+                        settings.refPrefix
+                      );
+                      incoming.push(...mapped);
+                    }
+                  } catch {
+                    // Silent fallback to Apps Script / Google Sign-in if sheet is private
+                  }
+                }
+              }
+
+              if (appsScriptUrl) {
+                for (const gForm of targetGoogleForms) {
+                  if (!gForm.googleFormId) continue;
+                  try {
+                    const scriptRes = await fetch('/api/apps-script-proxy', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        webhookUrl: appsScriptUrl,
+                        payload: {
+                          action: 'getFormResponses',
+                          googleFormId: gForm.googleFormId,
+                        },
+                      }),
+                    });
+                    const scriptJson = await scriptRes.json().catch(() => ({}));
+                    const rawList = scriptJson?.data?.responses as TitledExternalResponse[] | undefined;
+                    if (scriptRes.ok && scriptJson?.data?.ok && Array.isArray(rawList)) {
+                      const mapped = mapTitledResponsesToRecords(
+                        gForm,
+                        rawList,
+                        [...currentRecords, ...incoming],
+                        settings.refPrefix
+                      );
+                      incoming.push(...mapped);
+                    }
+                  } catch {
+                    // Ignore silent background script failure
+                  }
+                }
+              } else if (interactive && incoming.length === 0) {
+                needsGoogleAuth = true;
+              }
             }
           }
         }
@@ -653,6 +809,10 @@ export default function App() {
     };
 
     triggerAutoPull();
+    const intervalId =
+      activeTab === 'forms' || activeTab === 'records'
+        ? window.setInterval(triggerAutoPull, 7000)
+        : null;
     const onFocus = () => triggerAutoPull();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') triggerAutoPull();
@@ -660,15 +820,30 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      if (intervalId !== null) window.clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [booting, session, activeTab, publicParams, verifyParams, handlePullResponses]);
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setGlobalSearch('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [searchOpen]);
+
   const handleWorkspaceSignOut = async () => {
     await signOutWorkspace();
+    await firebaseSignOut();
     setWorkspaceUser(null);
-    showToast('Disconnected Google Workspace session.', 'info');
+    setLastFirestoreSyncLabel(null);
+    showToast('Signed out of Google & Firestore session.', 'info');
   };
 
   const handleUpdateSettings = useCallback((patch: Partial<DeptSettings>) => {
@@ -791,6 +966,7 @@ export default function App() {
       certificateStatus: targetForm?.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',
     };
     setRecords((prev) => [newRec, ...prev]);
+    return newRec;
   };
 
   const handleUpdateRecord = (updated: FormRecord) => {
@@ -805,167 +981,6 @@ export default function App() {
       showToast(`Restored ${removed.length} record(s).`, 'success');
     });
   };
-
-  const handleAppendScannedRows = (formId: string, rows: Array<Record<string, string>>) => {
-    const targetForm = forms.find((f) => f.id === formId);
-    const created: FormRecord[] = rows.map((data, idx) => {
-      const id = `scan-${Date.now()}-${idx}`;
-      return {
-        id,
-        formId,
-        submittedAt: new Date().toISOString(),
-        status: 'Pending',
-        syncState: 'Local Only',
-        data,
-        notes: 'Imported via Image-to-Sheet Scanner',
-        verificationCode: getRecordVerificationCode({ id, formId }, settings.refPrefix),
-        certificateStatus: targetForm?.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',
-      };
-    });
-    setRecords((prev) => [...created, ...prev]);
-    setSelectedFormId(formId);
-  };
-
-  const handleAttachVenueToForm = (
-    formId: string,
-    venue: string,
-    venueMapUrl: string,
-    latLng?: { lat: number; lng: number }
-  ) => {
-    setForms((prev) =>
-      prev.map((f) =>
-        f.id === formId ? { ...f, venue, venueMapUrl, venueLatLng: latLng } : f
-      )
-    );
-  };
-
-  // === AI Copilot Actionable Command Execution ===
-  const handleExecuteCopilotAction = useCallback(
-    (action: CopilotAction): string | void => {
-      if (session?.role === 'Viewer' && action.type !== 'filter_records' && action.type !== 'navigate') {
-        showToast('Viewer role cannot modify forms via Copilot.', 'warning');
-        return 'Blocked (Viewer read-only)';
-      }
-
-      switch (action.type) {
-        case 'create_form': {
-          const title = String(action.payload.title || 'New Registration Form').trim();
-          const description = String(
-            action.payload.description || `Managed by ${settings.departmentName}`
-          ).trim();
-          const category = String(action.payload.category || 'Event Registration');
-          const deadline = String(
-            action.payload.deadline || new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10)
-          );
-          const venue = String(action.payload.venue || settings.address || 'Main Auditorium');
-          const rawMax = action.payload.maxResponses;
-          const maxResponses =
-            typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0
-              ? Math.floor(rawMax)
-              : null;
-
-          const baseForm: DeptForm = {
-            id: `form-${Date.now().toString(36)}`,
-            title,
-            description,
-            category,
-            status: 'Active',
-            createdAt: new Date().toISOString().slice(0, 10),
-            deadline,
-            venue,
-            maxResponses,
-            preventDuplicates: true,
-            closedMessage: 'Registrations for this form are currently closed.',
-            fields: [
-              { id: 'fullName', label: 'Full Name', type: 'text', required: true, placeholder: 'Participant full name' },
-              { id: 'email', label: 'Email Address', type: 'email', required: true, placeholder: 'name@example.edu' },
-              { id: 'regNo', label: 'Registration / ID No', type: 'text', required: true, placeholder: 'ID-2026-001' },
-              { id: 'semester', label: 'Department / Cohort', type: 'text', required: false, placeholder: 'e.g., 6th Semester' },
-            ],
-            announcements: {
-              formal: `OFFICIAL NOTICE — ${title}\nVenue: ${venue}\nDeadline: ${deadline}\nRegister: {{FORM_URL}}\n\n${settings.defaultPostSignature}`,
-              friendly: `Registrations are open for ${title}! Reserve your spot here: {{FORM_URL}}`,
-              urgent: `REMINDER: Register for ${title} before ${deadline}: {{FORM_URL}}`,
-            },
-          };
-          baseForm.certificateConfig = createDefaultCertificateConfig(baseForm, settings);
-          setForms((prev) => [baseForm, ...prev]);
-          setSelectedFormId(baseForm.id);
-          navigateTab('forms');
-          showToast(`Copilot created "${title}"`, 'success');
-          return action.label || `Created "${title}"`;
-        }
-
-        case 'update_form_status': {
-          const formId = String(action.payload.formId || '');
-          const status = String(action.payload.status || 'Active') as FormLifecycleStatus;
-          const target =
-            forms.find((f) => f.id === formId) ||
-            forms.find((f) =>
-              f.title.toLowerCase().includes(String(action.payload.formTitle || '').toLowerCase())
-            ) ||
-            forms[0];
-          if (!target) return 'No matching form found';
-          setForms((prev) => prev.map((f) => (f.id === target.id ? { ...f, status } : f)));
-          showToast(`Set "${target.title}" status to ${status}.`, 'success');
-          return action.label || `${target.title} -> ${status}`;
-        }
-
-        case 'update_form_limit': {
-          const formId = String(action.payload.formId || '');
-          const rawMax = action.payload.maxResponses;
-          const maxResponses =
-            rawMax === null || rawMax === '' || rawMax === undefined
-              ? null
-              : Math.max(1, Number(rawMax));
-          const target = forms.find((f) => f.id === formId) || forms[0];
-          if (!target) return 'No matching form found';
-          setForms((prev) =>
-            prev.map((f) => (f.id === target.id ? { ...f, maxResponses } : f))
-          );
-          showToast(
-            maxResponses
-              ? `Updated "${target.title}" limit to ${maxResponses} responses.`
-              : `Removed response limit on "${target.title}".`,
-            'success'
-          );
-          return action.label || `Updated limit on ${target.title}`;
-        }
-
-        case 'filter_records': {
-          const filter: ExternalRecordFilter = {
-            formId: typeof action.payload.formId === 'string' ? action.payload.formId : undefined,
-            certificateFilter:
-              (action.payload.certificateFilter as ExternalRecordFilter['certificateFilter']) ||
-              undefined,
-            statusFilter:
-              (action.payload.statusFilter as ExternalRecordFilter['statusFilter']) || undefined,
-            search: typeof action.payload.search === 'string' ? action.payload.search : undefined,
-            duplicatesOnly: Boolean(action.payload.duplicatesOnly),
-            explanation:
-              typeof action.payload.explanation === 'string'
-                ? action.payload.explanation
-                : action.label,
-          };
-          if (filter.formId) setSelectedFormId(filter.formId);
-          setExternalRecordFilter(filter);
-          navigateTab('records');
-          showToast(`Filtered Records: ${filter.explanation || 'Applied Copilot filter'}`, 'info');
-          return action.label || 'Filtered Records';
-        }
-
-        case 'navigate': {
-          const tab = action.payload.tab as TabId | undefined;
-          if (tab && TAB_ORDER.includes(tab)) {
-            navigateTab(tab);
-            return `Opened ${tab}`;
-          }
-          return undefined;
-        }
-      }
-    },
-    [forms, navigateTab, session?.role, settings, showToast]
-  );
 
   // Backup Export / Import / Clear Sample Data
   const handleExportBackup = () => {
@@ -1361,6 +1376,7 @@ export default function App() {
 
         setPublicSubmitOutcome({
           recordId: createdRecord.id,
+          record: createdRecord,
           verificationCode,
           certificateStatus: createdRecord.certificateStatus,
           certificateNote: certNote,
@@ -1440,39 +1456,126 @@ export default function App() {
                         </span>
                       )}
                       {publicForm.maxResponses && (
-                        <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] font-semibold">
-                          Seats: {publicFormRecords.length} / {publicForm.maxResponses}
+                        <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] font-semibold font-mono-tabular">
+                          Seats: {effectivePublicCount} / {publicForm.maxResponses}
                         </span>
                       )}
                     </div>
                   </div>
 
                   {publicSubmitOutcome ? (
-                    <div className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-5 text-center space-y-3">
-                      <CheckCircle2 className="w-10 h-10 text-[var(--brand-primary)] mx-auto" />
-                      <p className="text-base font-bold text-slate-900">Registration Submitted</p>
-                      <p className="text-xs text-slate-700">
-                        Your response has been recorded by <strong>{publicSettings.departmentName}</strong>.
-                      </p>
-                      <p className="text-xs font-mono-tabular font-bold text-[var(--brand-text-on-soft)]">
-                        Ref: {publicSubmitOutcome.verificationCode}
-                      </p>
+                    <div
+                      data-testid="public-submit-receipt"
+                      className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-5 space-y-4"
+                    >
+                      <div className="text-center space-y-1.5">
+                        <CheckCircle2 className="w-10 h-10 text-[var(--brand-primary)] mx-auto" />
+                        <p className="text-base font-bold text-slate-900">Registration Recorded</p>
+                        <p className="text-xs text-slate-700">
+                          Your entry has been saved by <strong>{publicSettings.departmentName}</strong>.
+                        </p>
+                        <p className="text-xs font-mono-tabular font-bold text-[var(--brand-text-on-soft)]">
+                          Reference: {publicSubmitOutcome.verificationCode}
+                        </p>
+                      </div>
+
+                      {/* Candidate Submitted Record Summary */}
+                      <div className="rounded-xl bg-white border border-slate-200 p-4 text-left space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                          <span className="text-xs font-bold text-slate-900">Your Submitted Record</span>
+                          <span className="text-[11px] font-mono-tabular text-slate-500">
+                            {new Date(publicSubmitOutcome.record.submittedAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          {publicForm.fields.map((field) => (
+                            <div key={field.id} className="rounded-lg bg-slate-50 px-3 py-2">
+                              <dt className="text-[11px] text-slate-500 font-medium">{field.label}</dt>
+                              <dd className="text-slate-900 font-semibold mt-0.5 break-words">
+                                {publicSubmitOutcome.record.data[field.id] || '—'}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+
                       {publicSubmitOutcome.certificateNote && (
-                        <p className="text-xs text-slate-700 bg-white/80 rounded-xl px-3 py-2 border border-[var(--brand-border)]">
+                        <p className="text-xs text-slate-700 bg-white/90 rounded-xl px-3.5 py-2.5 border border-[var(--brand-border)] text-center">
                           {publicSubmitOutcome.certificateNote}
                         </p>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPublicSubmitOutcome(null);
-                          setPublicValues({});
-                          setPublicAttachments([]);
-                        }}
-                        className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-semibold"
-                      >
-                        Submit Another Response
-                      </button>
+
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {publicForm.certificateConfig?.enabled && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={publicCertDownloading !== null}
+                              onClick={async () => {
+                                setPublicCertDownloading('pdf');
+                                try {
+                                  const certCfg = normalizeCertificateConfig(
+                                    publicForm.certificateConfig ||
+                                      createDefaultCertificateConfig(publicForm, publicSettings)
+                                  );
+                                  await downloadCertificatePdf({
+                                    form: publicForm,
+                                    record: publicSubmitOutcome.record,
+                                    settings: publicSettings,
+                                    config: certCfg,
+                                    origin: window.location.origin,
+                                  });
+                                } finally {
+                                  setPublicCertDownloading(null);
+                                }
+                              }}
+                              className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Award className="w-4 h-4" />
+                              {publicCertDownloading === 'pdf'
+                                ? 'Preparing PDF…'
+                                : 'Download Certificate (PDF)'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={publicCertDownloading !== null}
+                              onClick={async () => {
+                                setPublicCertDownloading('png');
+                                try {
+                                  const certCfg = normalizeCertificateConfig(
+                                    publicForm.certificateConfig ||
+                                      createDefaultCertificateConfig(publicForm, publicSettings)
+                                  );
+                                  await downloadCertificatePng({
+                                    form: publicForm,
+                                    record: publicSubmitOutcome.record,
+                                    settings: publicSettings,
+                                    config: certCfg,
+                                    origin: window.location.origin,
+                                  });
+                                } finally {
+                                  setPublicCertDownloading(null);
+                                }
+                              }}
+                              className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Download className="w-4 h-4" />
+                              {publicCertDownloading === 'png' ? 'Preparing PNG…' : 'Certificate PNG'}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPublicSubmitOutcome(null);
+                            setPublicValues({});
+                            setPublicAttachments([]);
+                          }}
+                          className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          Submit Another Response
+                        </button>
+                      </div>
                     </div>
                   ) : availability && !availability.canAccept ? (
                     <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 text-center space-y-2.5">
@@ -1490,14 +1593,17 @@ export default function App() {
                         </div>
                       )}
 
-                      {publicForm.fields.map((field) => (
+                      {publicForm.fields.map((field) => {
+                        const publicInputId = `public-field-${field.id}`;
+                        return (
                         <div key={field.id}>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label htmlFor={publicInputId} className="block text-xs font-semibold text-slate-700 mb-1">
                             {field.label}
                             {field.required && <span className="text-red-600 ml-0.5">*</span>}
                           </label>
                           {field.type === 'dropdown' || field.type === 'radio' ? (
                             <select
+                              id={publicInputId}
                               value={publicValues[field.id] ?? ''}
                               onChange={(e) =>
                                 setPublicValues((p) => ({ ...p, [field.id]: e.target.value }))
@@ -1513,6 +1619,7 @@ export default function App() {
                             </select>
                           ) : (
                             <input
+                              id={publicInputId}
                               type={
                                 field.type === 'number'
                                   ? 'number'
@@ -1520,7 +1627,9 @@ export default function App() {
                                     ? 'date'
                                     : field.type === 'email'
                                       ? 'email'
-                                      : 'text'
+                                      : field.type === 'phone'
+                                        ? 'tel'
+                                        : 'text'
                               }
                               value={publicValues[field.id] ?? ''}
                               onChange={(e) =>
@@ -1534,7 +1643,8 @@ export default function App() {
                             <p className="text-xs text-red-600 mt-1">{publicErrors[field.id]}</p>
                           )}
                         </div>
-                      ))}
+                        );
+                      })}
 
                       {/* Optional Photo / Screenshot Upload */}
                       <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-2.5">
@@ -1625,10 +1735,6 @@ export default function App() {
   );
   const universityLogoUrl = settings.universityLogoDataUrl || settings.logoDataUrl;
   const departmentLogoUrl = settings.logoDataUrl || settings.universityLogoDataUrl;
-  const hasDistinctDeptLogo =
-    Boolean(departmentLogoUrl) &&
-    Boolean(universityLogoUrl) &&
-    departmentLogoUrl !== universityLogoUrl;
   const appLockEnabled = isAppLockConfigured(settings);
 
   // === Self-Configured PIN & Fingerprint Biometric Lock Screen ===
@@ -1648,130 +1754,177 @@ export default function App() {
 
   return (
     <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
-      <div className="min-h-screen text-[#0F172A] flex flex-col lg:flex-row">
-        {/* Desktop Floating Rounded Side Menu Bar */}
-        <aside className="hidden lg:flex lg:flex-col lg:w-[252px] lg:fixed lg:top-3 lg:bottom-3 lg:left-3 rounded-[28px] bg-white/95 backdrop-blur-xl border border-slate-200/90 shadow-[0_14px_38px_-14px_rgba(15,23,42,0.12)] z-30 overflow-hidden">
-          <div className="px-4 py-4 flex items-center gap-3 border-b border-slate-100">
-            <div className="relative w-11 h-11 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1 flex items-center justify-center shrink-0 shadow-2xs">
-              <img
-                src={universityLogoUrl}
-                alt={`${settings.universityName} main app logo`}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain"
-              />
-              {hasDistinctDeptLogo && (
-                <img
-                  src={departmentLogoUrl}
-                  alt={`${settings.departmentName} department crest`}
-                  referrerPolicy="no-referrer"
-                  className="w-5 h-5 rounded-full bg-white border border-slate-200 p-0.5 object-contain absolute -bottom-1 -right-1 shadow-xs"
-                />
-              )}
-            </div>
-            <div className="min-w-0">
-              <span
-                data-testid="sidebar-app-name"
-                className="font-display text-base font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
-              >
-                {appShortName}
-              </span>
-              <span className="text-[11px] font-semibold text-[var(--brand-text-on-soft)] block truncate">
-                {settings.departmentName}
-              </span>
-            </div>
-          </div>
-
-          <nav aria-label="Primary desktop navigation" className="flex-1 p-3 space-y-2 overflow-y-auto">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigateTab(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`group w-full p-2 rounded-2xl text-sm flex items-center gap-3 transition-all duration-200 whitespace-nowrap ${
-                    active
-                      ? 'bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] font-semibold shadow-2xs'
-                      : 'border border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium'
-                  }`}
-                >
-                  <span
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all duration-200 ${
-                      active
-                        ? 'bg-[var(--brand-primary)] text-white shadow-sm'
-                        : 'bg-slate-100 text-slate-600 group-hover:bg-[var(--brand-soft-bg)] group-hover:text-[var(--brand-text-on-soft)]'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </span>
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="p-3 border-t border-slate-100 space-y-2">
-            <div className="rounded-2xl bg-slate-50/90 border border-slate-200/70 p-3">
-              <p className="text-xs font-bold text-slate-800 truncate">{settings.adminName}</p>
-              <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                {appLockEnabled ? 'PIN / Biometric Protected' : 'Quick Access Mode'}
-              </p>
-            </div>
-            {appLockEnabled ? (
-              <button
-                type="button"
-                onClick={() => setLocked(true)}
-                data-testid="sidebar-lock-app-btn"
-                className="w-full min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Lock App
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => navigateTab('settings')}
-                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
-              >
-                <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                Set PIN / Fingerprint
-              </button>
-            )}
-          </div>
-        </aside>
-
-        {/* Main Column */}
-        <div className="flex-1 flex flex-col lg:pl-[268px] min-w-0">
-          {/* Sticky Top Header (Clean 3-zone contract + Header Copilot Toggle) */}
-          <header className="sticky top-0 z-30 pt-safe bg-white/90 backdrop-blur-xl border-b border-slate-200/80">
-            <div className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3">
-              {/* Zone 1: Brand / Active Workspace + Page Swipe Arrows */}
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="lg:hidden relative w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-0.5 flex items-center justify-center shrink-0">
+      <a href="#main-workspace" className="skip-link">
+        Skip to main content
+      </a>
+      <div className="min-h-screen text-[#0F172A] app-shell-layout">
+        {/* Desktop Left Side Menu Bar — Matches Mobile Bottom Dock Design (Circulating Orbit Border + Rounded Pills, Scrolls Naturally) */}
+        <aside
+          data-testid="desktop-sidebar"
+          className="desktop-left-nav z-20"
+        >
+          <div className="dock-orbit-frame dock-orbit-frame-sidebar">
+            <div className="dock-orbit-surface flex flex-col overflow-hidden">
+              <div className="px-5 py-5 flex items-center gap-3.5 border-b border-slate-100/90">
+                <div className="w-11 h-11 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1.5 flex items-center justify-center shrink-0 shadow-2xs">
                   <img
+                    data-testid="sidebar-university-logo"
                     src={universityLogoUrl}
                     alt={`${settings.universityName} logo`}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
-                  {hasDistinctDeptLogo && (
-                    <img
-                      src={departmentLogoUrl}
-                      alt={`${settings.departmentName} crest`}
-                      referrerPolicy="no-referrer"
-                      className="w-4 h-4 rounded-full bg-white border border-slate-200 p-[1px] object-contain absolute -bottom-1 -right-1 shadow-2xs"
-                    />
-                  )}
+                </div>
+                <div className="min-w-0">
+                  <span
+                    data-testid="sidebar-app-name"
+                    className="font-display text-base font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
+                  >
+                    {appShortName}
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--brand-text-on-soft)] block truncate mt-0.5">
+                    {settings.departmentName}
+                  </span>
+                </div>
+              </div>
+
+              <nav aria-label="Primary desktop navigation" className="p-3 space-y-2">
+                <p className="px-2.5 pt-1 pb-0.5 text-[11px] font-semibold tracking-wide text-slate-400">
+                  Workspace
+                </p>
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTab(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`group w-full min-h-[52px] px-3.5 py-2.5 rounded-[20px] text-sm flex items-center gap-3.5 transition-all duration-200 active:scale-[0.98] whitespace-nowrap ${
+                        active
+                          ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
+                          : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
+                      }`}
+                    >
+                      <span
+                        className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition-all duration-200 ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/90 text-slate-600 shadow-2xs group-hover:bg-white group-hover:text-[var(--brand-text-on-soft)]'
+                        }`}
+                      >
+                        <Icon className="w-[18px] h-[18px]" />
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="p-3.5 border-t border-slate-100/90 space-y-2.5">
+                {firebaseUser ? (
+                  <div className="rounded-[20px] bg-[var(--brand-soft-bg)]/80 border border-[var(--brand-border)] px-3.5 py-3 space-y-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {firebaseUser.photoURL ? (
+                        <img
+                          src={firebaseUser.photoURL}
+                          alt={firebaseUser.displayName || 'User'}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-full border border-white shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                          {(firebaseUser.displayName || firebaseUser.email || 'U')[0].toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">
+                          {firebaseUser.displayName || settings.adminName}
+                        </p>
+                        <p className="text-[10px] text-slate-600 truncate">{firebaseUser.email}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isSyncingFirestore}
+                        onClick={handleSyncFirestoreNow}
+                        className="flex-1 min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[var(--brand-border)] text-[11px] font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isSyncingFirestore ? 'animate-spin' : ''}`} />
+                        {isSyncingFirestore ? 'Syncing…' : 'Sync Cloud'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleWorkspaceSignOut}
+                        aria-label="Sign out of Google account"
+                        className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-red-50 border border-slate-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center transition-colors"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="sidebar-google-signin-btn"
+                    disabled={isFirebaseSigningIn}
+                    onClick={handleFirebaseGoogleSignIn}
+                    className="w-full min-h-[42px] px-3.5 rounded-[18px] bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-border)]/50 border border-[var(--brand-border)] text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    {isFirebaseSigningIn ? 'Signing in…' : 'Sign in with Google'}
+                  </button>
+                )}
+                {appLockEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => setLocked(true)}
+                    data-testid="sidebar-lock-app-btn"
+                    className="w-full min-h-[40px] px-4 rounded-[18px] bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock App
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('settings')}
+                    className="w-full min-h-[40px] px-4 rounded-[18px] border border-slate-200/90 bg-slate-100/75 hover:bg-[var(--brand-soft-bg)] hover:border-[var(--brand-border)] text-xs font-semibold text-slate-700 hover:text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                    Set PIN / Fingerprint
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Column */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Sticky Top Header (Clean 3-zone contract aligned to main workspace grid) */}
+          <header className="sticky top-0 z-30 pt-safe bg-white/85 backdrop-blur-xl border-b border-slate-200/75">
+            <div className="w-full max-w-[1360px] mx-auto h-16 px-5 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-6">
+              {/* Zone 1: Brand / Active Workspace + Page Swipe Arrows */}
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-0.5 items-center justify-center shrink-0">
+                  <img
+                    data-testid="header-university-logo"
+                    src={universityLogoUrl}
+                    alt={`${settings.universityName} logo`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain"
+                  />
                 </div>
                 <div className="flex items-center gap-1 min-w-0">
                   <span
                     data-testid="header-app-name"
                     className="font-display text-sm sm:text-base font-bold text-slate-900 truncate whitespace-nowrap"
                   >
-                    <span className="lg:hidden">{appShortName}</span>
-                    <span className="hidden lg:inline">
+                    <span className="header-brand-compact-text">{appShortName}</span>
+                    <span className="header-brand-desktop-text">
                       {appShortName} · {NAV_ITEMS.find((n) => n.id === activeTab)?.label} · {settings.departmentName}
                     </span>
                   </span>
@@ -1815,7 +1968,7 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Zone 3: Quick Search (mobile) + AI Copilot Show/Hide + Voice Command */}
+              {/* Zone 3: Quick Search (mobile) + Quick QR Scanner & New Form */}
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -1828,41 +1981,16 @@ export default function App() {
 
                 <button
                   type="button"
+                  data-testid="header-qr-scanner-btn"
                   onClick={() => {
-                    if (copilotOpen) {
-                      setCopilotOpen(false);
-                    } else {
-                      setCopilotInitialMode('chat');
-                      setCopilotOpen(true);
-                    }
+                    setToolsSubTab('qr-scanner');
+                    navigateTab('tools');
                   }}
-                  aria-expanded={copilotOpen}
-                  aria-label={copilotOpen ? 'Hide AI Copilot' : 'Show AI Copilot'}
-                  className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                    copilotOpen
-                      ? 'bg-slate-900 border-slate-900 text-white shadow-sm'
-                      : 'bg-white border-slate-200 text-slate-800 hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft-bg)]'
-                  }`}
-                >
-                  <Sparkles
-                    className={`w-4 h-4 ${
-                      copilotOpen ? 'text-white' : 'text-[var(--brand-primary)]'
-                    }`}
-                  />
-                  <span className="hidden sm:inline">{copilotOpen ? 'Hide Copilot' : 'AI Copilot'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCopilotInitialMode('voice');
-                    setCopilotOpen(true);
-                  }}
-                  aria-label="Open AI Voice Command"
+                  aria-label="Open QR Verification Scanner"
                   className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
                 >
-                  <Mic className="w-4 h-4" />
-                  <span className="hidden sm:inline">Voice</span>
+                  <QrCode className="w-4 h-4" />
+                  <span className="hidden sm:inline">Scan QR</span>
                 </button>
               </div>
             </div>
@@ -1870,9 +1998,10 @@ export default function App() {
 
           {/* Main Workspace Content (Supports Left/Right Touch Swipe Page Switching) */}
           <main
+            id="main-workspace"
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 pb-28 lg:pb-10 touch-pan-y"
+            className="flex-1 w-full max-w-[1360px] mx-auto px-5 sm:px-8 lg:px-10 py-6 sm:py-8 lg:py-10 main-workspace-pad touch-pan-y"
           >
             <div
               key={activeTab}
@@ -1892,10 +2021,21 @@ export default function App() {
                   notes={notes}
                   settings={settings}
                   role="Admin"
-                  workspaceUser={workspaceUser}
-                  isSigningIn={isSigningIn}
-                  onSignIn={handleWorkspaceSignIn}
+                  workspaceUser={
+                    firebaseUser
+                      ? {
+                          displayName: firebaseUser.displayName,
+                          email: firebaseUser.email,
+                          photoURL: firebaseUser.photoURL,
+                        }
+                      : workspaceUser
+                  }
+                  isSigningIn={isFirebaseSigningIn || isSigningIn}
+                  isSyncingCloud={isSyncingFirestore}
+                  lastCloudSyncLabel={lastFirestoreSyncLabel}
+                  onSignIn={handleFirebaseGoogleSignIn}
                   onSignOut={handleWorkspaceSignOut}
+                  onSyncCloud={handleSyncFirestoreNow}
                   onNavigate={navigateTab}
                   onSelectFormForRecords={(formId) => {
                     setSelectedFormId(formId);
@@ -1903,15 +2043,29 @@ export default function App() {
                   }}
                   onSelectFormForBuilder={(formId) => {
                     setSelectedFormId(formId);
+                    setFormsLaunchTab('preview');
+                    setFormsLaunchTrigger((n) => n + 1);
                     navigateTab('forms');
                   }}
                   onOpenExport={(formId) => setExportFormId(formId)}
-                  onOpenScannerTool={() => {
-                    setToolsSubTab('scanner');
+                  onOpenQrScannerTool={() => {
+                    setToolsSubTab('qr-scanner');
                     navigateTab('tools');
                   }}
-                  onOpenMapsTool={() => {
-                    setToolsSubTab('maps');
+                  onOpenCertificatesTool={() => {
+                    if (!selectedFormId && forms[0]) {
+                      setSelectedFormId(forms[0].id);
+                    }
+                    setFormsLaunchTab('certificates');
+                    setFormsLaunchTrigger((n) => n + 1);
+                    navigateTab('forms');
+                  }}
+                  onOpenContactsTool={() => {
+                    setToolsSubTab('contacts');
+                    navigateTab('tools');
+                  }}
+                  onOpenNotesTool={() => {
+                    setToolsSubTab('notes');
                     navigateTab('tools');
                   }}
                 />
@@ -1925,6 +2079,8 @@ export default function App() {
                   settings={settings}
                   workspaceId={activeWorkspaceId}
                   role="Admin"
+                  initialLaunchTab={formsLaunchTab}
+                  launchTabTrigger={formsLaunchTrigger}
                   isPullingResponses={isPullingResponses}
                   onPullResponses={handlePullResponses}
                   onSelectForm={setSelectedFormId}
@@ -1932,13 +2088,15 @@ export default function App() {
                   onUpdateForm={handleUpdateForm}
                   onDeleteForm={handleDeleteForm}
                   onSubmitRecord={(formId, data) => handleAddRecord(formId, data, 'Pending')}
+                  onMergeRecords={handleMergeIncomingRecords}
+                  onUpdateRecord={handleUpdateRecord}
+                  onDeleteRecords={handleDeleteRecords}
+                  onOpenRecordsForForm={(formId) => {
+                    setSelectedFormId(formId);
+                    navigateTab('records');
+                  }}
                   onToast={showToast}
                   onRequestGoogleSignIn={handleWorkspaceSignIn}
-                  onOpenMapsForForm={(formId) => {
-                    setAttachVenueFormId(formId);
-                    setToolsSubTab('maps');
-                    navigateTab('tools');
-                  }}
                 />
               )}
 
@@ -1954,6 +2112,8 @@ export default function App() {
                   onPullResponses={handlePullResponses}
                   externalFilter={externalRecordFilter}
                   onClearExternalFilter={() => setExternalRecordFilter(null)}
+                  focusRecordId={focusedRecordId}
+                  onConsumeFocusRecord={() => setFocusedRecordId(null)}
                   onSelectForm={setSelectedFormId}
                   onAddRecord={handleAddRecord}
                   onUpdateRecord={handleUpdateRecord}
@@ -1970,13 +2130,16 @@ export default function App() {
                   activeSubTab={toolsSubTab}
                   onChangeSubTab={setToolsSubTab}
                   forms={forms}
+                  records={records}
                   contacts={contacts}
                   notes={notes}
                   settings={settings}
-                  attachVenueFormId={attachVenueFormId}
-                  onClearAttachVenueFormId={() => setAttachVenueFormId(null)}
-                  onAppendScannedRows={handleAppendScannedRows}
-                  onAttachVenueToForm={handleAttachVenueToForm}
+                  onOpenScannedRecord={(record) => {
+                    setSelectedFormId(record.formId);
+                    setExternalRecordFilter(null);
+                    setFocusedRecordId(record.id);
+                    navigateTab('records');
+                  }}
                   onAddContact={(c) => setContacts((prev) => [c, ...prev])}
                   onUpdateContact={(u) =>
                     setContacts((prev) => prev.map((c) => (c.id === u.id ? u : c)))
@@ -2023,51 +2186,38 @@ export default function App() {
           </main>
         </div>
 
-        {/* Permanently Fixed Floating Rounded Mobile Bottom Menu Bar */}
+        {/* Floating Rounded Bottom Menu Bar with Circulating Border Orbit (Tablet & Mobile Only) */}
         <nav
-          aria-label="Primary mobile navigation"
+          aria-label="Primary mobile and tablet navigation"
           data-dock-visible="true"
-          className="lg:hidden fixed inset-x-0 bottom-0 z-50 px-3 pt-2 pb-3 pb-safe bg-gradient-to-t from-[#F8FAFC] via-[#F8FAFC]/90 to-transparent pointer-events-none"
+          data-testid="mobile-bottom-nav"
+          className="mobile-tablet-bottom-nav fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pb-3 pb-safe bg-gradient-to-t from-[#F3F5F9]/95 via-[#F3F5F9]/75 to-transparent pointer-events-none"
         >
-          <div className="max-w-md mx-auto rounded-[28px] bg-white/95 backdrop-blur-xl border border-slate-200/90 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18),0_2px_8px_rgba(15,23,42,0.06)] p-1.5 grid grid-cols-5 gap-1.5 pointer-events-auto">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigateTab(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`min-h-[54px] py-1.5 px-1 rounded-[20px] flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95 ${
-                    active
-                      ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
-                      : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
-                  }`}
-                >
-                  <Icon className="w-[18px] h-[18px]" />
-                  <span className="text-[10px] leading-none tracking-tight">{item.label}</span>
-                </button>
-              );
-            })}
+          <div className="dock-orbit-frame max-w-md mx-auto pointer-events-auto">
+            <div className="dock-orbit-surface p-1.5 grid grid-cols-5 gap-1.5">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`min-h-[54px] py-1.5 px-1 rounded-[20px] flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95 ${
+                      active
+                        ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
+                        : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
+                    }`}
+                  >
+                    <Icon className="w-[18px] h-[18px]" />
+                    <span className="text-[10px] leading-none tracking-tight">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </nav>
-
-        {/* Floating Action Button for AI Copilot (hidden while drawer is open) */}
-        {!copilotOpen && (
-          <button
-            type="button"
-            onClick={() => {
-              setCopilotInitialMode('chat');
-              setCopilotOpen(true);
-            }}
-            aria-label="Open AI Copilot"
-            className="fixed bottom-[92px] lg:bottom-6 right-4 lg:right-6 z-40 min-h-[50px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white shadow-lg shadow-slate-900/20 inline-flex items-center gap-2 transition-all duration-300 active:scale-95"
-          >
-            <Sparkles className="w-4 h-4 text-white" />
-            <span className="text-xs font-semibold hidden sm:inline">AI Copilot</span>
-          </button>
-        )}
 
         {/* Quick Global Search Modal (Mobile Bottom Sheet / Desktop Dialog) */}
         {searchOpen && (
@@ -2076,6 +2226,12 @@ export default function App() {
             role="dialog"
             aria-modal="true"
             aria-label="Quick workspace search"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setSearchOpen(false);
+                setGlobalSearch('');
+              }
+            }}
           >
             <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden animate-sheet-up pb-safe">
               <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-100">
@@ -2191,20 +2347,6 @@ export default function App() {
           onClose={() => setExportFormId(null)}
           onToast={showToast}
           onRequestGoogleSignIn={handleWorkspaceSignIn}
-        />
-
-        {/* Upgraded AI Copilot Drawer */}
-        <CopilotDrawer
-          open={copilotOpen}
-          initialMode={copilotInitialMode}
-          forms={forms}
-          records={records}
-          contacts={contacts}
-          notes={notes}
-          settings={settings}
-          onExecuteAction={handleExecuteCopilotAction}
-          onClose={() => setCopilotOpen(false)}
-          onToast={showToast}
         />
 
         {/* Toast Notifications (with Undo support) */}

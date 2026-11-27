@@ -4,8 +4,8 @@ import type {
   FormField,
   FormRecord,
   RecordAttachment,
-} from '../types';
-import { getRecordVerificationCode } from './deptLogic';
+} from '../types.ts';
+import { getRecordVerificationCode } from './deptLogic.ts';
 
 export interface PublicBrandingSnapshot {
   universityName: string;

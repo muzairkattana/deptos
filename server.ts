@@ -3,7 +3,15 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  ThinkingLevel,
+  Type,
+  type GenerateContentResponse,
+  type LiveServerMessage,
+} from '@google/genai';
+import { WebSocketServer, type WebSocket } from 'ws';
 import {
   GROQ_MODELS,
   isAllowedAppsScriptUrl,
@@ -11,15 +19,30 @@ import {
   parseJsonFromModelText,
   resolveActiveProvider,
   sanitizeImageMimeType,
+  sanitizeProxySafeHttpStatus,
 } from './src/utils/aiServerHelpers.ts';
+import {
+  extractGroundingSources,
+  sanitizeAspectRatio,
+  sanitizeChatModel,
+  sanitizeImageSize,
+  sanitizeLiveVoice,
+} from './src/utils/geminiStudioHelpers.ts';
 import { parseFormPromptLocally } from './src/utils/smartFormParser.ts';
 import { SharedFormStore } from './src/utils/sharedFormStore.ts';
+import {
+  parseCsvToTitledResponses,
+  parseGoogleFormPublicHtml,
+  validateGoogleFormUrl,
+  validateGoogleSheetUrl,
+} from './src/utils/googleFormScraper.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
 type GroqMessageContent =
   | string
@@ -98,10 +121,14 @@ async function callGroqChat(options: {
   throw lastError || new Error('Groq API request failed.');
 }
 
+function getGeminiApiKey(): string {
+  return process.env.GEMINI_API_KEY?.trim() || process.env.API_KEY?.trim() || '';
+}
+
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
-    throw new Error('AI API key is not configured. Please add GROQ_API_KEY in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -113,9 +140,8 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-function formatAiError(err: unknown): { status: number; message: string } {
+function formatAiError(err: unknown, context: 'gemini' | 'groq' = 'groq'): { status: number; message: string } {
   let raw = err instanceof Error ? err.message : String(err);
-  // Unwrap nested JSON error blobs such as {"error":{"code":503,"message":"..."}}
   if (raw.trim().startsWith('{')) {
     try {
       const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number }; message?: string };
@@ -125,7 +151,7 @@ function formatAiError(err: unknown): { status: number; message: string } {
     }
   }
   if (raw.includes('not configured')) {
-    return { status: 503, message: raw };
+    return { status: 400, message: raw };
   }
   if (
     raw.includes('PERMISSION_DENIED') ||
@@ -137,18 +163,30 @@ function formatAiError(err: unknown): { status: number; message: string } {
   ) {
     return {
       status: 403,
-      message: 'AI API authentication error. Please verify your GROQ_API_KEY in Settings > Secrets.',
+      message:
+        context === 'gemini'
+          ? 'Gemini API permission error. Check your GEMINI_API_KEY (or select a billing-enabled key for paid models) in Settings > Secrets.'
+          : 'AI API authentication error. Please verify your API key in Settings > Secrets.',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('rate_limit') || raw.includes('429')) {
     return {
       status: 429,
-      message: 'AI service is temporarily busy (rate limit). Please wait a few seconds and try again.',
+      message:
+        context === 'gemini'
+          ? 'Gemini quota reached or this model requires a billing-enabled API key. You can switch to gemini-4-hydrogen / gemini-3.1-flash-lite or select a paid key in Settings > Secrets.'
+          : 'AI service is temporarily busy (rate limit). Please wait a few seconds and try again.',
+    };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return {
+      status: 404,
+      message: `Requested model is unavailable for this API key (${raw}). Try gemini-4-hydrogen or verify your key in Settings > Secrets.`,
     };
   }
   if (raw.includes('UNAVAILABLE') || raw.includes('high demand') || raw.includes('503')) {
     return {
-      status: 503,
+      status: 429,
       message: 'AI model is temporarily experiencing high demand. Please retry in a moment.',
     };
   }
@@ -162,15 +200,16 @@ async function startServer() {
 
   // Health check (exposes only provider status booleans, never secret values)
   app.get('/api/health', (_req, res) => {
+    const geminiKey = process.env.GEMINI_API_KEY?.trim() || process.env.API_KEY?.trim();
     const provider = resolveActiveProvider({
       GROQ_API_KEY: process.env.GROQ_API_KEY,
-      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GEMINI_API_KEY: geminiKey,
     });
     res.json({
       ok: true,
       provider,
       hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()),
-      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      hasGeminiKey: Boolean(geminiKey),
     });
   });
 
@@ -203,7 +242,7 @@ Return ONLY valid JSON matching this schema:
 }`;
 
       const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
-      const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+      const hasGemini = Boolean(getGeminiApiKey());
 
       if (hasGroq) {
         try {
@@ -322,7 +361,7 @@ Return ONLY valid JSON:
 
       const provider = resolveActiveProvider({
         GROQ_API_KEY: process.env.GROQ_API_KEY,
-        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_API_KEY: getGeminiApiKey(),
       });
 
       if (provider === 'groq') {
@@ -397,7 +436,7 @@ Return ONLY valid JSON with matching record IDs and a 1-sentence plain-English e
 
       const provider = resolveActiveProvider({
         GROQ_API_KEY: process.env.GROQ_API_KEY,
-        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_API_KEY: getGeminiApiKey(),
       });
 
       if (provider === 'groq') {
@@ -464,12 +503,12 @@ Return ONLY valid JSON:
 
       const provider = resolveActiveProvider({
         GROQ_API_KEY: process.env.GROQ_API_KEY,
-        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_API_KEY: getGeminiApiKey(),
       });
 
       if (provider === 'groq') {
         const text = await callGroqChat({
-          models: [GROQ_MODELS.vision],
+          models: [GROQ_MODELS.vision, GROQ_MODELS.visionFallback],
           messages: [
             {
               role: 'user',
@@ -531,113 +570,18 @@ Return ONLY valid JSON:
     }
   });
 
-  // 5. Campus & Event Maps Search (Gemini Maps Grounding when available; Groq Venue Guide + Google Maps Search Link otherwise)
-  app.post('/api/gemini/maps-search', async (req, res) => {
-    try {
-      const { query, lat, lng } = req.body ?? {};
-      if (!query || typeof query !== 'string' || !query.trim()) {
-        return res.status(400).json({ error: 'Search query is required.' });
-      }
-      const trimmedQuery = query.trim().slice(0, 300);
-
-      // Prefer Groq when GROQ_API_KEY is configured and GEMINI_API_KEY is absent
-      const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
-      const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-
-      if (hasGemini && !hasGroq) {
-        const ai = getAiClient();
-        const config: {
-          tools: Array<{ googleMaps: Record<string, never> }>;
-          toolConfig?: { retrievalConfig: { latLng: { latitude: number; longitude: number } } };
-        } = {
-          tools: [{ googleMaps: {} }],
-        };
-
-        if (typeof lat === 'number' && typeof lng === 'number' && !Number.isNaN(lat) && !Number.isNaN(lng)) {
-          config.toolConfig = {
-            retrievalConfig: {
-              latLng: { latitude: lat, longitude: lng },
-            },
-          };
-        }
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Find accurate venue and campus location information for: ${trimmedQuery}. Provide address, landmarks, and helpful arrival guidance for university students and faculty.`,
-          config,
-        });
-
-        const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-        const places: Array<{ title: string; uri: string; reviewSnippets?: string[] }> = [];
-        for (const chunk of rawChunks as Array<{
-          maps?: {
-            title?: string;
-            uri?: string;
-            placeAnswerSources?: { reviewSnippets?: Array<{ content?: string }> };
-          };
-        }>) {
-          if (chunk.maps?.uri) {
-            places.push({
-              title: chunk.maps.title || 'Google Maps Location',
-              uri: chunk.maps.uri,
-              reviewSnippets:
-                chunk.maps.placeAnswerSources?.reviewSnippets
-                  ?.map((s) => s.content)
-                  .filter((s): s is string => Boolean(s)) ?? [],
-            });
-          }
-        }
-
-        return res.json({
-          text: response.text ?? '',
-          places,
-        });
-      }
-
-      if (hasGroq) {
-        const guideText = await callGroqChat({
-          models: [GROQ_MODELS.versatile, GROQ_MODELS.reasoning],
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You help university event coordinators prepare clear arrival instructions and checklist notes for a venue query. Never invent fake GPS coordinates or street numbers if uncertain—focus on helpful student arrival guidance and direct them to verify exact pin on Google Maps.',
-            },
-            {
-              role: 'user',
-              content: `Provide concise event arrival guidance and logistics notes for: "${trimmedQuery}".`,
-            },
-          ],
-          temperature: 0.3,
-          maxTokens: 600,
-        });
-
-        const safeSearchUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmedQuery)}`;
-        return res.json({
-          text: guideText,
-          places: [
-            {
-              title: trimmedQuery,
-              uri: safeSearchUrl,
-              reviewSnippets: ['Open directly in Google Maps to verify live directions and pin'],
-            },
-          ],
-        });
-      }
-
-      return res.status(503).json({
-        error: 'AI backend key is not configured. Please add GROQ_API_KEY in Settings > Secrets.',
-      });
-    } catch (err) {
-      const formatted = formatAiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
-
-  // 6. Multi-turn Actionable Admin Copilot (with High Thinking Toggle & Workspace Actions)
+  // 5. Multi-turn Actionable Admin Copilot (with High Thinking Toggle, Google Search Grounding & Workspace Actions)
   app.post('/api/gemini/copilot', async (req, res) => {
     try {
-      const { messages, contextSummary, highThinking, conciseness, deptName, universityName } = req.body ?? {};
+      const {
+        messages,
+        contextSummary,
+        highThinking,
+        useGoogleSearch,
+        conciseness,
+        deptName,
+        universityName,
+      } = req.body ?? {};
       if (!Array.isArray(messages) || messages.length === 0) {
         return res.status(400).json({ error: 'messages array is required.' });
       }
@@ -648,6 +592,49 @@ Return ONLY valid JSON:
           : conciseness === 'detailed'
             ? 'Provide thorough, structured administrative detail with concrete breakdowns.'
             : 'Be clear, practical, and balanced in length.';
+
+      const safeMessages = messages
+        .slice(-20)
+        .filter((m): m is { role: string; text: string } => Boolean(m && typeof m.text === 'string'));
+
+      // Live Google Search Grounding path (must NOT set responseMimeType: application/json)
+      if (useGoogleSearch) {
+        const ai = getAiClient();
+        const searchSystem = `You are the DeptOS Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'} with live Google Search grounding enabled.
+Answer using up-to-date, verified web facts combined with organizational context when relevant. Support English, Urdu, and Roman Urdu seamlessly.
+${styleInstruction}
+
+Current Organization Live Snapshot:
+${typeof contextSummary === 'string' ? contextSummary.slice(0, 6000) : 'No records loaded.'}`;
+
+        const contents = safeMessages.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.text }],
+        }));
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction: searchSystem,
+            tools: [{ googleSearch: {} }],
+          },
+        });
+
+        const { sources, searchQueries } = extractGroundingSources(
+          response.candidates?.[0]?.groundingMetadata
+        );
+
+        return res.json({
+          reply: (response.text ?? '').trim() || 'No grounded answer was returned. Please try rephrasing.',
+          actions: [],
+          sources,
+          searchQueries,
+          usedGoogleSearch: true,
+          usedHighThinking: false,
+          provider: 'gemini-search',
+        });
+      }
 
       const systemInstruction = `You are the DeptOS Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'}.
 You understand English, Urdu, and Roman Urdu seamlessly.
@@ -660,20 +647,21 @@ Supported action types:
 2. {"type":"update_form_status","label":"Update form status","payload":{"formId":"exact_form_id","status":"Active|Paused|Closed"}}
 3. {"type":"update_form_limit","label":"Update response limit","payload":{"formId":"exact_form_id","maxResponses":100}} (use null for Unlimited)
 4. {"type":"filter_records","label":"Filter records","payload":{"formId":"exact_form_id","certificateFilter":"All|Sent|Pending|Failed|Not Enabled","statusFilter":"All|Verified|Pending|Flagged","duplicatesOnly":false,"search":"","explanation":"short reason"}}
-5. {"type":"navigate","label":"Open tab","payload":{"tab":"home|forms|records|tools|settings"}}
+5. {"type":"add_record","label":"Add candidate record","payload":{"formId":"exact_form_id","fullName":"string","email":"string","regNo":"string","semester":"string","status":"Verified|Pending"}}
+6. {"type":"verify_records","label":"Verify records","payload":{"formId":"exact_form_id","recordName":"optional candidate name or empty for all pending","status":"Verified|Flagged"}}
+7. {"type":"add_note","label":"Add quick note","payload":{"title":"string","content":"string","pinned":true}}
+8. {"type":"add_contact","label":"Add contact","payload":{"name":"string","role":"string","whatsapp":"string","email":"string","category":"Faculty|Class Rep (CR)|Student Committee|Admin Staff"}}
+9. {"type":"download_all_certificates","label":"Download all certificates","payload":{"formId":"exact_form_id","format":"pdf|zip","verifiedOnly":false}}
+10. {"type":"navigate","label":"Open tab","payload":{"tab":"home|forms|records|tools|settings","subTab":"optional: certificates|qr-scanner|scanner|contacts|notes"}}
 
-Always return strict JSON: {"reply": "your helpful markdown/plain answer", "actions": []}
+Always return strict JSON: {"reply": "your helpful concise spoken-friendly answer", "actions": []}
 
 Current Organization Live Snapshot:
 ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No records loaded.'}`;
 
-      const safeMessages = messages
-        .slice(-20)
-        .filter((m): m is { role: string; text: string } => Boolean(m && typeof m.text === 'string'));
-
       const provider = resolveActiveProvider({
         GROQ_API_KEY: process.env.GROQ_API_KEY,
-        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY || process.env.API_KEY,
       });
 
       const parseCopilotPayload = (raw: string) => {
@@ -746,6 +734,300 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         provider: 'gemini',
       });
     } catch (err) {
+      const formatted = formatAiError(err, 'gemini');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 5b. Multi-Turn Gemini Chatbot (SSE Streaming with model, role & live Google Search grounding)
+  app.post('/api/gemini/chat', async (req, res) => {
+    const {
+      model: requestedModel,
+      systemInstruction,
+      history,
+      message,
+      useGoogleSearch = false,
+      stream = true,
+    } = req.body ?? {};
+
+    if (!message || typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'A non-empty message is required.' });
+    }
+
+    const searchEnabled = Boolean(useGoogleSearch);
+    // Google Search grounding runs on gemini-4-hydrogen
+    const model = searchEnabled ? 'gemini-4-hydrogen' : sanitizeChatModel(requestedModel);
+    const safeSystem =
+      typeof systemInstruction === 'string' && systemInstruction.trim()
+        ? systemInstruction.trim().slice(0, 4000)
+        : 'You are a helpful, accurate university department AI assistant.';
+
+    const safeHistory = Array.isArray(history)
+      ? history
+          .slice(-30)
+          .filter(
+            (m): m is { role: string; text: string } =>
+              Boolean(m && typeof m.text === 'string' && m.text.trim())
+          )
+          .map((m) => ({
+            role: m.role === 'assistant' || m.role === 'model' ? ('model' as const) : ('user' as const),
+            parts: [{ text: m.text.slice(0, 12000) }],
+          }))
+      : [];
+
+    try {
+      const ai = getAiClient();
+      const chatConfig = searchEnabled
+        ? {
+            systemInstruction: safeSystem,
+            tools: [{ googleSearch: {} }],
+          }
+        : {
+            systemInstruction: safeSystem,
+          };
+
+      const chat = ai.chats.create({
+        model,
+        history: safeHistory,
+        config: chatConfig,
+      });
+
+      if (!stream) {
+        const response: GenerateContentResponse = await chat.sendMessage({
+          message: message.trim().slice(0, 12000),
+        });
+        const { sources, searchQueries } = extractGroundingSources(
+          response.candidates?.[0]?.groundingMetadata
+        );
+        return res.json({
+          text: response.text ?? '',
+          model,
+          sources,
+          searchQueries,
+          usedGoogleSearch: searchEnabled,
+        });
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const streamResponse = await chat.sendMessageStream({
+        message: message.trim().slice(0, 12000),
+      });
+
+      let fullText = '';
+      let latestGroundingMeta: unknown = null;
+      for await (const chunk of streamResponse) {
+        const c = chunk as GenerateContentResponse;
+        const meta = c.candidates?.[0]?.groundingMetadata;
+        if (meta) {
+          latestGroundingMeta = meta;
+        }
+        const delta = c.text ?? '';
+        if (delta) {
+          fullText += delta;
+          res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+        }
+      }
+
+      const { sources, searchQueries } = extractGroundingSources(latestGroundingMeta);
+      res.write(
+        `data: ${JSON.stringify({
+          done: true,
+          model,
+          text: fullText,
+          sources,
+          searchQueries,
+          usedGoogleSearch: searchEnabled,
+        })}\n\n`
+      );
+      res.end();
+    } catch (err) {
+      const formatted = formatAiError(err, 'gemini');
+      if (res.headersSent) {
+        res.write(`data: ${JSON.stringify({ error: formatted.message, status: formatted.status })}\n\n`);
+        res.end();
+      } else {
+        res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+  });
+
+  // 5b-2. Dedicated Live Google Search Grounding Endpoint (gemini-4-hydrogen + googleSearch)
+  app.post('/api/gemini/search', async (req, res) => {
+    try {
+      const { query, systemInstruction } = req.body ?? {};
+      if (!query || typeof query !== 'string' || !query.trim() || query.length > 4000) {
+        return res.status(400).json({ error: 'A valid search query (1–4000 characters) is required.' });
+      }
+
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: query.trim(),
+        config: {
+          ...(typeof systemInstruction === 'string' && systemInstruction.trim()
+            ? { systemInstruction: systemInstruction.trim().slice(0, 2000) }
+            : {}),
+          tools: [{ googleSearch: {} }],
+        },
+      });
+
+      const { sources, searchQueries } = extractGroundingSources(
+        response.candidates?.[0]?.groundingMetadata
+      );
+
+      return res.json({
+        text: (response.text ?? '').trim(),
+        sources,
+        searchQueries,
+        model: 'gemini-4-hydrogen',
+        usedGoogleSearch: true,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err, 'gemini');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 5c. Create & Edit Images Studio (gemini-nano-banana-2.1)
+  app.post('/api/gemini/image', async (req, res) => {
+    try {
+      const { prompt, aspectRatio, imageSize, sourceImageBase64, sourceImageMimeType } = req.body ?? {};
+      if (!prompt || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) {
+        return res.status(400).json({ error: 'A prompt (1–2000 characters) is required.' });
+      }
+
+      const safeAspect = sanitizeAspectRatio(aspectRatio);
+      const safeSize = sanitizeImageSize(imageSize);
+      const parts: Array<
+        | { text: string }
+        | { inlineData: { data: string; mimeType: string } }
+      > = [];
+
+      let mode: 'create' | 'edit' = 'create';
+      if (typeof sourceImageBase64 === 'string' && sourceImageBase64.trim()) {
+        mode = 'edit';
+        const safeMime = sanitizeImageMimeType(sourceImageMimeType);
+        const cleanBase64 = sourceImageBase64.includes(',')
+          ? sourceImageBase64.split(',')[1]
+          : sourceImageBase64;
+        parts.push({
+          inlineData: {
+            data: cleanBase64,
+            mimeType: safeMime,
+          },
+        });
+      }
+      parts.push({ text: prompt.trim() });
+
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-nano-banana-2.1',
+        contents: { parts },
+        config: {
+          imageConfig: {
+            aspectRatio: safeAspect,
+            imageSize: safeSize,
+          },
+        },
+      });
+
+      let imageDataUrl = '';
+      const captionParts: string[] = [];
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data && !imageDataUrl) {
+          const mime = part.inlineData.mimeType ?? 'image/png';
+          imageDataUrl = `data:${mime};base64,${part.inlineData.data}`;
+        } else if (part.text) {
+          captionParts.push(part.text.trim());
+        }
+      }
+
+      if (!imageDataUrl) {
+        return res.status(422).json({
+          error:
+            captionParts.join(' ') ||
+            'The model did not return an image. Please refine your prompt and try again.',
+        });
+      }
+
+      return res.json({
+        imageDataUrl,
+        caption: captionParts.join(' ').trim(),
+        model: 'gemini-nano-banana-2.1',
+        mode,
+        aspectRatio: safeAspect,
+        imageSize: safeSize,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err, 'gemini');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // 6. Groq Whisper Voice Transcription (uses server-side GROQ_API_KEY only)
+  app.post('/api/groq/transcribe', async (req, res) => {
+    try {
+      const apiKey = process.env.GROQ_API_KEY?.trim();
+      if (!apiKey) {
+        return res.status(400).json({
+          error: 'GROQ_API_KEY is not configured. Add GROQ_API_KEY in Settings > Secrets.',
+        });
+      }
+
+      const { audioBase64, mimeType, language } = req.body ?? {};
+      if (!audioBase64 || typeof audioBase64 !== 'string') {
+        return res.status(400).json({ error: 'audioBase64 is required.' });
+      }
+      const cleanBase64 = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
+      const audioBuffer = Buffer.from(cleanBase64, 'base64');
+      if (audioBuffer.length === 0 || audioBuffer.length > 10 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Audio payload must be between 1 byte and 10 MB.' });
+      }
+
+      const allowedAudioMimes = new Set([
+        'audio/webm',
+        'audio/ogg',
+        'audio/mp4',
+        'audio/mpeg',
+        'audio/wav',
+      ]);
+      const safeMime =
+        typeof mimeType === 'string' && allowedAudioMimes.has(mimeType.split(';')[0].toLowerCase())
+          ? mimeType.split(';')[0].toLowerCase()
+          : 'audio/webm';
+      const ext = safeMime.split('/')[1] || 'webm';
+
+      const formData = new FormData();
+      formData.append('file', new Blob([audioBuffer], { type: safeMime }), `voice.${ext}`);
+      formData.append('model', GROQ_MODELS.whisper);
+      if (language === 'Urdu') {
+        formData.append('language', 'ur');
+      } else if (language === 'English') {
+        formData.append('language', 'en');
+      }
+
+      const upstream = await fetch(GROQ_TRANSCRIBE_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: formData,
+      });
+
+      const payload = (await upstream.json().catch(() => ({}))) as {
+        text?: string;
+        error?: { message?: string };
+      };
+      if (!upstream.ok) {
+        throw new Error(payload.error?.message || `Groq Whisper HTTP ${upstream.status}`);
+      }
+
+      return res.json({ text: (payload.text || '').trim(), provider: 'groq' });
+    } catch (err) {
       const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -778,9 +1060,9 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       } catch {
         // Return plain text if script returned HTML/text
       }
-      res.status(upstream.ok ? 200 : upstream.status).json({ ok: upstream.ok, data });
+      res.status(upstream.ok ? 200 : sanitizeProxySafeHttpStatus(upstream.status)).json({ ok: upstream.ok, data });
     } catch (err) {
-      res.status(502).json({
+      res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to reach Google Apps Script webhook.',
       });
     }
@@ -814,9 +1096,9 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       } catch {
         // Keep text snippet
       }
-      res.status(upstream.ok ? 200 : upstream.status).json({ ok: upstream.ok, data });
+      res.status(upstream.ok ? 200 : sanitizeProxySafeHttpStatus(upstream.status)).json({ ok: upstream.ok, data });
     } catch (err) {
-      res.status(502).json({
+      res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to reach external connector endpoint.',
       });
     }
@@ -899,6 +1181,167 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     res.json({ ok: true, ...verified });
   });
 
+  // 10. Secure Google Form Public Schema Scraper & Google Sheet Responses Scraper
+  const isAllowedGoogleScrapeRedirect = (targetUrl: string, allowGoogleUserContent = false): boolean => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol !== 'https:') return false;
+      if (parsed.username || parsed.password) return false;
+      if (parsed.port && parsed.port !== '443') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'docs.google.com' || host === 'forms.gle') return true;
+      if (allowGoogleUserContent && host.endsWith('.googleusercontent.com')) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const fetchAllowlistedGoogleUrl = async (
+    initialUrl: string,
+    allowGoogleUserContent = false
+  ): Promise<{ finalUrl: string; status: number; contentType: string; text: string }> => {
+    let currentUrl = initialUrl;
+    for (let hop = 0; hop < 4; hop += 1) {
+      if (!isAllowedGoogleScrapeRedirect(currentUrl, allowGoogleUserContent)) {
+        throw new Error('Blocked redirect to non-Google host.');
+      }
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      try {
+        const upstream = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; DeptOS-FormSync/1.0)',
+            Accept: 'text/html,text/csv,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          },
+        });
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location) {
+            throw new Error('Google returned an incomplete redirect.');
+          }
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        const rawText = await upstream.text();
+        if (rawText.length > 2_500_000) {
+          throw new Error('Google response exceeded maximum allowed size (2.5 MB).');
+        }
+        return {
+          finalUrl: currentUrl,
+          status: upstream.status,
+          contentType: upstream.headers.get('content-type') || '',
+          text: rawText,
+        };
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+    throw new Error('Too many redirects while contacting Google.');
+  };
+
+  app.post('/api/google-forms/scrape', async (req, res) => {
+    try {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      const validated = validateGoogleFormUrl(rawUrl);
+      if (!validated.ok || !validated.normalizedUrl) {
+        return res.status(400).json({ error: validated.error || 'Invalid Google Form URL.' });
+      }
+
+      const fetched = await fetchAllowlistedGoogleUrl(validated.normalizedUrl, false);
+      if (fetched.status >= 400) {
+        return res.status(sanitizeProxySafeHttpStatus(fetched.status)).json({
+          error: `Google Form could not be loaded (HTTP ${fetched.status}). Ensure the form is published and accessible.`,
+        });
+      }
+
+      if (
+        fetched.text.includes('accounts.google.com/v3/signin') ||
+        fetched.text.includes('ServiceLogin')
+      ) {
+        return res.status(403).json({
+          error:
+            'This Google Form requires Google account sign-in to view. Sign in with Google above or disable "Limit to 1 response / Restrict to organization" to scrape it publicly.',
+        });
+      }
+
+      const schema = parseGoogleFormPublicHtml(fetched.text, fetched.finalUrl || validated.normalizedUrl);
+      if (validated.apiFormId && !schema.apiFormId) {
+        schema.apiFormId = validated.apiFormId;
+      }
+
+      return res.json({
+        ok: true,
+        schema,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to scrape Google Form structure.',
+      });
+    }
+  });
+
+  app.post('/api/google-forms/scrape-responses', async (req, res) => {
+    try {
+      const rawSheetUrl = typeof req.body?.sheetUrl === 'string' ? req.body.sheetUrl.trim() : '';
+      const rawCsvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
+
+      if (rawCsvText.trim()) {
+        if (rawCsvText.length > 2_500_000) {
+          return res.status(400).json({ error: 'CSV payload is too large (max 2.5 MB).' });
+        }
+        const responses = parseCsvToTitledResponses(rawCsvText);
+        return res.json({ ok: true, source: 'csv', responses });
+      }
+
+      const validated = validateGoogleSheetUrl(rawSheetUrl);
+      if (!validated.ok || !validated.csvExportUrl) {
+        return res.status(400).json({
+          error: validated.error || 'Provide a valid Google Sheets URL or CSV response data.',
+        });
+      }
+
+      const fetched = await fetchAllowlistedGoogleUrl(validated.csvExportUrl, true);
+      if (fetched.status >= 400) {
+        return res.status(sanitizeProxySafeHttpStatus(fetched.status)).json({
+          error: `Could not read Google Sheet (HTTP ${fetched.status}). Make sure the Sheet is shared as "Anyone with link can view" or sign in with Google.`,
+        });
+      }
+
+      if (
+        fetched.contentType.includes('text/html') ||
+        fetched.text.trimStart().startsWith('<!DOCTYPE html') ||
+        fetched.text.trimStart().startsWith('<html')
+      ) {
+        return res.status(403).json({
+          error:
+            'This Google Sheet is private. Either click "Sign in with Google" to pull private Sheet data directly, or set Sheet sharing to "Anyone with the link → Viewer" for scraper access.',
+        });
+      }
+
+      const responses = parseCsvToTitledResponses(fetched.text);
+      return res.json({
+        ok: true,
+        source: 'google-sheet-csv',
+        spreadsheetId: validated.spreadsheetId,
+        normalizedUrl: validated.normalizedUrl,
+        responses,
+      });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to scrape Google Sheet responses.',
+      });
+    }
+  });
+
+  // Prevent any unmatched /api/* route from falling through to HTML SPA index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // Mount Vite dev middleware or static dist
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -916,6 +1359,148 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   }
 
   const server = http.createServer(app);
+
+  // Real-time Gemini 3.8 Live Voice WebSocket Bridge (/ws/gemini-live)
+  const liveWss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      if (url.pathname === '/ws/gemini-live') {
+        liveWss.handleUpgrade(request, socket, head, (ws) => {
+          liveWss.emit('connection', ws, request);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let closed = false;
+
+    const safeSend = (payload: Record<string, unknown>) => {
+      if (!closed && clientWs.readyState === 1) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const closeLiveSession = () => {
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore cleanup errors
+        }
+        liveSession = null;
+      }
+    };
+
+    clientWs.on('message', async (rawData) => {
+      try {
+        const msg = JSON.parse(rawData.toString()) as {
+          type?: string;
+          audio?: string;
+          text?: string;
+          voiceName?: string;
+          systemInstruction?: string;
+        };
+
+        if (msg.type === 'start') {
+          closeLiveSession();
+          const ai = getAiClient();
+          const voiceName = sanitizeLiveVoice(msg.voiceName);
+          const systemInstruction =
+            typeof msg.systemInstruction === 'string' && msg.systemInstruction.trim()
+              ? msg.systemInstruction.trim().slice(0, 3000)
+              : 'You are the DeptOS Live Voice Assistant. Respond concisely, warmly, and clearly in spoken conversational style.';
+
+          liveSession = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction,
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+            },
+            callbacks: {
+              onopen: () => {
+                safeSend({ type: 'ready', model: 'gemini-3.8-live', voiceName });
+              },
+              onmessage: (message: LiveServerMessage) => {
+                const content = message.serverContent;
+                if (content?.inputTranscription?.text) {
+                  safeSend({ type: 'inputTranscript', text: content.inputTranscription.text });
+                }
+                if (content?.outputTranscription?.text) {
+                  safeSend({ type: 'outputTranscript', text: content.outputTranscription.text });
+                }
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    safeSend({ type: 'audio', data: part.inlineData.data });
+                  }
+                }
+                if (content?.interrupted) {
+                  safeSend({ type: 'interrupted' });
+                }
+                if (content?.turnComplete) {
+                  safeSend({ type: 'turnComplete' });
+                }
+              },
+              onerror: (e: ErrorEvent) => {
+                safeSend({
+                  type: 'error',
+                  error: e?.message || 'Gemini Live connection encountered an error.',
+                });
+              },
+              onclose: () => {
+                safeSend({ type: 'closed' });
+              },
+            },
+          });
+          return;
+        }
+
+        if (msg.type === 'audio' && typeof msg.audio === 'string' && liveSession) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+          return;
+        }
+
+        if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim() && liveSession) {
+          liveSession.sendRealtimeInput({
+            text: msg.text.trim().slice(0, 2000),
+          });
+          return;
+        }
+
+        if (msg.type === 'stop') {
+          closeLiveSession();
+          safeSend({ type: 'closed' });
+        }
+      } catch (err) {
+        const formatted = formatAiError(err, 'gemini');
+        safeSend({ type: 'error', error: formatted.message });
+      }
+    });
+
+    clientWs.on('close', () => {
+      closed = true;
+      closeLiveSession();
+    });
+
+    clientWs.on('error', () => {
+      closed = true;
+      closeLiveSession();
+    });
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`DeptOS server running at http://localhost:${PORT}`);

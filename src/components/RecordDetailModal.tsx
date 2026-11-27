@@ -118,6 +118,21 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     };
   }, [open, verificationUrl]);
 
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmEmailOpen) return;
+      if (previewImage) {
+        setPreviewImage(null);
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, previewImage, confirmEmailOpen, onClose]);
+
   if (!open || !record || !form) return null;
 
   const attachments = record.attachments || [];
@@ -480,7 +495,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={uploadingImage}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
                   {uploadingImage ? 'Uploading…' : 'Upload Image'}
@@ -619,9 +634,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                 <button
                   type="submit"
                   disabled={sendingEmail}
-                  className="min-h-[44px] px-5 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm"
+                  className="min-h-[44px] px-5 py-2 rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
                 >
-                  <Send className="w-4 h-4 text-[#9ED173]" />
+                  <Send className="w-4 h-4" />
                   {sendingEmail ? 'Sending via Gmail…' : 'Send Verification Email'}
                 </button>
               </div>

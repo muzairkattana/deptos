@@ -31,8 +31,7 @@ export type CertificateFieldKey =
   | 'regNo'
   | 'eventTitle'
   | 'dateIssued'
-  | 'certificateId'
-  | 'qrCode';
+  | 'certificateId';
 
 export interface CertificateFieldLayout {
   key: CertificateFieldKey;
@@ -44,7 +43,7 @@ export interface CertificateFieldLayout {
   y: number;
   /** Maximum bounding box width as percentage (10-95) of certificate width */
   maxWidth: number;
-  /** Base font size in px on 1600px reference canvas (or QR width in px when key==='qrCode') */
+  /** Base font size in px on 1600px reference canvas */
   fontSize: number;
   fontFamily: 'Georgia, serif' | '"Plus Jakarta Sans", sans-serif' | '"DM Sans", sans-serif' | '"JetBrains Mono", monospace';
   fontWeight: '400' | '600' | '700' | '800';
@@ -56,6 +55,8 @@ export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
   templateDataUrl: string;
+  autoMatchTextColor?: boolean;
+  detectedPrimaryTextColor?: string;
   nameFieldId: string;
   regFieldId: string;
   emailFieldId: string;
@@ -272,9 +273,20 @@ export interface CopilotAction {
     | 'update_form_status'
     | 'update_form_limit'
     | 'filter_records'
+    | 'add_record'
+    | 'verify_records'
+    | 'add_note'
+    | 'add_contact'
+    | 'download_all_certificates'
     | 'navigate';
   label: string;
   payload: Record<string, unknown>;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+  domain: string;
 }
 
 export interface CopilotMessage {
@@ -284,6 +296,8 @@ export interface CopilotMessage {
   timestamp: string;
   highThinking?: boolean;
   executedActions?: string[];
+  groundingSources?: GroundingSource[];
+  usedGoogleSearch?: boolean;
 }
 
 export interface ToastItem {

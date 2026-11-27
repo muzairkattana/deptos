@@ -2,14 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeUniversityShortName,
+  contrastRatio,
   deriveBrandPalette,
   extractDominantColorFromPixels,
+  hexToRgb,
 } from './brandingEngine';
 import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from './formLifecycle';
-import { fitTextFontSize } from './certificateEngine';
+import {
+  createDefaultCertificateFields,
+  extractPrimaryInkColorFromPixels,
+  fitTextFontSize,
+  normalizeCertificateFields,
+} from './certificateEngine';
 import { evaluateLocalCopilotCommand } from './copilotActions';
 import { isSafeExternalConnectorUrl } from './aiServerHelpers';
 import {
@@ -43,11 +50,65 @@ test('extractDominantColorFromPixels ignores white/black/transparent pixels and 
   assert.ok(b > r && r > g, `Expected purple accent, got ${extracted}`);
 });
 
-test('deriveBrandPalette enforces accessible contrast on light UI theme', () => {
-  const brightYellowPalette = deriveBrandPalette('#FEF08A');
-  assert.notEqual(brightYellowPalette.primary.toUpperCase(), '#FEF08A', 'Very light yellow must darken for white text legibility');
-  assert.match(brightYellowPalette.softBg, /^#[0-9A-F]{6}$/i);
-  assert.match(brightYellowPalette.textOnSoft, /^#[0-9A-F]{6}$/i);
+test('deriveBrandPalette enforces WCAG AA (>= 4.5:1) accessible contrast on light UI theme', () => {
+  for (const sampleHex of ['#FEF08A', '#38BDF8', '#22C55E', '#F472B6', '#2563EB']) {
+    const palette = deriveBrandPalette(sampleHex);
+    const primaryContrast = contrastRatio(hexToRgb(palette.primary), [255, 255, 255]);
+    const softTextContrast = contrastRatio(
+      hexToRgb(palette.textOnSoft),
+      hexToRgb(palette.softBg)
+    );
+    assert.ok(
+      primaryContrast >= 4.5,
+      `Primary ${palette.primary} (from ${sampleHex}) contrast vs white must be >= 4.5, got ${primaryContrast.toFixed(2)}`
+    );
+    assert.ok(
+      softTextContrast >= 4.5,
+      `textOnSoft ${palette.textOnSoft} vs softBg ${palette.softBg} must be >= 4.5, got ${softTextContrast.toFixed(2)}`
+    );
+  }
+});
+
+test('certificate defaults exclude QR code, enable only candidate name by default, and strip legacy qrCode fields', () => {
+  const fields = createDefaultCertificateFields('#1B365D');
+  assert.equal(
+    fields.some((f) => (f.key as string) === 'qrCode'),
+    false,
+    'QR code field must never be included in certificate defaults'
+  );
+  const enabledKeys = fields.filter((f) => f.enabled).map((f) => f.key);
+  assert.deepEqual(enabledKeys, ['participantName']);
+  assert.equal(fields[0].color, '#1B365D');
+
+  const normalized = normalizeCertificateFields(
+    [
+      { key: 'participantName', enabled: true, color: '#0F172A' },
+      { key: 'qrCode', enabled: true, x: 88, y: 22 } as unknown as Parameters<typeof normalizeCertificateFields>[0] extends (infer T)[] | undefined ? T : never,
+    ],
+    '#2B1B47'
+  );
+  assert.equal(
+    normalized.some((f) => (f.key as string) === 'qrCode'),
+    false,
+    'Legacy qrCode fields must be stripped during normalization'
+  );
+  assert.equal(normalized.find((f) => f.key === 'participantName')?.enabled, true);
+});
+
+test('extractPrimaryInkColorFromPixels detects primary text ink color on light certificate backgrounds', () => {
+  // Simulate a parchment certificate (#FAF8F2) with deep burgundy primary headings (#5B1A2A -> 91, 26, 42)
+  const pixels: number[] = [];
+  for (let i = 0; i < 400; i++) pixels.push(250, 248, 242, 255); // paper background
+  for (let i = 0; i < 60; i++) pixels.push(91, 26, 42, 255); // burgundy heading ink
+
+  const ink = extractPrimaryInkColorFromPixels(new Uint8ClampedArray(pixels));
+  assert.match(ink, /^#[0-9A-F]{6}$/i);
+  const [r, g, b] = hexToRgb(ink);
+  assert.ok(r > b && b > g, `Expected deep burgundy ink color, got ${ink}`);
+  assert.ok(
+    contrastRatio([r, g, b], [250, 248, 242]) >= 4.5,
+    `Detected ink ${ink} must maintain readable contrast on certificate background`
+  );
 });
 
 test('evaluateFormAvailability enforces Active/Paused/Closed, maxResponses, and openAt/closeAt windows', () => {

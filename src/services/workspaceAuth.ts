@@ -1,12 +1,11 @@
-import { initializeApp, getApps } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../firebase';
 import type { DeptContact, DeptForm, FormRecord } from '../types';
 import {
   mapGoogleFormResponsesToRecords,
@@ -27,9 +26,6 @@ export const WORKSPACE_SCOPES = [
 
 export const CLOUD_PROJECT_ID = firebaseConfig.projectId;
 export const CHAT_CONSOLE_CONFIG_URL = `https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=${CLOUD_PROJECT_ID}`;
-
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 for (const scope of WORKSPACE_SCOPES) {
@@ -256,6 +252,89 @@ export async function fetchLiveGoogleFormResponses(
     imported,
     totalRemote: allResponses.length,
   };
+}
+
+// 1c. Google Sheets API: Pull live rows directly from a private or linked Google Sheet
+export async function fetchGoogleSheetResponsesViaApi(
+  form: DeptForm,
+  spreadsheetId: string,
+  accessToken: string,
+  existingRecords: FormRecord[],
+  refPrefix = 'ORG/2026'
+): Promise<{ imported: FormRecord[]; totalRemote: number }> {
+  const safeId = encodeURIComponent(spreadsheetId.trim());
+  const metaRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${safeId}?fields=sheets.properties.title`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const meta = await metaRes.json().catch(() => ({}));
+  if (!metaRes.ok) {
+    throw new Error(meta?.error?.message || 'Unable to inspect linked Google Sheet.');
+  }
+  const firstTab = meta?.sheets?.[0]?.properties?.title || 'Form Responses 1';
+  const encodedRange = encodeURIComponent(`'${firstTab.replace(/'/g, "''")}'!A1:ZZ2000`);
+  const valRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${safeId}/values/${encodedRange}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  const valJson = await valRes.json().catch(() => ({}));
+  if (!valRes.ok) {
+    throw new Error(valJson?.error?.message || 'Unable to read Google Sheet rows.');
+  }
+  const values: string[][] = Array.isArray(valJson.values) ? valJson.values : [];
+  if (values.length < 2) {
+    return { imported: [], totalRemote: 0 };
+  }
+
+  // Convert raw sheet matrix into CSV-style titled rows via shared mapper
+  const headers = values[0].map((h) => String(h ?? '').trim());
+  const csvEsc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csvText = [
+    headers.map(csvEsc).join(','),
+    ...values.slice(1).map((row) => headers.map((_, idx) => csvEsc(row[idx] ?? '')).join(',')),
+  ].join('\n');
+
+  const { parseCsvToTitledResponses } = await import('../utils/googleFormScraper');
+  const { mapTitledResponsesToRecords } = await import('../utils/formSync');
+  const titled = parseCsvToTitledResponses(csvText);
+  const imported = mapTitledResponsesToRecords(form, titled, existingRecords, refPrefix);
+  return { imported, totalRemote: titled.length };
+}
+
+// 1d. Google Forms API: Update title & description of an existing linked Google Form
+export async function updateLiveGoogleFormInfo(
+  form: DeptForm,
+  accessToken: string
+): Promise<void> {
+  const rawFormId = form.googleFormId?.trim();
+  if (!rawFormId) {
+    throw new Error('This form does not have a Google Form API ID linked.');
+  }
+  const encodedId = encodeURIComponent(rawFormId);
+  const res = await fetch(`https://forms.googleapis.com/v1/forms/${encodedId}:batchUpdate`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      requests: [
+        {
+          updateFormInfo: {
+            info: {
+              title: form.title,
+              description: `${form.description || ''}${form.venue ? `\nVenue: ${form.venue}` : ''}`.trim(),
+            },
+            updateMask: 'title,description',
+          },
+        },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || 'Unable to update Google Form details.');
+  }
 }
 
 // 2. Google Sheets API: Create or update linked response spreadsheet

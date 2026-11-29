@@ -746,7 +746,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       className="w-4 h-4 accent-[var(--dept-accent)]"
                     />
                   </th>
-                  {activeForm.fields.slice(0, 6).map((f) => (
+                  {activeForm.fields.map((f) => (
                     <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
                       {f.label}
                     </th>
@@ -789,7 +789,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           className="w-4 h-4 accent-[var(--brand-primary)]"
                         />
                       </td>
-                      {activeForm.fields.slice(0, 6).map((f) => {
+                      {activeForm.fields.map((f) => {
                         const val = rec.data[f.id] || '—';
                         const isMono =
                           f.id.toLowerCase().includes('reg') ||

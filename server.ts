@@ -613,14 +613,15 @@ Return ONLY valid JSON:
       const extractionPrompt = `You are a precision institutional & enterprise table data extractor.
 Source mode: ${safeMode === 'camera-page' ? 'Live camera photo of a printed or handwritten document/sheet page' : `Uploaded file (${safeFileName})`}.
 
-CRITICAL ACCURACY RULES:
-1. Extract EVERY table column header and EVERY data row EXACTLY as written ("same to same") without inventing, summarizing, or dropping any rows.
-2. Preserve exact spelling of names, registration/roll numbers, IDs, phone numbers, emails, marks, dates, and codes.
-3. If a page contains a numbered list, attendance roster, registration form sheet, mark sheet, or key-value entries without grid lines, structure them cleanly into consistent columns and rows.
-4. For every column, choose the best matching field type from: "text", "number", "email", "phone", "date", "location".
-5. Every row array MUST have the exact same length as the columns array (use "" for genuinely blank cells).
-6. Propose a concise, descriptive "tableTitle" based on the document heading or file name, and a "category" (e.g., "Event", "Seminar", "Attendance", "Registration", "Academic Record", "Imported Dataset").
-7. Return STRICT JSON ONLY matching the schema.`;
+CRITICAL ACCURACY & COLUMN ALIGNMENT RULES:
+1. Extract EVERY real column header title EXACTLY verbatim as printed in the table's header row (including white text on dark/purple/blue header bars). NEVER invent generic names like "Column 1" or use spreadsheet letter headers ("A", "B", "C") when real column titles exist.
+2. Ignore spreadsheet UI chrome: skip sheet tab titles (e.g. "Form_Responses"), column letters (A, B, C, D...), far-left row numbers (1, 2, 3...), and filter dropdown arrows.
+3. STRICT SAME-COLUMN ALIGNMENT: Every single value in every row MUST stay strictly under the EXACT same column header shown in the image. Never shift values left or right when a cell is blank — output "" in that column position so all subsequent columns stay aligned.
+4. Preserve exact spelling of names, registration/roll numbers, CNICs, phone/WhatsApp numbers, emails, departments, semesters, timestamps, marks, and statuses without summarizing or dropping rows.
+5. Every row array MUST have the exact same length as the columns array.
+6. For every column, choose the best matching field type from: "text", "number", "email", "phone", "date", "location".
+7. Propose a concise, descriptive "tableTitle" based on the document heading or file name, and a "category" (e.g., "Event", "Seminar", "Attendance", "Registration", "Academic Record", "Imported Dataset").
+8. Return STRICT JSON ONLY matching the schema.`;
 
       const ai = getAiClient();
       const parts: Array<

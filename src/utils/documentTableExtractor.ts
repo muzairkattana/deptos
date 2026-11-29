@@ -3,9 +3,11 @@ import JSZip from 'jszip';
 import type { DeptForm, FieldType, FormField, FormRecord } from '../types';
 import { getRecordVerificationCode } from './deptLogic';
 import {
+  cleanHeaderCellLabel,
   extractTableFromImageLocally,
   extractTableFromPdfLocally,
   parsePlainTextFallbackToGrid,
+  selectTrueHeaderRowIndex,
   type ExtractionProgressCallback,
 } from './localOcrTableEngine';
 
@@ -91,18 +93,11 @@ function normalizeGridRows(rawGrid: string[][]): { columns: ExtractedColumn[]; r
     Math.max(...nonEmptyRows.map((r) => r.length))
   );
 
-  // Pick the first row with >=2 filled cells (or row 0) as the header row
-  let headerIdx = 0;
-  for (let i = 0; i < Math.min(nonEmptyRows.length, 5); i++) {
-    const filled = nonEmptyRows[i].filter((c) => c.length > 0).length;
-    if (filled >= Math.min(2, maxCols)) {
-      headerIdx = i;
-      break;
-    }
-  }
+  // Locate the real column header row (skips sheet title tabs & A/B/C column-letter chrome)
+  const headerIdx = selectTrueHeaderRowIndex(nonEmptyRows);
 
   const rawHeaders = Array.from({ length: maxCols }, (_, cIdx) => {
-    const val = (nonEmptyRows[headerIdx]?.[cIdx] ?? '').trim();
+    const val = cleanHeaderCellLabel(nonEmptyRows[headerIdx]?.[cIdx] ?? '');
     return val || `Column ${cIdx + 1}`;
   });
 

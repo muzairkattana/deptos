@@ -15,6 +15,7 @@ import {
   ScanText,
   Search,
   Send,
+  ShieldCheck,
   Table2,
   Trash2,
   Upload,
@@ -46,7 +47,10 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { RecordDetailModal } from './RecordDetailModal';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { CandidateQrModal } from './CandidateQrModal';
-import { BatchCertificateExportModal } from './BatchCertificateExportModal';
+import {
+  BatchCertificateExportModal,
+  type BatchExportDocumentType,
+} from './BatchCertificateExportModal';
 
 interface RecordsViewProps {
   forms: DeptForm[];
@@ -120,6 +124,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [bulkSendingCerts, setBulkSendingCerts] = useState(false);
   const [bulkDownloadingCerts, setBulkDownloadingCerts] = useState(false);
   const [batchExportOpen, setBatchExportOpen] = useState(false);
+  const [batchExportDocType, setBatchExportDocType] =
+    useState<BatchExportDocumentType>('certificates');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<FormRecord | null>(null);
   const [draftData, setDraftData] = useState<Record<string, string>>({});
@@ -505,13 +511,31 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             <button
               type="button"
               data-testid="records-batch-export-btn"
-              onClick={() => setBatchExportOpen(true)}
+              onClick={() => {
+                setBatchExportDocType('certificates');
+                setBatchExportOpen(true);
+              }}
               disabled={!activeForm}
               title="Generate a single ZIP file containing individual PDF certificates for selected participants"
               className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50/85 hover:bg-sky-100/80 disabled:opacity-45 text-sky-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <FileArchive className="w-4 h-4 text-[var(--brand-primary)]" />
-              Batch Export{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              Certs ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+            </button>
+
+            <button
+              type="button"
+              data-testid="records-batch-badges-btn"
+              onClick={() => {
+                setBatchExportDocType('badges');
+                setBatchExportOpen(true);
+              }}
+              disabled={!activeForm || formRecords.length === 0}
+              title="Generate a single ZIP file containing official QR Verification Badges (PNG & PDF) for selected participants"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50/85 hover:bg-emerald-100/80 disabled:opacity-45 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-700" />
+              Badges ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
             </button>
 
             <button
@@ -687,11 +711,26 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             <button
               type="button"
               data-testid="bulk-bar-batch-export-btn"
-              onClick={() => setBatchExportOpen(true)}
+              onClick={() => {
+                setBatchExportDocType('certificates');
+                setBatchExportOpen(true);
+              }}
               className="px-3.5 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <FileArchive className="w-3.5 h-3.5" />
-              Batch Export ZIP ({selectedIds.length})
+              Certs ZIP ({selectedIds.length})
+            </button>
+            <button
+              type="button"
+              data-testid="bulk-bar-batch-badges-btn"
+              onClick={() => {
+                setBatchExportDocType('badges');
+                setBatchExportOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Badges ZIP ({selectedIds.length})
             </button>
             <button
               type="button"
@@ -1360,12 +1399,13 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         onToast={onToast}
       />
 
-      {/* Batch Certificate PDF ZIP Export Modal */}
+      {/* Batch Certificate & Verification Badge ZIP Export Modal */}
       <BatchCertificateExportModal
         open={batchExportOpen}
         forms={forms}
         records={records}
         initialFormId={activeForm?.id || ''}
+        initialDocumentType={batchExportDocType}
         preselectedRecordIds={selectedIds}
         settings={settings}
         onClose={() => setBatchExportOpen(false)}

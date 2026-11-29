@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import QRCode from 'qrcode';
@@ -1122,5 +1123,130 @@ export async function downloadEntryVerificationPng(
   await saveOrShareBlob(blob, fileName, `${form.title} Verification Badge`);
   return { fileName, dataUrl };
 }
+
+export type VerificationBadgeZipFormat = 'both' | 'png' | 'pdf';
+
+export interface BatchVerificationBadgeEntry {
+  record: FormRecord;
+  participantName: string;
+  regNo: string;
+  pngFileName: string;
+  pdfFileName: string;
+}
+
+export interface BatchVerificationBadgesPlan {
+  archiveFileName: string;
+  entries: BatchVerificationBadgeEntry[];
+}
+
+/**
+ * Pure deterministic planner for batch Verification Badge ZIP exports.
+ * Assigns clean deduplicated PNG & PDF filenames for every participant and resolves the archive name.
+ */
+export function resolveBatchVerificationBadgesPlan(
+  form: DeptForm,
+  records: FormRecord[],
+  format: VerificationBadgeZipFormat = 'both'
+): BatchVerificationBadgesPlan {
+  const usedBaseNames = new Set<string>();
+  const entries: BatchVerificationBadgeEntry[] = records.map((record, idx) => {
+    const participantName =
+      record.data.fullName ||
+      Object.values(record.data).find((v) => String(v || '').trim().length > 0) ||
+      `Participant ${idx + 1}`;
+    const regNo = record.data.regNo || record.id;
+    const rawBase = `${slugifyFileName(participantName) || `participant_${idx + 1}`}_${slugifyFileName(regNo) || record.id}`;
+    let uniqueBase = rawBase;
+    let counter = 2;
+    while (usedBaseNames.has(uniqueBase)) {
+      uniqueBase = `${rawBase}_${counter}`;
+      counter++;
+    }
+    usedBaseNames.add(uniqueBase);
+
+    return {
+      record,
+      participantName,
+      regNo,
+      pngFileName: `${uniqueBase}_verification_badge.png`,
+      pdfFileName: `${uniqueBase}_verification_pass.pdf`,
+    };
+  });
+
+  const formSlug = slugifyFileName(form.title) || 'event';
+  const suffix =
+    format === 'png'
+      ? 'verification_badges_png.zip'
+      : format === 'pdf'
+        ? 'verification_badges_pdf.zip'
+        : 'verification_badges.zip';
+
+  return {
+    archiveFileName: `${formSlug}_batch_${entries.length}_${suffix}`,
+    entries,
+  };
+}
+
+/**
+ * Generates Official Verification Badges (PNG, PDF, or both) for all target participants
+ * and bundles them into a single downloadable ZIP archive.
+ */
+export async function downloadBatchVerificationBadgesZip(options: {
+  form: DeptForm;
+  records: FormRecord[];
+  settings: DeptSettings;
+  format?: VerificationBadgeZipFormat;
+  origin?: string;
+  onProgress?: (completed: number, total: number, currentName: string) => void;
+}): Promise<{ fileName: string; count: number; totalFiles: number }> {
+  const { form, records, settings, format = 'both', origin, onProgress } = options;
+  if (records.length === 0) {
+    throw new Error('No participant records selected for verification badge export.');
+  }
+
+  const plan = resolveBatchVerificationBadgesPlan(form, records, format);
+  const zip = new JSZip();
+  let totalFiles = 0;
+
+  for (let i = 0; i < plan.entries.length; i++) {
+    const entry = plan.entries[i];
+    onProgress?.(i, plan.entries.length, entry.participantName);
+
+    if (format === 'png' || format === 'both') {
+      const { blob } = await buildEntryVerificationPng(form, entry.record, settings, origin);
+      const pngBytes = new Uint8Array(await blob.arrayBuffer());
+      zip.file(entry.pngFileName, pngBytes, { binary: true });
+      totalFiles++;
+    }
+
+    if (format === 'pdf' || format === 'both') {
+      const { doc } = await buildEntryVerificationPdf(form, entry.record, settings, origin);
+      const pdfBytes = new Uint8Array(doc.output('arraybuffer'));
+      zip.file(entry.pdfFileName, pdfBytes, { binary: true });
+      totalFiles++;
+    }
+
+    onProgress?.(i + 1, plan.entries.length, entry.participantName);
+  }
+
+  const zipBlob = await zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+
+  await saveOrShareBlob(
+    zipBlob,
+    plan.archiveFileName,
+    `${form.title} — Verification Badges (ZIP)`
+  );
+
+  return {
+    fileName: plan.archiveFileName,
+    count: plan.entries.length,
+    totalFiles,
+  };
+}
+
 
 

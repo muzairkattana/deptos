@@ -9,6 +9,7 @@ import {
   Move,
   Pipette,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Upload,
   Users,
@@ -34,6 +35,7 @@ import {
   renderCertificateToCanvas,
 } from '../utils/certificateEngine';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
+import { downloadBatchVerificationBadgesZip } from '../services/exports';
 
 interface CertificateStudioProps {
   form: DeptForm;
@@ -81,7 +83,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   const [detectingColor, setDetectingColor] = useState(false);
   const [bulkScope, setBulkScope] = useState<'all' | 'verified'>('all');
   const [bulkNameOnly, setBulkNameOnly] = useState(true);
-  const [bulkExporting, setBulkExporting] = useState<'pdf' | 'zip' | null>(null);
+  const [bulkExporting, setBulkExporting] = useState<'pdf' | 'zip' | 'badges-zip' | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{
     completed: number;
     total: number;
@@ -273,7 +275,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     }
   };
 
-  const handleBulkExportAll = async (format: 'pdf' | 'zip') => {
+  const handleBulkExportAll = async (format: 'pdf' | 'zip' | 'badges-zip') => {
     if (bulkTargetRecords.length === 0) {
       onToast(
         bulkScope === 'verified'
@@ -291,34 +293,50 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
       const onProgress = (completed: number, total: number, currentName: string) => {
         setBulkProgress({ completed, total, currentName });
       };
-      const result =
-        format === 'pdf'
-          ? await downloadAllCertificatesPdf({
-              form,
-              records: bulkTargetRecords,
-              settings,
-              config,
-              origin,
-              nameOnly: bulkNameOnly,
-              onProgress,
-            })
-          : await downloadAllCertificatesZip({
-              form,
-              records: bulkTargetRecords,
-              settings,
-              config,
-              origin,
-              nameOnly: bulkNameOnly,
-              onProgress,
-            });
 
-      onToast(
-        `Downloaded ${result.count} ${bulkNameOnly ? 'Name-Only ' : ''}certificate(s): ${result.fileName}`,
-        'success'
-      );
+      if (format === 'badges-zip') {
+        const result = await downloadBatchVerificationBadgesZip({
+          form,
+          records: bulkTargetRecords,
+          settings,
+          format: 'both',
+          origin,
+          onProgress,
+        });
+        onToast(
+          `Downloaded ${result.count} participant verification badge(s) (PNG + PDF): ${result.fileName}`,
+          'success'
+        );
+      } else {
+        const result =
+          format === 'pdf'
+            ? await downloadAllCertificatesPdf({
+                form,
+                records: bulkTargetRecords,
+                settings,
+                config,
+                origin,
+                nameOnly: bulkNameOnly,
+                onProgress,
+              })
+            : await downloadAllCertificatesZip({
+                form,
+                records: bulkTargetRecords,
+                settings,
+                config,
+                origin,
+                nameOnly: bulkNameOnly,
+                onProgress,
+              });
+
+        onToast(
+          `Downloaded ${result.count} ${bulkNameOnly ? 'Name-Only ' : ''}certificate(s): ${result.fileName}`,
+          'success'
+        );
+      }
     } catch (err) {
       onToast(
-        err instanceof Error ? err.message : 'Bulk certificate export failed.',
+        err instanceof Error ? err.message : 'Bulk export failed.',
         'error'
       );
     } finally {
@@ -960,6 +978,18 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               {bulkExporting === 'zip'
                 ? 'Packing ZIP…'
                 : `Download All PNGs (${bulkTargetRecords.length}) · ZIP`}
+            </button>
+            <button
+              type="button"
+              data-testid="bulk-download-badges-zip-btn"
+              onClick={() => void handleBulkExportAll('badges-zip')}
+              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
+              className="min-h-[42px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {bulkExporting === 'badges-zip'
+                ? 'Packing Badges ZIP…'
+                : `Verification Badges (${bulkTargetRecords.length}) · ZIP`}
             </button>
           </div>
         </div>

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Table, X } from 'lucide-react';
+import { Download, FileArchive, FileSpreadsheet, FileText, ShieldCheck, Table, X } from 'lucide-react';
 import type { DeptForm, DeptSettings, FormRecord } from '../types';
 import {
+  downloadBatchVerificationBadgesZip,
   exportRecordsToCsv,
   exportRecordsToExcel,
   exportRecordsToOfficialPdf,
@@ -25,6 +26,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   onToast,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [badgeProgress, setBadgeProgress] = useState<string | null>(null);
 
   if (!open || !form) return null;
 
@@ -64,6 +66,39 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     }
   };
 
+  const handleBadgesZip = async () => {
+    if (records.length === 0) {
+      onToast('No participant records available to package verification badges.', 'warning');
+      return;
+    }
+    try {
+      setBusyAction('badges-zip');
+      setBadgeProgress(`0 / ${records.length}`);
+      const res = await downloadBatchVerificationBadgesZip({
+        form,
+        records,
+        settings,
+        format: 'both',
+        origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+        onProgress: (completed, total) => {
+          setBadgeProgress(`${completed} / ${total}`);
+        },
+      });
+      onToast(
+        `Downloaded ${res.count} participant verification badge(s) in ${res.fileName}`,
+        'success'
+      );
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'Verification badges ZIP export failed.',
+        'error'
+      );
+    } finally {
+      setBusyAction(null);
+      setBadgeProgress(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-0 sm:p-4"
@@ -94,6 +129,32 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         </div>
 
         <div className="p-6 space-y-3">
+          <button
+            type="button"
+            data-testid="export-sheet-badges-zip-btn"
+            onClick={() => void handleBadgesZip()}
+            disabled={busyAction !== null || records.length === 0}
+            className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 hover:border-emerald-400 hover:bg-emerald-50 disabled:opacity-45 text-left transition-colors"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900">
+                  Participant Verification Badges (.zip)
+                </p>
+                <p className="text-xs text-slate-500 truncate">
+                  Bundle every participant’s QR Verification Badge (PNG + PDF) into one ZIP archive
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-semibold text-emerald-700 whitespace-nowrap shrink-0 flex items-center gap-1">
+              <FileArchive className="w-4 h-4" />
+              {busyAction === 'badges-zip' ? `Packing ${badgeProgress || ''}…` : 'ZIP'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handlePdf}

@@ -8,6 +8,7 @@ import {
   packageCertificatePdfsToZip,
   resolveBatchCertificateExportPlan,
 } from './certificateEngine';
+import { resolveBatchVerificationBadgesPlan } from '../services/exports';
 import { createDemoWorkspaceData } from '../data/seedData';
 import type { FormRecord } from '../types';
 
@@ -128,3 +129,27 @@ test('packageCertificatePdfsToZip bundles valid individual PDF binaries into a s
 
   await assert.rejects(() => packageCertificatePdfsToZip([]), /No certificate PDFs provided/);
 });
+
+test('resolveBatchVerificationBadgesPlan creates unique PNG and PDF badge filenames and ZIP archive names', () => {
+  const demo = createDemoWorkspaceData();
+  const form = demo.forms[0];
+  const baseRecords = demo.records.filter((r) => r.formId === form.id);
+  const dupRecord: FormRecord = {
+    ...baseRecords[0],
+    id: 'rec-dup-badge-test',
+  };
+
+  const bothPlan = resolveBatchVerificationBadgesPlan(form, [...baseRecords, dupRecord], 'both');
+  assert.equal(bothPlan.entries.length, baseRecords.length + 1);
+  assert.ok(bothPlan.archiveFileName.endsWith('_verification_badges.zip'));
+  const uniquePngs = new Set(bothPlan.entries.map((e) => e.pngFileName));
+  const uniquePdfs = new Set(bothPlan.entries.map((e) => e.pdfFileName));
+  assert.equal(uniquePngs.size, bothPlan.entries.length);
+  assert.equal(uniquePdfs.size, bothPlan.entries.length);
+
+  const pngPlan = resolveBatchVerificationBadgesPlan(form, baseRecords, 'png');
+  assert.ok(pngPlan.archiveFileName.endsWith('_verification_badges_png.zip'));
+  const pdfPlan = resolveBatchVerificationBadgesPlan(form, baseRecords, 'pdf');
+  assert.ok(pdfPlan.archiveFileName.endsWith('_verification_badges_pdf.zip'));
+});
+

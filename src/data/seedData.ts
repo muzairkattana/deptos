@@ -17,6 +17,7 @@ export const DEFAULT_DEPARTMENT_LOGO_PATH =
 
 export const DEFAULT_LOGO_DATA_URL = DEFAULT_DEPARTMENT_LOGO_PATH;
 
+export const PRIMARY_WORKSPACE_ID = 'ws-primary';
 export const DEMO_WORKSPACE_ID = 'ws-demo-horizon';
 
 export function createDefaultSettings(params?: {
@@ -31,26 +32,27 @@ export function createDefaultSettings(params?: {
   universityLogoDataUrl?: string;
   logoDataUrl?: string;
 }): DeptSettings {
-  const universityName = params?.universityName?.trim() || 'Your Organization';
-  const departmentName = params?.departmentName?.trim() || 'Operations & Programs';
-  const adminName = params?.adminName?.trim() || 'Workspace Administrator';
-  const refCode = universityName
-    .split(/\s+/)
-    .map((w) => w[0] || '')
-    .join('')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 5) || 'ORG';
+  const universityName = params?.universityName?.trim() || 'University Operations Portal';
+  const departmentName = params?.departmentName?.trim() || 'Department Administration';
+  const adminName = params?.adminName?.trim() || 'Administrator';
+  const refCode =
+    universityName
+      .split(/\s+/)
+      .map((w) => w[0] || '')
+      .join('')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 5) || 'DEPT';
 
   return {
     departmentName,
     universityName,
-    universityShortName: params?.universityShortName?.trim() || '',
-    tagline: params?.tagline?.trim() || 'Smart Academic & Organizational Operations',
-    address: params?.address?.trim() || 'Main Campus / Headquarters',
+    universityShortName: params?.universityShortName?.trim() || 'DeptOS',
+    tagline: params?.tagline?.trim() || 'Live Departmental Forms & Records',
+    address: params?.address?.trim() || '',
     adminName,
-    adminTitle: 'Program Coordinator',
-    hodName: 'Authorized Director',
+    adminTitle: 'Department Coordinator',
+    hodName: '',
     hodTitle: `Head, ${departmentName}`,
     refPrefix: `${refCode}/${new Date().getFullYear()}`,
     universityLogoDataUrl: params?.universityLogoDataUrl || DEFAULT_UNIVERSITY_LOGO_PATH,
@@ -92,6 +94,83 @@ export function createDefaultSettings(params?: {
 }
 
 export const DEFAULT_SETTINGS: DeptSettings = createDefaultSettings();
+
+export function createEmptyWorkspaceData(
+  workspaceId = PRIMARY_WORKSPACE_ID
+): WorkspacePersistedData {
+  return {
+    workspaceId,
+    forms: [],
+    records: [],
+    contacts: [],
+    notes: [],
+    settings: createDefaultSettings(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function isLegacySampleId(id: string | undefined): boolean {
+  if (!id) return false;
+  return (
+    id.startsWith('form-demo-') ||
+    id.startsWith('rec-demo-') ||
+    id.startsWith('cnt-demo-') ||
+    id.startsWith('note-demo-')
+  );
+}
+
+/**
+ * Strips any pre-loaded dummy/sample forms, records, contacts, notes, and fake demo branding
+ * from previously cached local workspaces so the live production system stays 100% clean.
+ */
+export function stripLegacySampleData(data: WorkspacePersistedData): WorkspacePersistedData {
+  const cleanForms = (data.forms || []).filter((f) => !f.isSample && !isLegacySampleId(f.id));
+  const cleanRecords = (data.records || []).filter(
+    (r) => !r.isSample && !isLegacySampleId(r.id) && !isLegacySampleId(r.formId)
+  );
+  const cleanContacts = (data.contacts || []).filter(
+    (c) => !c.isSample && !isLegacySampleId(c.id)
+  );
+  const cleanNotes = (data.notes || []).filter((n) => !n.isSample && !isLegacySampleId(n.id));
+
+  const rawSettings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
+  const isLegacyDemoBranding =
+    rawSettings.universityName === 'Horizon Institute of Technology' ||
+    rawSettings.adminName === 'Amina Farooq';
+
+  const cleanSettings: DeptSettings = isLegacyDemoBranding
+    ? {
+        ...createDefaultSettings({
+          accentColor: rawSettings.accentColor,
+          universityLogoDataUrl: rawSettings.universityLogoDataUrl,
+          logoDataUrl: rawSettings.logoDataUrl,
+        }),
+        pinHash: rawSettings.pinHash,
+        pinSalt: rawSettings.pinSalt,
+        pinLockEnabled: rawSettings.pinLockEnabled,
+        biometricCredentialId: rawSettings.biometricCredentialId,
+        biometricLockEnabled: rawSettings.biometricLockEnabled,
+        biometricEnrolledAt: rawSettings.biometricEnrolledAt,
+        autoLockOnLaunch: rawSettings.autoLockOnLaunch,
+        tableDensity: rawSettings.tableDensity,
+        defaultLandingTab: rawSettings.defaultLandingTab,
+      }
+    : {
+        ...rawSettings,
+        members: (rawSettings.members || []).filter(
+          (m) => !m.id.startsWith('mem-demo-') && !m.email.endsWith('@horizon-demo.edu')
+        ),
+      };
+
+  return {
+    ...data,
+    forms: cleanForms,
+    records: cleanRecords,
+    contacts: cleanContacts,
+    notes: cleanNotes,
+    settings: cleanSettings,
+  };
+}
 
 export function createBlankWorkspaceData(
   workspaceId: string,

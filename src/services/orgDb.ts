@@ -9,8 +9,9 @@ import type {
 } from '../types';
 import {
   createBlankWorkspaceData,
-  createDemoWorkspaceData,
-  DEMO_WORKSPACE_ID,
+  createEmptyWorkspaceData,
+  PRIMARY_WORKSPACE_ID,
+  stripLegacySampleData,
 } from '../data/seedData';
 
 const DB_NAME = 'OrgOS_IndexedDB_v1';
@@ -163,7 +164,7 @@ export const OrgDB = {
 
   async getWorkspaceData(workspaceId: string): Promise<WorkspacePersistedData | null> {
     const data = await idbGet<WorkspacePersistedData>(STORE_DATA, workspaceId);
-    return data || null;
+    return data ? stripLegacySampleData(data) : null;
   },
 
   async saveWorkspaceData(data: WorkspacePersistedData): Promise<void> {
@@ -330,21 +331,20 @@ export const OrgDB = {
   },
 
   /**
-   * Launches or resumes the isolated Demo Workspace (Horizon Institute of Technology).
+   * Launches or resumes the clean production workspace (zero dummy data).
    */
-  async enterDemoWorkspace(): Promise<{
+  async enterPrimaryWorkspace(): Promise<{
     session: WorkspaceSession;
     data: WorkspacePersistedData;
   }> {
-    let data = await this.getWorkspaceData(DEMO_WORKSPACE_ID);
+    let data = await this.getWorkspaceData(PRIMARY_WORKSPACE_ID);
     if (!data) {
-      data = createDemoWorkspaceData();
+      data = createEmptyWorkspaceData(PRIMARY_WORKSPACE_ID);
       const ws: WorkspaceAccount = {
-        id: DEMO_WORKSPACE_ID,
+        id: PRIMARY_WORKSPACE_ID,
         name: data.settings.universityName,
         departmentName: data.settings.departmentName,
-        ownerEmail: 'coordinator@horizon-demo.edu',
-        isDemo: true,
+        ownerEmail: '',
         createdAt: new Date().toISOString(),
       };
       await idbPut(STORE_WORKSPACES, ws);
@@ -352,16 +352,22 @@ export const OrgDB = {
     }
 
     const session: WorkspaceSession = {
-      userId: 'usr-demo',
-      workspaceId: DEMO_WORKSPACE_ID,
-      email: 'coordinator@horizon-demo.edu',
+      userId: 'admin-primary',
+      workspaceId: PRIMARY_WORKSPACE_ID,
+      email: '',
       fullName: data.settings.adminName,
       role: 'Admin',
-      isDemo: true,
       signedInAt: new Date().toISOString(),
     };
     await this.setActiveSession(session);
     return { session, data };
+  },
+
+  async enterDemoWorkspace(): Promise<{
+    session: WorkspaceSession;
+    data: WorkspacePersistedData;
+  }> {
+    return this.enterPrimaryWorkspace();
   },
 
   /**

@@ -18,13 +18,11 @@ import {
   QrCode,
   RefreshCw,
   Send,
-  Share2,
   ShieldAlert,
   Trash2,
   Users,
 } from 'lucide-react';
 import type {
-  AnnouncementTone,
   DeptForm,
   DeptSettings,
   FieldType,
@@ -35,7 +33,6 @@ import type {
 } from '../types';
 import {
   buildShareableFormUrl,
-  formatAnnouncementPost,
   validateRecordInput,
 } from '../utils/deptLogic';
 import {
@@ -51,7 +48,6 @@ import { RecordDetailModal } from './RecordDetailModal';
 export type FormsLaunchTab =
   | 'preview'
   | 'responses'
-  | 'announcement'
   | 'editor'
   | 'certificates';
 
@@ -130,8 +126,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const readOnly = role === 'Viewer';
   const [quickSpec, setQuickSpec] = useState('');
   const [launchTab, setLaunchTab] = useState<FormsLaunchTab>(initialLaunchTab || 'preview');
-  const [tone, setTone] = useState<AnnouncementTone>('formal');
-  const [announcementDraft, setAnnouncementDraft] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -183,8 +177,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
     if (!activeForm) return;
     setPreviewValues({});
     setPreviewErrors({});
-    setAnnouncementDraft(formatAnnouncementPost(activeForm, tone, settings, window.location.origin));
-  }, [activeForm?.id, tone, settings]);
+  }, [activeForm?.id]);
 
   useEffect(() => {
     if (!shareUrl) {
@@ -641,7 +634,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
               {[
                 { id: 'preview', label: 'Live Preview & Entry' },
                 { id: 'responses', label: `Candidate Records (${activeFormRecords.length})` },
-                { id: 'announcement', label: 'Group Announcement' },
                 { id: 'editor', label: 'Schema & Limits' },
                 { id: 'certificates', label: 'Certificates' },
               ].map((t) => (
@@ -1121,67 +1113,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </table>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* Tab 2: Auto-Generated Group Announcement Post */}
-          {launchTab === 'announcement' && (
-            <div className="p-5 sm:p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 self-start">
-                  {(
-                    [
-                      { id: 'formal', label: 'Formal Departmental' },
-                      { id: 'friendly', label: 'Friendly Student Group' },
-                      { id: 'urgent', label: 'Urgent Reminder' },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setTone(item.id)}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                        tone === item.id
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleCopy(announcementDraft, 'post', 'announcement post')}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    {copiedKey === 'post' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                    Copy Post
-                  </button>
-                  <a
-                    href={`https://wa.me/?text=${encodeURIComponent(announcementDraft)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    WhatsApp
-                  </a>
-                </div>
-              </div>
-
-              <label htmlFor="announcement-editor" className="sr-only">
-                Group announcement message
-              </label>
-              <textarea
-                id="announcement-editor"
-                rows={9}
-                value={announcementDraft}
-                onChange={(e) => setAnnouncementDraft(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white p-4 text-sm text-slate-800 leading-relaxed focus:outline-none focus:border-[var(--dept-accent)]"
-              />
             </div>
           )}
 

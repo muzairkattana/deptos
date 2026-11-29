@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Award,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Copy,
   Download,
+  ExternalLink,
   FilePlus2,
   Fingerprint,
   Home,
@@ -37,11 +40,18 @@ import type {
   WorkspacePersistedData,
   WorkspaceSession,
 } from './types';
-import { createDemoWorkspaceData, DEFAULT_SETTINGS, DEMO_WORKSPACE_ID } from './data/seedData';
+import {
+  createEmptyWorkspaceData,
+  DEFAULT_SETTINGS,
+  isLegacySampleId,
+  PRIMARY_WORKSPACE_ID,
+  stripLegacySampleData,
+} from './data/seedData';
 import { OrgDB } from './services/orgDb';
 import { BrandingProvider } from './context/BrandingContext';
 import { useFirebase } from './context/FirebaseContext';
 import { FIREBASE_PROJECT_ID, isFirestoreConfigured } from './firebase';
+import firestoreRulesRaw from '../firestore.rules?raw';
 import {
   deleteAdminSubmissionsFromFirestore,
   deleteContactFromFirestore,
@@ -146,6 +156,7 @@ export default function App() {
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
   const [firestorePermissionError, setFirestorePermissionError] = useState<string | null>(null);
+  const [rulesCopiedFromBanner, setRulesCopiedFromBanner] = useState(false);
   const liveSubmissionsReadyRef = useRef(false);
   const knownRecordIdsRef = useRef<Set<string>>(new Set());
   const remoteSettingsApplyingRef = useRef(false);
@@ -218,7 +229,8 @@ export default function App() {
     []
   );
 
-  const hydrateWorkspace = useCallback((wsSession: WorkspaceSession, data: WorkspacePersistedData) => {
+  const hydrateWorkspace = useCallback((wsSession: WorkspaceSession, rawData: WorkspacePersistedData) => {
+    const data = stripLegacySampleData(rawData);
     const mergedSettings: DeptSettings = { ...DEFAULT_SETTINGS, ...data.settings };
     hydratedWorkspaceIdRef.current = wsSession.workspaceId;
     setSession({ ...wsSession, role: 'Admin' });
@@ -292,7 +304,7 @@ export default function App() {
                 };
                 hit = {
                   workspaceData: {
-                    workspaceId: liveFormDoc?.workspaceId || verifyParams.orgId || DEMO_WORKSPACE_ID,
+                    workspaceId: liveFormDoc?.workspaceId || verifyParams.orgId || PRIMARY_WORKSPACE_ID,
                     forms: [passForm],
                     records: [passRecord],
                     contacts: [],
@@ -315,13 +327,6 @@ export default function App() {
               verifyParams.orgId
             );
           }
-          if (!hit) {
-            await OrgDB.enterDemoWorkspace();
-            hit = await OrgDB.findVerificationRecordAcrossWorkspaces(
-              verifyParams.recordId,
-              verifyParams.orgId
-            );
-          }
           if (active) setVerifyResolved(hit);
         }
 
@@ -337,10 +342,10 @@ export default function App() {
           if (isFirestoreConfigured) {
             try {
               const liveForm = await fetchPublicFormFromFirestore(publicParams.formId);
-              if (liveForm?.form) {
+              if (liveForm?.form && !isLegacySampleId(liveForm.form.id)) {
                 resolved = {
                   workspaceData: {
-                    workspaceId: liveForm.workspaceId || publicParams.orgId || DEMO_WORKSPACE_ID,
+                    workspaceId: liveForm.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
                     forms: [liveForm.form],
                     records: [],
                     contacts: [],
@@ -358,18 +363,11 @@ export default function App() {
             }
           }
 
-          if (!resolved) {
-            let localHit = await OrgDB.findPublicFormAcrossWorkspaces(
+          if (!resolved && !isLegacySampleId(publicParams.formId)) {
+            const localHit = await OrgDB.findPublicFormAcrossWorkspaces(
               publicParams.formId,
               publicParams.orgId
             );
-            if (!localHit) {
-              await OrgDB.enterDemoWorkspace();
-              localHit = await OrgDB.findPublicFormAcrossWorkspaces(
-                publicParams.formId,
-                publicParams.orgId
-              );
-            }
             if (localHit) {
               resolved = { ...localHit, fromServer: false };
             }
@@ -377,7 +375,7 @@ export default function App() {
           if (active) setPublicResolved(resolved);
         }
 
-        // 3. Direct Quick Access: automatically open saved local workspace (no login gate)
+        // 3. Load clean local workspace (zero dummy data)
         const savedSession = await OrgDB.getActiveSession();
         if (savedSession) {
           const data = await OrgDB.getWorkspaceData(savedSession.workspaceId);
@@ -386,20 +384,20 @@ export default function App() {
             return;
           }
         }
-        const primary = await OrgDB.enterDemoWorkspace();
+        const primary = await OrgDB.enterPrimaryWorkspace();
         if (active) {
           hydrateWorkspace(primary.session, primary.data);
         }
       } catch {
-        // Fallback cleanly to in-memory workspace if IndexedDB is blocked
+        // Fallback cleanly to empty in-memory workspace if IndexedDB is blocked
         if (active) {
-          const fallbackData = createDemoWorkspaceData();
+          const fallbackData = createEmptyWorkspaceData(PRIMARY_WORKSPACE_ID);
           hydrateWorkspace(
             {
-              userId: 'local-owner',
+              userId: 'admin-primary',
               fullName: fallbackData.settings.adminName,
               email: '',
-              workspaceId: DEMO_WORKSPACE_ID,
+              workspaceId: PRIMARY_WORKSPACE_ID,
               role: 'Admin',
               signedInAt: new Date().toISOString(),
             },
@@ -509,11 +507,12 @@ export default function App() {
     const unsubForms = subscribeToLivePublicForms(
       (remoteForms) => {
         setFirestorePermissionError(null);
-        if (!remoteForms.length) return;
+        const cleanRemote = remoteForms.filter((f) => !isLegacySampleId(f.id));
+        if (!cleanRemote.length) return;
         setForms((prev) => {
           const prevMap = new Map(prev.map((f) => [f.id, f]));
           let changed = false;
-          for (const rf of remoteForms) {
+          for (const rf of cleanRemote) {
             const existing = prevMap.get(rf.id);
             if (!existing) {
               prevMap.set(rf.id, rf);
@@ -540,8 +539,11 @@ export default function App() {
     );
 
     const unsubSubmissions = subscribeToLiveSubmissions(
-      (liveRecords) => {
+      (rawLiveRecords) => {
         setFirestorePermissionError(null);
+        const liveRecords = rawLiveRecords.filter(
+          (r) => !isLegacySampleId(r.id) && !isLegacySampleId(r.formId)
+        );
         let newlyArrivedCount = 0;
         const nextKnown = new Set(knownRecordIdsRef.current);
         for (const lr of liveRecords) {
@@ -584,11 +586,12 @@ export default function App() {
 
     const unsubContacts = subscribeToLiveContacts(
       (remoteContacts) => {
-        if (!remoteContacts.length) return;
+        const cleanContacts = remoteContacts.filter((c) => !isLegacySampleId(c.id));
+        if (!cleanContacts.length) return;
         setContacts((prev) => {
           const byId = new Map(prev.map((c) => [c.id, c]));
           let changed = false;
-          for (const rc of remoteContacts) {
+          for (const rc of cleanContacts) {
             const existing = byId.get(rc.id);
             if (!existing || JSON.stringify(existing) !== JSON.stringify(rc)) {
               byId.set(rc.id, rc);
@@ -603,11 +606,12 @@ export default function App() {
 
     const unsubNotes = subscribeToLiveNotes(
       (remoteNotes) => {
-        if (!remoteNotes.length) return;
+        const cleanNotes = remoteNotes.filter((n) => !isLegacySampleId(n.id));
+        if (!cleanNotes.length) return;
         setNotes((prev) => {
           const byId = new Map(prev.map((n) => [n.id, n]));
           let changed = false;
-          for (const rn of remoteNotes) {
+          for (const rn of cleanNotes) {
             const existing = byId.get(rn.id);
             if (!existing || JSON.stringify(existing) !== JSON.stringify(rn)) {
               byId.set(rn.id, rn);
@@ -753,7 +757,7 @@ export default function App() {
         formsRef.current,
         recordsRef.current,
         extractPublicBranding(settingsRef.current),
-        session?.workspaceId || DEMO_WORKSPACE_ID,
+        session?.workspaceId || PRIMARY_WORKSPACE_ID,
         {
           contacts: contactsRef.current,
           notes: notesRef.current,
@@ -803,7 +807,7 @@ export default function App() {
               formsRef.current,
               recordsRef.current,
               extractPublicBranding(settingsRef.current),
-              session?.workspaceId || DEMO_WORKSPACE_ID,
+              session?.workspaceId || PRIMARY_WORKSPACE_ID,
               {
                 contacts: contactsRef.current,
                 notes: notesRef.current,
@@ -853,6 +857,18 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const reportFirestoreWriteError = useCallback(
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      if (/permission|insufficient/i.test(msg)) {
+        setFirestorePermissionError(
+          `Firestore rules in project "${FIREBASE_PROJECT_ID}" are blocking writes. Click "Copy Firestore Rules" below, paste into Firebase Console → Firestore Database → Rules, and click Publish.`
+        );
+      }
+    },
+    []
+  );
+
   // === CRUD Handlers (Local OrgDB + Live Firebase Firestore) ===
   const handleAddForm = (form: DeptForm) => {
     setForms((prev) => [form, ...prev]);
@@ -861,9 +877,9 @@ export default function App() {
       publishPublicFormToFirestore(
         form,
         extractPublicBranding(settings),
-        session?.workspaceId || DEMO_WORKSPACE_ID,
+        session?.workspaceId || PRIMARY_WORKSPACE_ID,
         firebaseUser.uid
-      ).catch(() => {});
+      ).catch(reportFirestoreWriteError);
     }
   };
 
@@ -873,9 +889,9 @@ export default function App() {
       publishPublicFormToFirestore(
         updated,
         extractPublicBranding(settings),
-        session?.workspaceId || DEMO_WORKSPACE_ID,
+        session?.workspaceId || PRIMARY_WORKSPACE_ID,
         firebaseUser.uid
-      ).catch(() => {});
+      ).catch(reportFirestoreWriteError);
     }
   };
 
@@ -890,9 +906,9 @@ export default function App() {
     });
     setRecords((prev) => prev.filter((r) => r.formId !== formId));
     if (isFirestoreConfigured && firebaseUser) {
-      deletePublicFormFromFirestore(formId).catch(() => {});
+      deletePublicFormFromFirestore(formId).catch(reportFirestoreWriteError);
       if (formRecordIds.length > 0) {
-        deleteAdminSubmissionsFromFirestore(formRecordIds).catch(() => {});
+        deleteAdminSubmissionsFromFirestore(formRecordIds).catch(reportFirestoreWriteError);
       }
     }
     showToast('Deleted form and its records.', 'info');
@@ -926,7 +942,7 @@ export default function App() {
         formTitle: targetForm?.title,
         departmentName: settings.departmentName,
         universityName: settings.universityName,
-      }).catch(() => {});
+      }).catch(reportFirestoreWriteError);
     }
     return newRec;
   };
@@ -940,7 +956,7 @@ export default function App() {
         formTitle: targetForm?.title,
         departmentName: settings.departmentName,
         universityName: settings.universityName,
-      }).catch(() => {});
+      }).catch(reportFirestoreWriteError);
     }
   };
 
@@ -948,7 +964,7 @@ export default function App() {
     const removed = records.filter((r) => recordIds.includes(r.id));
     setRecords((prev) => prev.filter((r) => !recordIds.includes(r.id)));
     if (isFirestoreConfigured && firebaseUser) {
-      deleteAdminSubmissionsFromFirestore(recordIds).catch(() => {});
+      deleteAdminSubmissionsFromFirestore(recordIds).catch(reportFirestoreWriteError);
     }
     showToast(`Deleted ${removed.length} record(s).`, 'info', () => {
       setRecords((prev) => [...removed, ...prev]);
@@ -959,7 +975,7 @@ export default function App() {
             formTitle: targetForm?.title,
             departmentName: settings.departmentName,
             universityName: settings.universityName,
-          }).catch(() => {});
+          }).catch(reportFirestoreWriteError);
         }
       }
       showToast(`Restored ${removed.length} record(s).`, 'success');
@@ -969,21 +985,21 @@ export default function App() {
   const handleAddContact = (contact: DeptContact) => {
     setContacts((prev) => [contact, ...prev]);
     if (isFirestoreConfigured && firebaseUser) {
-      saveContactToFirestore(contact, firebaseUser.uid).catch(() => {});
+      saveContactToFirestore(contact, firebaseUser.uid).catch(reportFirestoreWriteError);
     }
   };
 
   const handleUpdateContact = (updated: DeptContact) => {
     setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
     if (isFirestoreConfigured && firebaseUser) {
-      saveContactToFirestore(updated, firebaseUser.uid).catch(() => {});
+      saveContactToFirestore(updated, firebaseUser.uid).catch(reportFirestoreWriteError);
     }
   };
 
   const handleDeleteContact = (id: string) => {
     setContacts((prev) => prev.filter((c) => c.id !== id));
     if (isFirestoreConfigured && firebaseUser) {
-      deleteContactFromFirestore(id).catch(() => {});
+      deleteContactFromFirestore(id).catch(reportFirestoreWriteError);
     }
     showToast('Removed contact from directory.', 'info');
   };
@@ -991,7 +1007,7 @@ export default function App() {
   const handleAddNote = (note: DeptNote) => {
     setNotes((prev) => [note, ...prev]);
     if (isFirestoreConfigured && firebaseUser) {
-      saveNoteToFirestore(note, firebaseUser.uid).catch(() => {});
+      saveNoteToFirestore(note, firebaseUser.uid).catch(reportFirestoreWriteError);
     }
   };
 
@@ -999,19 +1015,19 @@ export default function App() {
     const stamped = { ...updated, updatedAt: new Date().toISOString() };
     setNotes((prev) => prev.map((n) => (n.id === stamped.id ? stamped : n)));
     if (isFirestoreConfigured && firebaseUser) {
-      saveNoteToFirestore(stamped, firebaseUser.uid).catch(() => {});
+      saveNoteToFirestore(stamped, firebaseUser.uid).catch(reportFirestoreWriteError);
     }
   };
 
   const handleDeleteNote = (id: string) => {
     setNotes((prev) => prev.filter((n) => n.id !== id));
     if (isFirestoreConfigured && firebaseUser) {
-      deleteNoteFromFirestore(id).catch(() => {});
+      deleteNoteFromFirestore(id).catch(reportFirestoreWriteError);
     }
     showToast('Deleted note.', 'info');
   };
 
-  // Backup Export / Import / Clear Sample Data
+  // Backup Export / Import
   const handleExportBackup = () => {
     const backup: AppStateBackup = {
       version: 2,
@@ -1042,16 +1058,6 @@ export default function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
     }
-  };
-
-  const handleClearSampleData = () => {
-    const nextForms = forms.filter((f) => !f.isSample);
-    setForms(nextForms);
-    setRecords((prev) => prev.filter((r) => !r.isSample));
-    setContacts((prev) => prev.filter((c) => !c.isSample));
-    setNotes((prev) => prev.filter((n) => !n.isSample));
-    setSelectedFormId(nextForms[0]?.id || '');
-    showToast('Cleared all pre-loaded sample records and forms.', 'success');
   };
 
   // Quick Global Search Matches
@@ -1721,7 +1727,7 @@ export default function App() {
     );
   }
 
-  const activeWorkspaceId = session?.workspaceId || DEMO_WORKSPACE_ID;
+  const activeWorkspaceId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
   const exportForm = exportFormId ? forms.find((f) => f.id === exportFormId) || null : null;
   const exportFormRecords = exportForm ? records.filter((r) => r.formId === exportForm.id) : [];
   const activeTabIndex = TAB_ORDER.indexOf(activeTab);
@@ -2012,23 +2018,60 @@ export default function App() {
             {firestorePermissionError && (
               <div
                 role="alert"
-                className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 flex items-start justify-between gap-3 text-xs text-amber-950"
+                className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 space-y-2.5 text-xs text-amber-950"
               >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">
-                    <strong className="font-semibold">Firebase Rules Action Needed:</strong>{' '}
-                    {firestorePermissionError}
-                  </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      <strong className="font-semibold">Firebase Rules Action Needed:</strong>{' '}
+                      {firestorePermissionError}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFirestorePermissionError(null)}
+                    aria-label="Dismiss Firebase rules warning"
+                    className="w-7 h-7 rounded-lg text-amber-700 hover:bg-amber-100 flex items-center justify-center shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setFirestorePermissionError(null)}
-                  aria-label="Dismiss Firebase rules warning"
-                  className="w-7 h-7 rounded-lg text-amber-700 hover:bg-amber-100 flex items-center justify-center shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(firestoreRulesRaw);
+                        setRulesCopiedFromBanner(true);
+                        showToast(
+                          'Copied firestore.rules! Paste into Firebase Console → Rules and click Publish.',
+                          'success'
+                        );
+                        setTimeout(() => setRulesCopiedFromBanner(false), 2500);
+                      } catch {
+                        showToast('Clipboard unavailable — open firestore.rules in the project.', 'warning');
+                      }
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 text-amber-950 text-[11px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    {rulesCopiedFromBanner ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {rulesCopiedFromBanner ? 'Rules Copied' : 'Copy Firestore Rules'}
+                  </button>
+                  <a
+                    href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open Firebase Console Rules
+                  </a>
+                </div>
               </div>
             )}
 
@@ -2188,7 +2231,6 @@ export default function App() {
                   onSyncCloudSnapshot={handleSyncFirestoreNow}
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
-                  onClearSampleData={handleClearSampleData}
                   onLockNow={() => setLocked(true)}
                   onToast={showToast}
                 />

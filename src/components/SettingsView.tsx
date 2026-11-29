@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Cloud,
+  Copy,
   Download,
+  ExternalLink,
   Fingerprint,
   KeyRound,
   Lock,
@@ -13,7 +16,6 @@ import {
   Shield,
   ShieldCheck,
   Sliders,
-  Trash2,
   Upload,
 } from 'lucide-react';
 import type {
@@ -25,6 +27,7 @@ import {
   DEFAULT_UNIVERSITY_LOGO_PATH,
 } from '../data/seedData';
 import { FIREBASE_PROJECT_ID } from '../firebase';
+import firestoreRulesRaw from '../../firestore.rules?raw';
 import { useBranding } from '../context/BrandingContext';
 import {
   checkBiometricSupport,
@@ -37,7 +40,6 @@ import {
   verifyBiometricLock,
   type BiometricSupportInfo,
 } from '../utils/appLock';
-import { ConfirmDialog } from './ConfirmDialog';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 
 interface SettingsViewProps {
@@ -49,7 +51,6 @@ interface SettingsViewProps {
   onSyncCloudSnapshot: () => Promise<void>;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
-  onClearSampleData: () => void;
   onLockNow: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
@@ -72,7 +73,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncCloudSnapshot,
   onExportBackup,
   onImportBackup,
-  onClearSampleData,
   onLockNow,
   onToast,
 }) => {
@@ -88,8 +88,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useBranding();
   const readOnly = false;
 
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
+  const [rulesCopied, setRulesCopied] = useState(false);
 
   // Self-configured PIN & Biometric Lock state
   const [newPin, setNewPin] = useState('');
@@ -807,6 +807,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900">
+              Firestore Rules (Required for Live Mobile Submissions)
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+              If your Firebase database is still in Production Mode default-deny, copy these rules and publish them in Firebase Console → Firestore Database → Rules.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(firestoreRulesRaw);
+                  setRulesCopied(true);
+                  onToast('Copied firestore.rules! Paste into Firebase Console → Rules and click Publish.', 'success');
+                  setTimeout(() => setRulesCopied(false), 2500);
+                } catch {
+                  onToast('Clipboard unavailable — open firestore.rules in your repository.', 'warning');
+                }
+              }}
+              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {rulesCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              {rulesCopied ? 'Rules Copied' : 'Copy Firestore Rules'}
+            </button>
+            <a
+              href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Open Firebase Rules
+            </a>
+          </div>
+        </div>
       </section>
 
       {/* 3. App Lock — Self-Configured PIN & Fingerprint Biometric Security */}
@@ -1113,15 +1152,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="hidden"
             />
           </label>
-
-          <button
-            type="button"
-            onClick={() => setConfirmClearOpen(true)}
-            className="min-h-[42px] px-4 rounded-xl border border-red-200 hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center gap-1.5"
-          >
-            <Trash2 className="w-4 h-4" />
-            Clear Sample Data
-          </button>
         </div>
 
         <div className="pt-1">
@@ -1186,19 +1216,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
-
-      <ConfirmDialog
-        open={confirmClearOpen}
-        title="Clear Pre-Loaded Sample Data?"
-        description="This removes all pre-loaded sample forms, participant submissions, sample contacts, and sample notes while keeping any custom entries you created."
-        confirmLabel="Clear Sample Data"
-        destructive
-        onConfirm={() => {
-          setConfirmClearOpen(false);
-          onClearSampleData();
-        }}
-        onCancel={() => setConfirmClearOpen(false)}
-      />
     </div>
   );
 };

@@ -53,6 +53,8 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState<string>('Extracting page table data…');
+  const [scanPercent, setScanPercent] = useState<number>(0);
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
   const [pagesScanned, setPagesScanned] = useState(0);
 
@@ -131,10 +133,16 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
     setCameraError(null);
     setCapturedPreview(dataUrl);
     setScanning(true);
+    setScanStatus('Analyzing image & detecting table layout…');
+    setScanPercent(10);
     try {
       const extracted = await extractTableFromCapturedPage(
         dataUrl,
-        dataset?.tableTitle || `Scanned Sheet ${new Date().toLocaleDateString()}`
+        dataset?.tableTitle || `Scanned Sheet ${new Date().toLocaleDateString()}`,
+        (status, pct) => {
+          setScanStatus(status);
+          if (typeof pct === 'number') setScanPercent(pct);
+        }
       );
       mergeScannedPageIntoDataset(extracted);
       if (!targetFormId && forms[0]) {
@@ -330,9 +338,15 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
             )}
 
             {scanning && (
-              <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-white p-4 text-center">
-                <Loader2 className="w-8 h-8 animate-spin" />
-                <p className="text-xs font-bold">Extracting Page Table Data…</p>
+              <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 text-white p-5 text-center">
+                <Loader2 className="w-8 h-8 animate-spin text-sky-300" />
+                <p className="text-xs font-bold">{scanStatus}</p>
+                <div className="w-48 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full bg-sky-400 transition-all duration-200"
+                    style={{ width: `${Math.max(8, Math.min(100, scanPercent))}%` }}
+                  />
+                </div>
                 <p className="text-[11px] text-slate-300">
                   Reading every column header and row same-to-same
                 </p>
@@ -395,7 +409,6 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
               ref={uploadInputRef}
               type="file"
               accept="image/*"
-              capture="environment"
               className="hidden"
               onChange={(e) => void handleUploadPagePhoto(e.target.files?.[0])}
             />
@@ -403,10 +416,12 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => uploadInputRef.current?.click()}
-              className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
+              className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
             >
               <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-              {pagesScanned > 0 ? 'Upload Next Page Photo' : 'Upload Page Photo Instead'}
+              {pagesScanned > 0
+                ? 'Upload Next Page Image / Screenshot'
+                : 'Upload Image, Photo or Screenshot'}
             </button>
           </div>
         </section>

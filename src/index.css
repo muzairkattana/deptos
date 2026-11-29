@@ -400,8 +400,70 @@ h4,
   }
 }
 
+/* Login Page signature jewel-scale orbit crest & architectural blueprint grid */
+.login-crest-orbit {
+  position: relative;
+  border-radius: 18px;
+  padding: 2px;
+  overflow: hidden;
+  isolation: isolate;
+  background: rgba(var(--brand-primary-rgb), 0.16);
+  box-shadow:
+    0 10px 24px -10px rgba(var(--brand-primary-rgb), 0.35),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.login-crest-orbit::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 70deg,
+    rgba(56, 189, 248, 0.7) 130deg,
+    rgba(var(--brand-primary-rgb), 0.95) 180deg,
+    transparent 230deg,
+    transparent 290deg,
+    rgba(20, 184, 166, 0.75) 335deg,
+    transparent 360deg
+  );
+  animation: dock-border-orbit 6s linear infinite;
+  will-change: transform;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.login-crest-orbit-inner {
+  position: relative;
+  z-index: 1;
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.login-grid-pattern {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.login-light-mesh {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px),
+    radial-gradient(460px 280px at 100% 0%, rgba(var(--brand-primary-rgb), 0.085), transparent 72%),
+    radial-gradient(360px 240px at 0% 100%, rgba(14, 165, 233, 0.07), transparent 70%),
+    linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
+  background-size: 22px 22px, auto, auto, auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .dock-orbit-frame::before {
+  .dock-orbit-frame::before,
+  .login-crest-orbit::before {
     animation: none !important;
     opacity: 0.45;
   }

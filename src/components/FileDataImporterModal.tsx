@@ -52,6 +52,8 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [extractStatus, setExtractStatus] = useState<string>('Extracting table structure & rows…');
+  const [extractPercent, setExtractPercent] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [dataset, setDataset] = useState<ExtractedTableDataset | null>(null);
   const [destinationMode, setDestinationMode] = useState<'new' | 'existing'>('new');
@@ -76,8 +78,13 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
     if (!file) return;
     setError(null);
     setExtracting(true);
+    setExtractStatus(`Analyzing "${file.name}"…`);
+    setExtractPercent(10);
     try {
-      const extracted = await extractTableFromAnyFile(file);
+      const extracted = await extractTableFromAnyFile(file, (status, pct) => {
+        setExtractStatus(status);
+        if (typeof pct === 'number') setExtractPercent(pct);
+      });
       setDataset(extracted);
       if (forms[0] && !targetFormId) {
         setTargetFormId(forms[0].id);
@@ -251,9 +258,13 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
                 {extracting ? (
                   <div className="space-y-3 py-4">
                     <Loader2 className="w-10 h-10 text-[var(--brand-primary)] animate-spin mx-auto" />
-                    <p className="text-sm font-bold text-slate-900">
-                      Extracting Columns &amp; Table Rows…
-                    </p>
+                    <p className="text-sm font-bold text-slate-900">{extractStatus}</p>
+                    <div className="w-56 h-1.5 rounded-full bg-slate-200 overflow-hidden mx-auto">
+                      <div
+                        className="h-full bg-[var(--brand-primary)] transition-all duration-200"
+                        style={{ width: `${Math.max(8, Math.min(100, extractPercent))}%` }}
+                      />
+                    </div>
                     <p className="text-xs text-slate-600 max-w-md mx-auto">
                       Reading structure and aligning every column and row identically to your source document.
                     </p>

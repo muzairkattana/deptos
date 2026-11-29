@@ -2,6 +2,14 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import type { DeptForm, FieldType, FormField, FormRecord } from '../types';
 import { getRecordVerificationCode } from './deptLogic';
+import {
+  extractTableFromImageLocally,
+  extractTableFromPdfLocally,
+  parsePlainTextFallbackToGrid,
+  type ExtractionProgressCallback,
+} from './localOcrTableEngine';
+
+export type { ExtractionProgressCallback };
 
 export interface ExtractedColumn {
   label: string;
@@ -242,11 +250,11 @@ async function extractDocxFile(file: File): Promise<ExtractedTableDataset> {
     throw new Error('No text or table data was found in this Word document.');
   }
 
-  return extractViaServerApi({
-    mode: 'text',
+  return extractTextWithFallback({
     fileName: file.name,
     rawText: combinedText,
     sourceLabel: file.name,
+    category: 'Word Document',
   });
 }
 
@@ -301,6 +309,34 @@ export function prepareHighResScanImageDataUrl(
       readFileAsDataUrl(fileOrDataUrl).then(processSource).catch(reject);
     }
   });
+}
+
+let cachedServerAiAvailable: { value: boolean; checkedAt: number } | null = null;
+
+async function isServerAiExtractorAvailable(): Promise<boolean> {
+  const now = Date.now();
+  if (cachedServerAiAvailable && now - cachedServerAiAvailable.checkedAt < 30_000) {
+    return cachedServerAiAvailable.value;
+  }
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 2000);
+  try {
+    const res = await fetch('/api/health', { signal: controller.signal });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || !ct.includes('application/json')) {
+      cachedServerAiAvailable = { value: false, checkedAt: now };
+      return false;
+    }
+    const data = (await res.json()) as { hasGeminiKey?: boolean };
+    const available = Boolean(data?.hasGeminiKey);
+    cachedServerAiAvailable = { value: available, checkedAt: now };
+    return available;
+  } catch {
+    cachedServerAiAvailable = { value: false, checkedAt: now };
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 export async function extractViaServerApi(payload: {
@@ -365,11 +401,52 @@ export async function extractViaServerApi(payload: {
   };
 }
 
+async function extractTextWithFallback(options: {
+  fileName: string;
+  rawText: string;
+  sourceLabel: string;
+  category: string;
+  onProgress?: ExtractionProgressCallback;
+}): Promise<ExtractedTableDataset> {
+  if (await isServerAiExtractorAvailable()) {
+    try {
+      options.onProgress?.('Extracting structured table with AI engine…', 45);
+      return await extractViaServerApi({
+        mode: 'text',
+        fileName: options.fileName,
+        rawText: options.rawText,
+        sourceLabel: options.sourceLabel,
+      });
+    } catch {
+      // Fall through cleanly to local parser
+    }
+  }
+  options.onProgress?.('Parsing text lines into table structure…', 70);
+  const grid = parsePlainTextFallbackToGrid(options.rawText);
+  const { columns, rows } = normalizeGridRows(grid);
+  if (columns.length === 0) {
+    throw new Error('No structured rows or columns could be parsed from this document.');
+  }
+  options.onProgress?.('Table extracted!', 100);
+  return {
+    tableTitle: cleanFileTitle(options.fileName),
+    category: options.category,
+    sourceLabel: options.sourceLabel,
+    confidenceNote: `Parsed ${columns.length} columns and ${rows.length} rows directly.`,
+    columns,
+    rows,
+  };
+}
+
 /**
  * Universal Enterprise File Extractor:
  * Supports CSV, XLSX/XLS, DOCX (Word), PDF, Images (PNG/JPG/WEBP), and TXT/TSV.
+ * Uses Server AI Vision when configured, with automatic real On-Device OCR (Tesseract.js) & PDF.js fallback.
  */
-export async function extractTableFromAnyFile(file: File): Promise<ExtractedTableDataset> {
+export async function extractTableFromAnyFile(
+  file: File,
+  onProgress?: ExtractionProgressCallback
+): Promise<ExtractedTableDataset> {
   if (file.size > 12 * 1024 * 1024) {
     throw new Error('File is larger than 12 MB. Please upload a file under 12 MB.');
   }
@@ -387,7 +464,10 @@ export async function extractTableFromAnyFile(file: File): Promise<ExtractedTabl
     mime.includes('excel') ||
     mime === 'text/csv'
   ) {
-    return extractSpreadsheetFile(file);
+    onProgress?.('Reading spreadsheet sheets & cells…', 60);
+    const res = await extractSpreadsheetFile(file);
+    onProgress?.('Spreadsheet imported!', 100);
+    return res;
   }
 
   // 2. Exact client-side Word (.docx) table extraction with smart fallback
@@ -395,7 +475,10 @@ export async function extractTableFromAnyFile(file: File): Promise<ExtractedTabl
     ext === 'docx' ||
     mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    return extractDocxFile(file);
+    onProgress?.('Reading Word document tables…', 50);
+    const res = await extractDocxFile(file);
+    onProgress?.('Word document extracted!', 100);
+    return res;
   }
 
   // 3. Plain text files
@@ -410,6 +493,7 @@ export async function extractTableFromAnyFile(file: File): Promise<ExtractedTabl
       const grid = lines.map((l) => l.split(delimiter).map((c) => c.trim()));
       const { columns, rows } = normalizeGridRows(grid);
       if (columns.length >= 2 && rows.length >= 1) {
+        onProgress?.('Text table extracted!', 100);
         return {
           tableTitle: cleanFileTitle(file.name),
           category: 'Imported Text Table',
@@ -420,38 +504,71 @@ export async function extractTableFromAnyFile(file: File): Promise<ExtractedTabl
         };
       }
     }
-    return extractViaServerApi({
-      mode: 'text',
+    return extractTextWithFallback({
       fileName: file.name,
       rawText,
       sourceLabel: file.name,
+      category: 'Imported Text Table',
+      onProgress,
     });
   }
 
-  // 4. PDF extraction via server Gemini multimodal engine
+  // 4. PDF extraction: Server Gemini Vision when available, else exact local PDF.js + OCR fallback
   if (ext === 'pdf' || mime === 'application/pdf') {
-    const dataUrl = await readFileAsDataUrl(file);
-    return extractViaServerApi({
-      mode: 'file',
-      fileName: file.name,
-      mimeType: 'application/pdf',
-      base64Data: dataUrl,
-      sourceLabel: file.name,
+    if (await isServerAiExtractorAvailable()) {
+      try {
+        onProgress?.('Extracting PDF table via AI Vision…', 45);
+        const dataUrl = await readFileAsDataUrl(file);
+        const res = await extractViaServerApi({
+          mode: 'file',
+          fileName: file.name,
+          mimeType: 'application/pdf',
+          base64Data: dataUrl,
+          sourceLabel: file.name,
+        });
+        onProgress?.('PDF extracted!', 100);
+        return res;
+      } catch {
+        // Gracefully fall back to exact local PDF.js coordinate extractor
+      }
+    }
+    return extractTableFromPdfLocally(file, {
+      titleHint: cleanFileTitle(file.name),
+      inferColumnType,
+      normalizeGridRows,
+      onProgress,
     });
   }
 
-  // 5. Image extraction (PNG, JPG, WEBP) via server Gemini Vision engine
+  // 5. Image extraction (PNG, JPG, WEBP): Server Gemini Vision when available, else real On-Device OCR
   if (
     mime.startsWith('image/') ||
     ['png', 'jpg', 'jpeg', 'webp'].includes(ext)
   ) {
-    const prepared = await prepareHighResScanImageDataUrl(file, 2048);
-    return extractViaServerApi({
-      mode: 'file',
-      fileName: file.name,
-      mimeType: prepared.mimeType,
-      base64Data: prepared.dataUrl,
+    if (await isServerAiExtractorAvailable()) {
+      try {
+        onProgress?.('Extracting image table via AI Vision…', 45);
+        const prepared = await prepareHighResScanImageDataUrl(file, 2048);
+        const res = await extractViaServerApi({
+          mode: 'file',
+          fileName: file.name,
+          mimeType: prepared.mimeType,
+          base64Data: prepared.dataUrl,
+          sourceLabel: file.name,
+        });
+        onProgress?.('Image table extracted!', 100);
+        return res;
+      } catch {
+        // Gracefully fall back to real on-device Tesseract OCR
+      }
+    }
+    return extractTableFromImageLocally(file, {
+      titleHint: cleanFileTitle(file.name),
       sourceLabel: file.name,
+      category: 'Image Table',
+      inferColumnType,
+      normalizeGridRows,
+      onProgress,
     });
   }
 
@@ -461,19 +578,39 @@ export async function extractTableFromAnyFile(file: File): Promise<ExtractedTabl
 }
 
 /**
- * Extracts a table directly from a live camera captured frame (JPEG data URL).
+ * Extracts a table directly from a live camera captured frame or uploaded page picture (JPEG/PNG data URL).
+ * Uses Server AI Vision when configured, with automatic real On-Device Tesseract OCR fallback.
  */
 export async function extractTableFromCapturedPage(
   capturedDataUrl: string,
-  pageTitle = 'Scanned Page Table'
+  pageTitle = 'Scanned Page Table',
+  onProgress?: ExtractionProgressCallback
 ): Promise<ExtractedTableDataset> {
-  const prepared = await prepareHighResScanImageDataUrl(capturedDataUrl, 2048);
-  return extractViaServerApi({
-    mode: 'camera-page',
-    fileName: `${pageTitle}.jpg`,
-    mimeType: prepared.mimeType,
-    base64Data: prepared.dataUrl,
-    sourceLabel: 'Live Camera Page Scan',
+  if (await isServerAiExtractorAvailable()) {
+    try {
+      onProgress?.('Extracting page table via AI Vision…', 45);
+      const prepared = await prepareHighResScanImageDataUrl(capturedDataUrl, 2048);
+      const res = await extractViaServerApi({
+        mode: 'camera-page',
+        fileName: `${pageTitle}.jpg`,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.dataUrl,
+        sourceLabel: 'Live Page Scan',
+      });
+      onProgress?.('Page table extracted!', 100);
+      return res;
+    } catch {
+      // Gracefully fall back to real on-device Tesseract OCR
+    }
+  }
+
+  return extractTableFromImageLocally(capturedDataUrl, {
+    titleHint: pageTitle,
+    sourceLabel: 'Live Page Scan (On-Device OCR)',
+    category: 'Scanned Page',
+    inferColumnType,
+    normalizeGridRows,
+    onProgress,
   });
 }
 

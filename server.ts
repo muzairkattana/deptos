@@ -570,6 +570,165 @@ Return ONLY valid JSON:
     }
   });
 
+  // 4b. Universal Enterprise Document & Live Page Data Extractor (PDF, Image, Camera Page, Unstructured Word/Text)
+  app.post('/api/extract/document-table', async (req, res) => {
+    try {
+      const { mode, fileName, mimeType, base64Data, rawText } = req.body ?? {};
+      const safeMode = mode === 'camera-page' ? 'camera-page' : mode === 'text' ? 'text' : 'file';
+      const safeFileName =
+        typeof fileName === 'string'
+          ? fileName.replace(/[^a-zA-Z0-9._\s-]/g, '').slice(0, 120)
+          : 'Scanned Document';
+
+      const ALLOWED_DOC_MIMES = new Set([
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/jpg',
+        'image/webp',
+      ]);
+
+      const hasBinary = typeof base64Data === 'string' && base64Data.trim().length > 0;
+      const hasText = typeof rawText === 'string' && rawText.trim().length > 0;
+
+      if (!hasBinary && !hasText) {
+        return res.status(400).json({ error: 'Provide either document/image data or extracted text to parse.' });
+      }
+
+      if (hasBinary && base64Data.length > 14_500_000) {
+        return res.status(413).json({ error: 'File exceeds the 10 MB extraction limit. Please compress or split the document.' });
+      }
+
+      let normalizedMime = 'image/jpeg';
+      if (hasBinary) {
+        const candidateMime = typeof mimeType === 'string' ? mimeType.toLowerCase().trim() : '';
+        if (!ALLOWED_DOC_MIMES.has(candidateMime)) {
+          return res.status(400).json({
+            error: 'Unsupported binary format. Supported formats for visual/PDF extraction: PDF, PNG, JPG, WEBP.',
+          });
+        }
+        normalizedMime = candidateMime === 'image/jpg' ? 'image/jpeg' : candidateMime;
+      }
+
+      const extractionPrompt = `You are a precision institutional & enterprise table data extractor.
+Source mode: ${safeMode === 'camera-page' ? 'Live camera photo of a printed or handwritten document/sheet page' : `Uploaded file (${safeFileName})`}.
+
+CRITICAL ACCURACY RULES:
+1. Extract EVERY table column header and EVERY data row EXACTLY as written ("same to same") without inventing, summarizing, or dropping any rows.
+2. Preserve exact spelling of names, registration/roll numbers, IDs, phone numbers, emails, marks, dates, and codes.
+3. If a page contains a numbered list, attendance roster, registration form sheet, mark sheet, or key-value entries without grid lines, structure them cleanly into consistent columns and rows.
+4. For every column, choose the best matching field type from: "text", "number", "email", "phone", "date", "location".
+5. Every row array MUST have the exact same length as the columns array (use "" for genuinely blank cells).
+6. Propose a concise, descriptive "tableTitle" based on the document heading or file name, and a "category" (e.g., "Event", "Seminar", "Attendance", "Registration", "Academic Record", "Imported Dataset").
+7. Return STRICT JSON ONLY matching the schema.`;
+
+      const ai = getAiClient();
+      const parts: Array<
+        | { inlineData: { mimeType: string; data: string } }
+        | { text: string }
+      > = [];
+
+      if (hasBinary) {
+        const cleanBase64 = base64Data.includes(',')
+          ? base64Data.split(',')[1]
+          : base64Data.trim();
+        parts.push({
+          inlineData: {
+            mimeType: normalizedMime,
+            data: cleanBase64,
+          },
+        });
+      }
+
+      if (hasText) {
+        parts.push({
+          text: `Document text content:\n---\n${rawText.trim().slice(0, 100_000)}\n---`,
+        });
+      }
+
+      parts.push({ text: extractionPrompt });
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              tableTitle: { type: Type.STRING },
+              category: { type: Type.STRING },
+              confidenceNote: { type: Type.STRING },
+              columns: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    type: { type: Type.STRING },
+                  },
+                  required: ['label', 'type'],
+                },
+              },
+              rows: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+            },
+            required: ['tableTitle', 'columns', 'rows'],
+          },
+        },
+      });
+
+      const parsed = parseJsonFromModelText(response.text ?? '{}') as {
+        tableTitle?: string;
+        category?: string;
+        confidenceNote?: string;
+        columns?: Array<{ label?: string; type?: string }>;
+        rows?: unknown[];
+      };
+
+      const VALID_TYPES = new Set(['text', 'number', 'email', 'phone', 'date', 'location']);
+      const rawCols = Array.isArray(parsed.columns) ? parsed.columns.slice(0, 40) : [];
+      const columns = rawCols
+        .map((c, idx) => ({
+          label: String(c?.label ?? '').trim().slice(0, 120) || `Column ${idx + 1}`,
+          type: VALID_TYPES.has(String(c?.type ?? '')) ? String(c?.type) : 'text',
+        }))
+        .filter((c) => c.label.length > 0);
+
+      const rawRows = Array.isArray(parsed.rows) ? parsed.rows.slice(0, 500) : [];
+      const colCount = columns.length;
+      const rows: string[][] = rawRows
+        .filter((r): r is unknown[] => Array.isArray(r))
+        .map((row) =>
+          Array.from({ length: colCount }, (_, i) =>
+            String(row[i] ?? '')
+              .trim()
+              .slice(0, 1000)
+          )
+        )
+        .filter((row) => row.some((cell) => cell.length > 0));
+
+      return res.json({
+        tableTitle:
+          String(parsed.tableTitle ?? '').trim().slice(0, 160) ||
+          safeFileName.replace(/\.[^.]+$/, '') ||
+          'Imported Table',
+        category: String(parsed.category ?? '').trim().slice(0, 60) || 'Imported Dataset',
+        confidenceNote: String(parsed.confidenceNote ?? '').trim().slice(0, 260),
+        columns,
+        rows,
+      });
+    } catch (err) {
+      const formatted = formatAiError(err, 'gemini');
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   // 5. Multi-turn Actionable Admin Copilot (with High Thinking Toggle, Google Search Grounding & Workspace Actions)
   app.post('/api/gemini/copilot', async (req, res) => {
     try {

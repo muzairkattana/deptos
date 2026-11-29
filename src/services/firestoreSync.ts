@@ -106,7 +106,7 @@ function sanitizeFormFields(fields: FormField[] | undefined): FormField[] {
   return fields.slice(0, 60).map((f, idx) => {
     const clean: FormField = {
       id: sanitizeFirestoreId(f.id || `field_${idx + 1}`, `field_${idx + 1}`),
-      label: truncateString(f.label || `Field ${idx + 1}`, 120, `Field ${idx + 1}`),
+      label: typeof f.label === 'string' ? f.label.slice(0, 120) : '',
       type: VALID_FIELD_TYPES.includes(f.type) ? f.type : 'text',
       required: Boolean(f.required),
     };

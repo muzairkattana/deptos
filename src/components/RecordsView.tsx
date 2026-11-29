@@ -12,10 +12,12 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  ScanText,
   Search,
   Send,
   Table2,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -69,6 +71,8 @@ interface RecordsViewProps {
   onUpdateRecord: (record: FormRecord) => void;
   onDeleteRecords: (recordIds: string[]) => void;
   onOpenExport: (formId: string) => void;
+  onOpenFileImporter?: () => void;
+  onOpenPageScanner?: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
@@ -89,6 +93,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   onUpdateRecord,
   onDeleteRecords,
   onOpenExport,
+  onOpenFileImporter,
+  onOpenPageScanner,
   onToast,
 }) => {
   const readOnly = role === 'Viewer';
@@ -365,31 +371,76 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     <div className="space-y-5">
       {/* Header & Form Switcher */}
       <section className="rounded-[24px] bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_10px_28px_-20px_rgba(15,23,42,0.12)] overflow-hidden">
-        <div className="bg-luminous-banner px-5 sm:px-6 py-5 text-slate-900 border-b border-sky-200/75 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="shrink-0">
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight whitespace-nowrap">
-              Records &amp; Sheet Manager
-            </h1>
-            <p className="text-xs text-slate-600 mt-1">
-              Live Firebase Database · <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> total entries
-            </p>
+        <div className="bg-luminous-banner px-5 sm:px-6 py-5 text-slate-900 border-b border-sky-200/75 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="shrink-0">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight whitespace-nowrap">
+                Records &amp; Tables Manager
+              </h1>
+              <p className="text-xs text-slate-600 mt-1">
+                Separate Live Table per Form / Dataset ·{' '}
+                <span className="font-mono-tabular font-semibold text-slate-900">{forms.length}</span> tables ·{' '}
+                <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> rows in active table
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenFileImporter && (
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={onOpenFileImporter}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  Import File → New Table
+                </button>
+              )}
+              {onOpenPageScanner && (
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={onOpenPageScanner}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+                >
+                  <ScanText className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  Scan Page → Table
+                </button>
+              )}
+            </div>
           </div>
+
           {forms.length > 0 && (
-            <select
-              aria-label="Select form database"
-              value={activeForm?.id || ''}
-              onChange={(e) => {
-                onSelectForm(e.target.value);
-                setSelectedIds([]);
-              }}
-              className="min-h-[42px] w-full sm:w-auto sm:max-w-sm rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 px-3.5 text-xs font-semibold shadow-2xs focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20 focus:border-[var(--brand-primary)] transition-colors"
-            >
-              {forms.map((f) => (
-                <option key={f.id} value={f.id} className="text-slate-900 bg-white">
-                  {f.title}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {forms.map((f) => {
+                const isSelected = f.id === activeForm?.id;
+                const rowCount = records.filter((r) => r.formId === f.id).length;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectForm(f.id);
+                      setSelectedIds([]);
+                    }}
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--brand-primary)] border-[var(--brand-primary)] text-white shadow-xs'
+                        : 'bg-white/90 border-sky-200/90 text-slate-700 hover:bg-white hover:text-slate-950'
+                    }`}
+                  >
+                    <Table2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="max-w-[200px] truncate">{f.title || 'Untitled Table'}</span>
+                    <span
+                      className={`font-mono-tabular text-[11px] ${
+                        isSelected ? 'text-white/85' : 'text-slate-500'
+                      }`}
+                    >
+                      ({rowCount})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
         <div className="p-5 space-y-4">
@@ -1097,10 +1148,57 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           </option>
                         ))}
                       </select>
+                    ) : field.type === 'file' ? (
+                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <span className="text-xs font-medium text-slate-700 truncate">
+                          {draftData[field.id] || 'No file uploaded'}
+                        </span>
+                        <label
+                          htmlFor={inputId}
+                          className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                          {draftData[field.id] ? 'Change File' : 'Upload File'}
+                          <input
+                            id={inputId}
+                            type="file"
+                            accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              const sizeKb = Math.max(1, Math.round(file.size / 1024));
+                              setDraftData((prev) => ({
+                                ...prev,
+                                [field.id]: `${file.name} (${sizeKb} KB)`,
+                              }));
+                              setDraftErrors((er) => ({ ...er, [field.id]: '' }));
+                              if (file.type.startsWith('image/')) {
+                                try {
+                                  const att = await readAndCompressImage(file, 'document');
+                                  setDraftAttachments((prev) => [att, ...prev]);
+                                } catch {
+                                  // keep file label
+                                }
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
                     ) : (
                       <input
                         id={inputId}
-                        type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+                        type={
+                          field.type === 'number'
+                            ? 'number'
+                            : field.type === 'date'
+                              ? 'date'
+                              : field.type === 'email'
+                                ? 'email'
+                                : field.type === 'phone'
+                                  ? 'tel'
+                                  : 'text'
+                        }
                         value={draftData[field.id] ?? ''}
                         onChange={(e) => {
                           setDraftData((prev) => ({ ...prev, [field.id]: e.target.value }));

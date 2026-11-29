@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   FilePlus2,
+  FileText,
   Fingerprint,
   Home,
   ImagePlus,
@@ -22,6 +23,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
@@ -90,7 +92,11 @@ import {
 } from './utils/certificateEngine';
 import { dispatchParticipantCertificate } from './services/certificateDispatch';
 import { readAndCompressImage } from './utils/imageUpload';
-import { downloadEntryVerificationPdf } from './services/exports';
+import {
+  buildEntryVerificationPng,
+  downloadEntryVerificationPdf,
+  downloadEntryVerificationPng,
+} from './services/exports';
 import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
 import { HomeView } from './components/HomeView';
 import { FormsView, type FormsLaunchTab } from './components/FormsView';
@@ -98,6 +104,7 @@ import { RecordsView } from './components/RecordsView';
 import { ToolsView, type ToolSubTab } from './components/ToolsView';
 import { SettingsView } from './components/SettingsView';
 import { ExportSheet } from './components/ExportSheet';
+import { FileDataImporterModal } from './components/FileDataImporterModal';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
@@ -134,10 +141,12 @@ export default function App() {
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
   const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
 
-  // Quick search & Export sheet
+  // Quick search, Export sheet & Universal File Importer
   const [searchOpen, setSearchOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [exportFormId, setExportFormId] = useState<string | null>(null);
+  const [fileImporterOpen, setFileImporterOpen] = useState(false);
+  const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
 
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
@@ -206,6 +215,9 @@ export default function App() {
 
   const [publicValues, setPublicValues] = useState<Record<string, string>>({});
   const [publicAttachments, setPublicAttachments] = useState<RecordAttachment[]>([]);
+  const [publicFieldAttachments, setPublicFieldAttachments] = useState<
+    Record<string, RecordAttachment>
+  >({});
   const [publicErrors, setPublicErrors] = useState<Record<string, string>>({});
   const [publicDuplicateError, setPublicDuplicateError] = useState<string>('');
   const [publicSubmitting, setPublicSubmitting] = useState(false);
@@ -216,6 +228,8 @@ export default function App() {
     certificateStatus?: string;
     certificateNote?: string;
   } | null>(null);
+  const [publicBadgePreviewUrl, setPublicBadgePreviewUrl] = useState<string | null>(null);
+  const [publicBadgeDownloading, setPublicBadgeDownloading] = useState<'png' | 'pdf' | null>(null);
   const [publicCertDownloading, setPublicCertDownloading] = useState<'pdf' | 'png' | null>(null);
 
   const showToast = useCallback(
@@ -447,6 +461,8 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const branding = extractPublicBranding(settings);
       for (const form of forms) {
+        // Avoid pushing an in-progress form whose title was temporarily cleared while editing
+        if (!form.title.trim()) continue;
         publishPublicFormToFirestore(
           form,
           branding,
@@ -461,7 +477,7 @@ export default function App() {
           }
         });
       }
-    }, 450);
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [session, forms, settings, firebaseUser]);
 
@@ -509,10 +525,16 @@ export default function App() {
         setFirestorePermissionError(null);
         const cleanRemote = remoteForms.filter((f) => !isLegacySampleId(f.id));
         if (!cleanRemote.length) return;
+        const now = Date.now();
         setForms((prev) => {
           const prevMap = new Map(prev.map((f) => [f.id, f]));
           let changed = false;
           for (const rf of cleanRemote) {
+            // Never let a Firestore echo overwrite a form the admin edited within the last 6 seconds
+            const lastLocalEdit = lastLocalFormEditRef.current.get(rf.id) || 0;
+            if (now - lastLocalEdit < 6000) {
+              continue;
+            }
             const existing = prevMap.get(rf.id);
             if (!existing) {
               prevMap.set(rf.id, rf);
@@ -871,9 +893,10 @@ export default function App() {
 
   // === CRUD Handlers (Local OrgDB + Live Firebase Firestore) ===
   const handleAddForm = (form: DeptForm) => {
+    lastLocalFormEditRef.current.set(form.id, Date.now());
     setForms((prev) => [form, ...prev]);
     setSelectedFormId(form.id);
-    if (isFirestoreConfigured && firebaseUser) {
+    if (isFirestoreConfigured && firebaseUser && form.title.trim()) {
       publishPublicFormToFirestore(
         form,
         extractPublicBranding(settings),
@@ -884,15 +907,65 @@ export default function App() {
   };
 
   const handleUpdateForm = (updated: DeptForm) => {
+    lastLocalFormEditRef.current.set(updated.id, Date.now());
     setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+  };
+
+  const handleCommitNewTable = (newForm: DeptForm, newRecords: FormRecord[]) => {
+    lastLocalFormEditRef.current.set(newForm.id, Date.now());
+    setForms((prev) => [newForm, ...prev]);
+    for (const rec of newRecords) {
+      knownRecordIdsRef.current.add(rec.id);
+    }
+    setRecords((prev) => [...newRecords, ...prev]);
+    setSelectedFormId(newForm.id);
+    navigateTab('records');
+
     if (isFirestoreConfigured && firebaseUser) {
       publishPublicFormToFirestore(
-        updated,
+        newForm,
         extractPublicBranding(settings),
         session?.workspaceId || PRIMARY_WORKSPACE_ID,
         firebaseUser.uid
       ).catch(reportFirestoreWriteError);
+      for (const rec of newRecords) {
+        saveAdminSubmissionToFirestore(rec, firebaseUser.uid, {
+          formTitle: newForm.title,
+          departmentName: settings.departmentName,
+          universityName: settings.universityName,
+        }).catch(reportFirestoreWriteError);
+      }
     }
+
+    showToast(
+      `Created separate table "${newForm.title}" with ${newRecords.length} record${newRecords.length === 1 ? '' : 's'}.`,
+      'success'
+    );
+  };
+
+  const handleAppendToExistingForm = (targetFormId: string, newRecords: FormRecord[]) => {
+    const targetForm = formsRef.current.find((f) => f.id === targetFormId);
+    for (const rec of newRecords) {
+      knownRecordIdsRef.current.add(rec.id);
+    }
+    setRecords((prev) => [...newRecords, ...prev]);
+    setSelectedFormId(targetFormId);
+    navigateTab('records');
+
+    if (isFirestoreConfigured && firebaseUser) {
+      for (const rec of newRecords) {
+        saveAdminSubmissionToFirestore(rec, firebaseUser.uid, {
+          formTitle: targetForm?.title,
+          departmentName: settings.departmentName,
+          universityName: settings.universityName,
+        }).catch(reportFirestoreWriteError);
+      }
+    }
+
+    showToast(
+      `Added ${newRecords.length} extracted record${newRecords.length === 1 ? '' : 's'} to "${targetForm?.title || 'table'}".`,
+      'success'
+    );
   };
 
   const handleDeleteForm = (formId: string) => {
@@ -1133,17 +1206,6 @@ export default function App() {
                     </h1>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerifyParams(null);
-                    setVerifyResolved(null);
-                    window.history.replaceState({}, '', window.location.pathname);
-                  }}
-                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 shrink-0"
-                >
-                  Admin Suite
-                </button>
               </div>
 
               {matchedRecord && matchedForm && codeValid ? (
@@ -1207,21 +1269,38 @@ export default function App() {
                     ))}
                   </dl>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadEntryVerificationPdf(
-                        matchedForm,
-                        matchedRecord,
-                        verifySettings,
-                        window.location.origin
-                      )
-                    }
-                    className="w-full min-h-[46px] rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download Official Verification PDF Pass
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadEntryVerificationPng(
+                          matchedForm,
+                          matchedRecord,
+                          verifySettings,
+                          window.location.origin
+                        )
+                      }
+                      className="w-full min-h-[46px] rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      Download Badge (PNG)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadEntryVerificationPdf(
+                          matchedForm,
+                          matchedRecord,
+                          verifySettings,
+                          window.location.origin
+                        )
+                      }
+                      className="w-full min-h-[46px] rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      Download Pass (PDF)
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-2xl bg-red-50 border border-red-200 p-5 text-center space-y-2">
@@ -1292,13 +1371,18 @@ export default function App() {
         const nextServerCount = effectivePublicCount + 1;
         let firestoreSubmitError: string | null = null;
 
+        const combinedAttachments: RecordAttachment[] = [
+          ...Object.values(publicFieldAttachments),
+          ...publicAttachments,
+        ];
+
         // Submit 100% directly LIVE to Firebase Firestore so mobile/external submissions stream instantaneously to the admin dashboard
         if (isFirestoreConfigured) {
           try {
             createdRecord = await submitPublicFormToFirestore({
               form: publicForm,
               data: publicValues,
-              attachments: publicAttachments.length > 0 ? publicAttachments : undefined,
+              attachments: combinedAttachments.length > 0 ? combinedAttachments : undefined,
               refPrefix: publicSettings.refPrefix,
               branding: extractPublicBranding(publicSettings),
             });
@@ -1383,59 +1467,87 @@ export default function App() {
           certificateStatus: createdRecord.certificateStatus,
           certificateNote: certNote,
         });
+
+        // Automatically generate and download the participant's official Verification Badge in BOTH PNG and PDF
+        const finalRecordForBadge = createdRecord;
+        void (async () => {
+          try {
+            const pngBadge = await buildEntryVerificationPng(
+              publicForm,
+              finalRecordForBadge,
+              publicSettings,
+              window.location.origin
+            );
+            setPublicBadgePreviewUrl(pngBadge.dataUrl);
+            await saveOrShareBlob(
+              pngBadge.blob,
+              pngBadge.fileName,
+              `${publicForm.title} Verification Badge`
+            );
+          } catch {
+            // Non-blocking: manual download buttons remain available
+          }
+          window.setTimeout(() => {
+            void downloadEntryVerificationPdf(
+              publicForm,
+              finalRecordForBadge,
+              publicSettings,
+              window.location.origin
+            ).catch(() => {
+              // Non-blocking: manual download buttons remain available
+            });
+          }, 450);
+        })();
       } finally {
         setPublicSubmitting(false);
       }
     };
 
+    const metaSegments = [
+      publicForm?.venue ? `Venue: ${publicForm.venue}` : null,
+      publicForm?.deadline ? `Deadline: ${publicForm.deadline}` : null,
+      publicForm?.maxResponses
+        ? `Seats: ${effectivePublicCount} / ${publicForm.maxResponses}`
+        : null,
+    ].filter(Boolean) as string[];
+
     return (
       <BrandingProvider settings={publicSettings} onUpdateSettings={() => {}}>
-        <div className="min-h-screen bg-[#F8FAFC] py-8 px-4">
-          <div className="max-w-xl mx-auto rounded-[28px] bg-white border border-slate-200 shadow-xs overflow-hidden">
+        <div className="min-h-screen bg-[#F4F7FB] py-8 sm:py-12 px-4">
+          <div className="max-w-2xl mx-auto rounded-[28px] bg-white border border-slate-200/90 shadow-sm overflow-hidden">
             <div className="h-2 bg-[var(--brand-primary)]" />
-            <div className="p-6 space-y-5">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="relative w-11 h-11 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1 flex items-center justify-center shrink-0">
-                    <img
-                      src={publicSettings.universityLogoDataUrl || publicSettings.logoDataUrl}
-                      alt={`${publicSettings.universityName} logo`}
-                      className="w-full h-full object-contain"
-                    />
-                    {publicSettings.logoDataUrl &&
-                      publicSettings.universityLogoDataUrl &&
-                      publicSettings.logoDataUrl !== publicSettings.universityLogoDataUrl && (
-                        <img
-                          src={publicSettings.logoDataUrl}
-                          alt={`${publicSettings.departmentName} crest`}
-                          className="w-4 h-4 rounded-full bg-white border border-slate-200 p-0.5 object-contain absolute -bottom-1 -right-1 shadow-xs"
-                        />
-                      )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-bold text-[var(--brand-text-on-soft)] truncate">
-                      {publicSettings.universityName}
-                    </p>
-                    <p className="text-xs font-semibold text-slate-600 truncate">
-                      {publicSettings.departmentName}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPublicParams(null);
-                    setPublicResolved(null);
-                    window.history.replaceState({}, '', window.location.pathname);
-                  }}
-                  className="min-h-[38px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 shrink-0"
-                >
-                  Admin Suite
-                </button>
-              </div>
 
+            {/* Clean Institutional Header (Admin Suite button removed) */}
+            <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 flex items-center gap-3.5">
+              <div className="relative w-12 h-12 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1.5 flex items-center justify-center shrink-0">
+                <img
+                  src={publicSettings.universityLogoDataUrl || publicSettings.logoDataUrl}
+                  alt={`${publicSettings.universityName} logo`}
+                  className="w-full h-full object-contain"
+                />
+                {publicSettings.logoDataUrl &&
+                  publicSettings.universityLogoDataUrl &&
+                  publicSettings.logoDataUrl !== publicSettings.universityLogoDataUrl && (
+                    <img
+                      src={publicSettings.logoDataUrl}
+                      alt={`${publicSettings.departmentName} crest`}
+                      className="w-5 h-5 rounded-full bg-white border border-slate-200 p-0.5 object-contain absolute -bottom-1 -right-1 shadow-xs"
+                    />
+                  )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold tracking-wide uppercase text-[var(--brand-text-on-soft)] truncate">
+                  {publicSettings.universityName}
+                </p>
+                <p className="text-sm font-semibold text-slate-700 truncate mt-0.5">
+                  {publicSettings.departmentName}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 sm:p-8 space-y-6">
               {!publicForm ? (
-                <div className="rounded-2xl bg-red-50 border border-red-200 p-5 text-center space-y-2">
+                <div className="rounded-2xl bg-red-50 border border-red-200 p-6 text-center space-y-2">
                   <p className="text-sm font-bold text-red-800">Form Not Found</p>
                   <p className="text-xs text-red-700">
                     This registration form link is unavailable or belongs to another workspace.
@@ -1443,42 +1555,111 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div>
-                    <h1 className="text-xl font-bold text-slate-900">{publicForm.title}</h1>
-                    <p className="text-sm text-slate-600 mt-1">{publicForm.description}</p>
-                    <div className="flex flex-wrap items-center gap-2 mt-2.5 text-[11px] text-slate-500">
-                      {publicForm.venue && (
-                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 font-medium text-slate-700">
-                          Venue: {publicForm.venue}
-                        </span>
-                      )}
-                      {publicForm.deadline && (
-                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 font-medium text-slate-700">
-                          Deadline: {publicForm.deadline}
-                        </span>
-                      )}
-                      {publicForm.maxResponses && (
-                        <span className="px-2.5 py-1 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] font-semibold font-mono-tabular">
-                          Seats: {effectivePublicCount} / {publicForm.maxResponses}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                  <header className="space-y-2">
+                    <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-slate-900 leading-snug">
+                      {publicForm.title}
+                    </h1>
+                    {publicForm.description && (
+                      <p className="text-sm text-slate-600 leading-relaxed">
+                        {publicForm.description}
+                      </p>
+                    )}
+                    {metaSegments.length > 0 && (
+                      <p className="pt-1 text-xs font-medium text-slate-500 font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        {metaSegments.map((seg, i) => (
+                          <React.Fragment key={seg}>
+                            {i > 0 && (
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                            )}
+                            <span>{seg}</span>
+                          </React.Fragment>
+                        ))}
+                      </p>
+                    )}
+                  </header>
 
                   {publicSubmitOutcome ? (
                     <div
                       data-testid="public-submit-receipt"
-                      className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-5 space-y-4"
+                      className="rounded-2xl bg-[var(--brand-soft-bg)]/70 border border-[var(--brand-border)] p-5 sm:p-6 space-y-5"
                     >
                       <div className="text-center space-y-1.5">
-                        <CheckCircle2 className="w-10 h-10 text-[var(--brand-primary)] mx-auto" />
-                        <p className="text-base font-bold text-slate-900">Registration Recorded</p>
+                        <CheckCircle2 className="w-11 h-11 text-[var(--brand-primary)] mx-auto" />
+                        <p className="text-lg font-bold text-slate-900">Registration Confirmed</p>
                         <p className="text-xs text-slate-700">
-                          Your entry has been saved by <strong>{publicSettings.departmentName}</strong>.
+                          Your entry has been saved live by{' '}
+                          <strong>{publicSettings.departmentName}</strong>.
                         </p>
-                        <p className="text-xs font-mono-tabular font-bold text-[var(--brand-text-on-soft)]">
-                          Reference: {publicSubmitOutcome.verificationCode}
+                        <p className="text-xs font-mono-tabular font-bold text-[var(--brand-text-on-soft)] pt-0.5">
+                          Verification Reference: {publicSubmitOutcome.verificationCode}
                         </p>
+                        <p className="text-[11px] font-medium text-emerald-700 pt-1">
+                          Your official Verification Badge (PNG &amp; PDF) has been downloaded automatically.
+                        </p>
+                      </div>
+
+                      {/* Official Verification Badge Live Preview */}
+                      {publicBadgePreviewUrl && (
+                        <div className="rounded-2xl bg-white border border-slate-200 p-3 shadow-xs">
+                          <img
+                            src={publicBadgePreviewUrl}
+                            alt={`Verification badge ${publicSubmitOutcome.verificationCode}`}
+                            className="w-full max-w-sm mx-auto rounded-xl border border-slate-100"
+                          />
+                        </div>
+                      )}
+
+                      {/* Primary Verification Badge Re-Download Controls (PNG + PDF) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={publicBadgeDownloading !== null}
+                          onClick={async () => {
+                            setPublicBadgeDownloading('png');
+                            try {
+                              const res = await downloadEntryVerificationPng(
+                                publicForm,
+                                publicSubmitOutcome.record,
+                                publicSettings,
+                                window.location.origin
+                              );
+                              setPublicBadgePreviewUrl(res.dataUrl);
+                            } finally {
+                              setPublicBadgeDownloading(null);
+                            }
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                          {publicBadgeDownloading === 'png'
+                            ? 'Preparing PNG…'
+                            : 'Download Verification Badge (PNG)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={publicBadgeDownloading !== null}
+                          onClick={async () => {
+                            setPublicBadgeDownloading('pdf');
+                            try {
+                              await downloadEntryVerificationPdf(
+                                publicForm,
+                                publicSubmitOutcome.record,
+                                publicSettings,
+                                window.location.origin
+                              );
+                            } finally {
+                              setPublicBadgeDownloading(null);
+                            }
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                          {publicBadgeDownloading === 'pdf'
+                            ? 'Preparing PDF…'
+                            : 'Download Verification Pass (PDF)'}
+                        </button>
                       </div>
 
                       {/* Candidate Submitted Record Summary */}
@@ -1531,12 +1712,12 @@ export default function App() {
                                   setPublicCertDownloading(null);
                                 }
                               }}
-                              className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                             >
-                              <Award className="w-4 h-4" />
+                              <Award className="w-4 h-4 text-[var(--brand-primary)]" />
                               {publicCertDownloading === 'pdf'
                                 ? 'Preparing PDF…'
-                                : 'Download Certificate (PDF)'}
+                                : 'Certificate (PDF)'}
                             </button>
                             <button
                               type="button"
@@ -1562,7 +1743,7 @@ export default function App() {
                               className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Download className="w-4 h-4" />
-                              {publicCertDownloading === 'png' ? 'Preparing PNG…' : 'Certificate PNG'}
+                              {publicCertDownloading === 'png' ? 'Preparing PNG…' : 'Certificate (PNG)'}
                             </button>
                           </>
                         )}
@@ -1570,10 +1751,12 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setPublicSubmitOutcome(null);
+                            setPublicBadgePreviewUrl(null);
                             setPublicValues({});
                             setPublicAttachments([]);
+                            setPublicFieldAttachments({});
                           }}
-                          className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold whitespace-nowrap"
+                          className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
                         >
                           Submit Another Response
                         </button>
@@ -1588,75 +1771,230 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <form onSubmit={handlePublicSubmit} className="space-y-4">
+                    <form onSubmit={handlePublicSubmit} className="space-y-5">
                       {publicDuplicateError && (
                         <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
                           {publicDuplicateError}
                         </div>
                       )}
 
-                      {publicForm.fields.map((field) => {
-                        const publicInputId = `public-field-${field.id}`;
-                        return (
-                        <div key={field.id}>
-                          <label htmlFor={publicInputId} className="block text-xs font-semibold text-slate-700 mb-1">
-                            {field.label}
-                            {field.required && <span className="text-red-600 ml-0.5">*</span>}
-                          </label>
-                          {field.type === 'dropdown' || field.type === 'radio' ? (
-                            <select
-                              id={publicInputId}
-                              value={publicValues[field.id] ?? ''}
-                              onChange={(e) =>
-                                setPublicValues((p) => ({ ...p, [field.id]: e.target.value }))
-                              }
-                              className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-sm"
-                            >
-                              <option value="">Select {field.label}…</option>
-                              {(field.options || []).map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              id={publicInputId}
-                              type={
-                                field.type === 'number'
-                                  ? 'number'
-                                  : field.type === 'date'
-                                    ? 'date'
-                                    : field.type === 'email'
-                                      ? 'email'
-                                      : field.type === 'phone'
-                                        ? 'tel'
-                                        : 'text'
-                              }
-                              value={publicValues[field.id] ?? ''}
-                              onChange={(e) =>
-                                setPublicValues((p) => ({ ...p, [field.id]: e.target.value }))
-                              }
-                              placeholder={field.placeholder || ''}
-                              className="w-full min-h-[44px] rounded-xl border border-slate-200 px-3.5 text-sm"
-                            />
-                          )}
-                          {publicErrors[field.id] && (
-                            <p className="text-xs text-red-600 mt-1">{publicErrors[field.id]}</p>
-                          )}
-                        </div>
-                        );
-                      })}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {publicForm.fields.map((field) => {
+                          const publicInputId = `public-field-${field.id}`;
+                          const isFullWidth =
+                            field.type === 'file' ||
+                            field.type === 'radio' ||
+                            field.type === 'location' ||
+                            publicForm.fields.length <= 3;
+                          const attachedFieldFile = publicFieldAttachments[field.id];
 
-                      {/* Optional Photo / Screenshot Upload */}
+                          return (
+                            <div key={field.id} className={isFullWidth ? 'sm:col-span-2' : ''}>
+                              <label
+                                htmlFor={field.type === 'radio' ? undefined : publicInputId}
+                                className="block text-xs font-semibold text-slate-700 mb-1.5"
+                              >
+                                {field.label || 'Field'}
+                                {field.required && <span className="text-red-600 ml-0.5">*</span>}
+                              </label>
+
+                              {field.type === 'file' ? (
+                                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 hover:border-[var(--brand-primary)] transition-colors p-4 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0">
+                                        {attachedFieldFile ? (
+                                          <img
+                                            src={attachedFieldFile.dataUrl}
+                                            alt={attachedFieldFile.name}
+                                            className="w-full h-full object-cover rounded-lg"
+                                          />
+                                        ) : publicValues[field.id] ? (
+                                          <FileText className="w-4 h-4 text-[var(--brand-primary)]" />
+                                        ) : (
+                                          <Upload className="w-4 h-4 text-slate-500" />
+                                        )}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <p className="text-xs font-semibold text-slate-800 truncate">
+                                          {publicValues[field.id] ||
+                                            field.placeholder ||
+                                            'Choose a file to upload'}
+                                        </p>
+                                        <p className="text-[11px] text-slate-500">
+                                          PDF, Word, Excel, CSV, or Image · up to 8 MB
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <label
+                                        htmlFor={publicInputId}
+                                        className="min-h-[36px] px-3.5 rounded-lg bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                                        {publicValues[field.id] ? 'Replace File' : 'Upload File'}
+                                        <input
+                                          id={publicInputId}
+                                          type="file"
+                                          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                                          className="hidden"
+                                          onChange={async (e) => {
+                                            const file = e.target.files?.[0];
+                                            e.target.value = '';
+                                            if (!file) return;
+                                            if (file.size > 8 * 1024 * 1024) {
+                                              setPublicErrors((prev) => ({
+                                                ...prev,
+                                                [field.id]: 'File must be 8 MB or smaller.',
+                                              }));
+                                              return;
+                                            }
+                                            setPublicErrors((prev) => {
+                                              const next = { ...prev };
+                                              delete next[field.id];
+                                              return next;
+                                            });
+                                            const kb = Math.max(1, Math.round(file.size / 1024));
+                                            const labelVal = `${file.name} (${kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`})`;
+                                            setPublicValues((p) => ({ ...p, [field.id]: labelVal }));
+                                            if (file.type.startsWith('image/')) {
+                                              try {
+                                                const compressed = await readAndCompressImage(
+                                                  file,
+                                                  'document'
+                                                );
+                                                setPublicFieldAttachments((prev) => ({
+                                                  ...prev,
+                                                  [field.id]: compressed,
+                                                }));
+                                              } catch {
+                                                // Keep filename value even if image preview fails
+                                              }
+                                            } else {
+                                              setPublicFieldAttachments((prev) => {
+                                                const next = { ...prev };
+                                                delete next[field.id];
+                                                return next;
+                                              });
+                                            }
+                                          }}
+                                        />
+                                      </label>
+                                      {publicValues[field.id] && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPublicValues((p) => ({ ...p, [field.id]: '' }));
+                                            setPublicFieldAttachments((prev) => {
+                                              const next = { ...prev };
+                                              delete next[field.id];
+                                              return next;
+                                            });
+                                          }}
+                                          aria-label={`Remove uploaded file for ${field.label}`}
+                                          className="min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:text-red-600 text-slate-500 inline-flex items-center justify-center"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : field.type === 'radio' ? (
+                                <div
+                                  role="radiogroup"
+                                  aria-label={field.label}
+                                  className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+                                >
+                                  {(field.options || []).map((opt) => {
+                                    const selected = (publicValues[field.id] ?? '') === opt;
+                                    return (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={selected}
+                                        onClick={() =>
+                                          setPublicValues((p) => ({ ...p, [field.id]: opt }))
+                                        }
+                                        className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left text-xs font-semibold flex items-center gap-2.5 transition-colors ${
+                                          selected
+                                            ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)]'
+                                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        <span
+                                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                            selected
+                                              ? 'border-[var(--brand-primary)]'
+                                              : 'border-slate-300'
+                                          }`}
+                                        >
+                                          {selected && (
+                                            <span className="w-2 h-2 rounded-full bg-[var(--brand-primary)]" />
+                                          )}
+                                        </span>
+                                        <span className="truncate">{opt}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : field.type === 'dropdown' ? (
+                                <select
+                                  id={publicInputId}
+                                  value={publicValues[field.id] ?? ''}
+                                  onChange={(e) =>
+                                    setPublicValues((p) => ({ ...p, [field.id]: e.target.value }))
+                                  }
+                                  className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-soft-bg)]"
+                                >
+                                  <option value="">Select {field.label}…</option>
+                                  {(field.options || []).map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  id={publicInputId}
+                                  type={
+                                    field.type === 'number'
+                                      ? 'number'
+                                      : field.type === 'date'
+                                        ? 'date'
+                                        : field.type === 'email'
+                                          ? 'email'
+                                          : field.type === 'phone'
+                                            ? 'tel'
+                                            : 'text'
+                                  }
+                                  value={publicValues[field.id] ?? ''}
+                                  onChange={(e) =>
+                                    setPublicValues((p) => ({ ...p, [field.id]: e.target.value }))
+                                  }
+                                  placeholder={field.placeholder || ''}
+                                  className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-soft-bg)]"
+                                />
+                              )}
+
+                              {publicErrors[field.id] && (
+                                <p className="text-xs text-red-600 mt-1">{publicErrors[field.id]}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Optional Portrait / Verification Photo Upload */}
                       <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-4 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div>
                             <p className="text-xs font-semibold text-slate-800">
-                              Upload Photo or Verification Screenshot (Optional)
+                              Participant Photo / ID Screenshot (Optional)
                             </p>
                             <p className="text-[11px] text-slate-500">
-                              Attach your portrait photo, ID card, or confirmation screenshot
+                              Included on your auto-downloaded Verification Badge
                             </p>
                           </div>
                           <label className="min-h-[36px] px-3 rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer shrink-0">
@@ -1673,7 +2011,7 @@ export default function App() {
                                 const added: RecordAttachment[] = [];
                                 for (const file of Array.from(files).slice(0, 3)) {
                                   try {
-                                    added.push(await readAndCompressImage(file, 'screenshot'));
+                                    added.push(await readAndCompressImage(file, 'photo'));
                                   } catch {
                                     // skip non-image files
                                   }
@@ -1709,13 +2047,25 @@ export default function App() {
                         )}
                       </div>
 
-                      <button
-                        type="submit"
-                        disabled={publicSubmitting}
-                        className="w-full min-h-[46px] rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 text-white text-sm font-semibold"
-                      >
-                        {publicSubmitting ? 'Submitting…' : 'Submit Registration'}
-                      </button>
+                      <div className="pt-1 space-y-2">
+                        <button
+                          type="submit"
+                          disabled={publicSubmitting}
+                          className="w-full min-h-[48px] rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 text-white text-sm font-semibold shadow-xs transition-colors inline-flex items-center justify-center gap-2"
+                        >
+                          {publicSubmitting ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              Submitting &amp; Preparing Verification Badge…
+                            </>
+                          ) : (
+                            'Submit & Download Verification Badge'
+                          )}
+                        </button>
+                        <p className="text-[11px] text-slate-500 text-center">
+                          Your official Verification Badge will download automatically in PNG and PDF upon submission.
+                        </p>
+                      </div>
                     </form>
                   )}
                 </>
@@ -2157,11 +2507,18 @@ export default function App() {
                   onAddForm={handleAddForm}
                   onUpdateForm={handleUpdateForm}
                   onDeleteForm={handleDeleteForm}
-                  onSubmitRecord={(formId, data) => handleAddRecord(formId, data, 'Pending')}
+                  onSubmitRecord={(formId, data, attachments) =>
+                    handleAddRecord(formId, data, 'Pending', undefined, attachments)
+                  }
                   onUpdateRecord={handleUpdateRecord}
                   onOpenRecordsForForm={(formId) => {
                     setSelectedFormId(formId);
                     navigateTab('records');
+                  }}
+                  onOpenFileImporter={() => setFileImporterOpen(true)}
+                  onOpenPageScanner={() => {
+                    setToolsSubTab('page-scanner');
+                    navigateTab('tools');
                   }}
                   onToast={showToast}
                 />
@@ -2185,6 +2542,11 @@ export default function App() {
                   onUpdateRecord={handleUpdateRecord}
                   onDeleteRecords={handleDeleteRecords}
                   onOpenExport={(formId) => setExportFormId(formId)}
+                  onOpenFileImporter={() => setFileImporterOpen(true)}
+                  onOpenPageScanner={() => {
+                    setToolsSubTab('page-scanner');
+                    navigateTab('tools');
+                  }}
                   onToast={showToast}
                 />
               )}
@@ -2204,6 +2566,8 @@ export default function App() {
                     setFocusedRecordId(record.id);
                     navigateTab('records');
                   }}
+                  onCommitNewTable={handleCommitNewTable}
+                  onAppendToExistingForm={handleAppendToExistingForm}
                   onAddContact={handleAddContact}
                   onUpdateContact={handleUpdateContact}
                   onDeleteContact={handleDeleteContact}
@@ -2398,6 +2762,17 @@ export default function App() {
           records={exportFormRecords}
           settings={settings}
           onClose={() => setExportFormId(null)}
+          onToast={showToast}
+        />
+
+        {/* Enterprise Universal File Importer (CSV, Excel, PDF, Word, Images → Separate Table) */}
+        <FileDataImporterModal
+          open={fileImporterOpen}
+          forms={forms}
+          settings={settings}
+          onClose={() => setFileImporterOpen(false)}
+          onCommitNewTable={handleCommitNewTable}
+          onAppendToExistingForm={handleAppendToExistingForm}
           onToast={showToast}
         />
 

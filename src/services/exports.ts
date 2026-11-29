@@ -748,3 +748,379 @@ export async function generateEntryVerificationPdfBase64(
   return { pdfBase64, fileName, qrDataUrl, verificationCode, verificationUrl };
 }
 
+function loadCanvasImage(src: string): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawWrappedCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines = 2
+): number {
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  if (words.length === 0) return y;
+  let line = '';
+  let currentY = y;
+  let lineCount = 0;
+
+  for (let i = 0; i < words.length; i++) {
+    const testLine = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(testLine).width > maxWidth && line) {
+      lineCount++;
+      if (lineCount >= maxLines) {
+        let truncated = line;
+        while (ctx.measureText(`${truncated}…`).width > maxWidth && truncated.length > 2) {
+          truncated = truncated.slice(0, -1);
+        }
+        ctx.fillText(`${truncated}…`, x, currentY);
+        return currentY + lineHeight;
+      }
+      ctx.fillText(line, x, currentY);
+      line = words[i];
+      currentY += lineHeight;
+    } else {
+      line = testLine;
+    }
+  }
+  if (line) {
+    ctx.fillText(line, x, currentY);
+    currentY += lineHeight;
+  }
+  return currentY;
+}
+
+/**
+ * Renders a crisp high-resolution Official Verification Badge PNG (1200x1520)
+ * featuring institutional branding, event info, participant identity, scannable QR pass, and verification code.
+ */
+export async function buildEntryVerificationPng(
+  form: DeptForm,
+  record: FormRecord,
+  settings: DeptSettings,
+  origin?: string
+): Promise<{
+  blob: Blob;
+  dataUrl: string;
+  fileName: string;
+  verificationCode: string;
+  verificationUrl: string;
+}> {
+  const width = 1200;
+  const height = 1520;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas rendering context unavailable.');
+  }
+
+  const accent = settings.accentColor || '#14532D';
+  const verificationCode = getRecordVerificationCode(record, settings.refPrefix);
+  const verificationUrl = buildVerificationUrl(record.id, verificationCode, origin);
+  const qrDataUrl = await QRCode.toDataURL(verificationUrl, {
+    width: 440,
+    margin: 2,
+    color: { dark: '#0F172A', light: '#FFFFFF' },
+  });
+
+  const participantName =
+    record.data.fullName || Object.values(record.data).find((v) => v.trim()) || `Entry ${record.id}`;
+  const regNo = record.data.regNo || record.id;
+  const issueDate = new Date().toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  // Outer neutral canvas
+  ctx.fillStyle = '#F1F5F9';
+  ctx.fillRect(0, 0, width, height);
+
+  // Main Badge Card
+  const pad = 44;
+  const cardW = width - pad * 2;
+  const cardH = height - pad * 2;
+  drawRoundedRectPath(ctx, pad, pad, cardW, cardH, 36);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.stroke();
+
+  // Clip inner top accent header band
+  ctx.save();
+  drawRoundedRectPath(ctx, pad, pad, cardW, cardH, 36);
+  ctx.clip();
+  ctx.fillStyle = accent;
+  ctx.fillRect(pad, pad, cardW, 24);
+  ctx.restore();
+
+  // Institutional Header
+  const logoSrc = settings.universityLogoDataUrl || settings.logoDataUrl;
+  const logoImg = await loadCanvasImage(logoSrc);
+  let headerTextX = pad + 54;
+  if (logoImg) {
+    drawRoundedRectPath(ctx, pad + 54, pad + 62, 112, 112, 24);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.stroke();
+    ctx.drawImage(logoImg, pad + 68, pad + 76, 84, 84);
+    headerTextX = pad + 190;
+  }
+
+  ctx.fillStyle = accent;
+  ctx.font = '700 24px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText((settings.universityName || 'UNIVERSITY OPERATIONS PORTAL').toUpperCase().slice(0, 44), headerTextX, pad + 102);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '800 36px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText((settings.departmentName || 'Department Administration').slice(0, 38), headerTextX, pad + 146);
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '600 22px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('OFFICIAL REGISTRATION & VERIFICATION BADGE', headerTextX, pad + 180);
+
+  // Status Indicator (right side)
+  const statusColor =
+    record.status === 'Verified' ? '#15803D' : record.status === 'Flagged' ? '#DC2626' : '#B45309';
+  const statusBg =
+    record.status === 'Verified' ? '#DCFCE7' : record.status === 'Flagged' ? '#FEE2E2' : '#FEF3C7';
+  drawRoundedRectPath(ctx, width - pad - 224, pad + 76, 170, 52, 14);
+  ctx.fillStyle = statusBg;
+  ctx.fill();
+  ctx.fillStyle = statusColor;
+  ctx.font = '700 22px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(record.status.toUpperCase(), width - pad - 139, pad + 110);
+  ctx.textAlign = 'left';
+
+  // Divider
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(pad + 54, pad + 214);
+  ctx.lineTo(width - pad - 54, pad + 214);
+  ctx.stroke();
+
+  // Event Banner Box
+  drawRoundedRectPath(ctx, pad + 54, pad + 244, cardW - 108, 152, 22);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '800 34px "Plus Jakarta Sans", Arial, sans-serif';
+  drawWrappedCanvasText(ctx, form.title, pad + 84, pad + 298, cardW - 168, 40, 2);
+
+  const metaParts = [
+    form.venue ? `Venue: ${form.venue}` : null,
+    form.deadline ? `Date: ${form.deadline}` : null,
+    `Issued: ${issueDate}`,
+  ].filter(Boolean);
+  ctx.fillStyle = '#475569';
+  ctx.font = '500 22px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText(metaParts.join('  ·  ').slice(0, 74), pad + 84, pad + 368);
+
+  // Two-column main pass body: Participant Info + QR Code
+  const bodyY = pad + 428;
+  const bodyH = 420;
+
+  // Left participant card
+  drawRoundedRectPath(ctx, pad + 54, bodyY, 610, bodyH, 24);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const primaryPhoto =
+    (record.attachments || []).find((a) => a.kind === 'photo') || (record.attachments || [])[0];
+  const photoImg = primaryPhoto?.dataUrl ? await loadCanvasImage(primaryPhoto.dataUrl) : null;
+
+  let textStartX = pad + 86;
+  if (photoImg) {
+    ctx.save();
+    drawRoundedRectPath(ctx, pad + 84, bodyY + 36, 150, 186, 18);
+    ctx.clip();
+    ctx.drawImage(photoImg, pad + 84, bodyY + 36, 150, 186);
+    ctx.restore();
+    drawRoundedRectPath(ctx, pad + 84, bodyY + 36, 150, 186, 18);
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    textStartX = pad + 258;
+  }
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '700 18px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('PARTICIPANT', textStartX, bodyY + 64);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '800 36px "Plus Jakarta Sans", Arial, sans-serif';
+  const afterNameY = drawWrappedCanvasText(
+    ctx,
+    participantName,
+    textStartX,
+    bodyY + 112,
+    pad + 634 - textStartX,
+    44,
+    2
+  );
+
+  ctx.fillStyle = accent;
+  ctx.font = '700 26px "JetBrains Mono", monospace';
+  ctx.fillText(String(regNo).slice(0, 26), textStartX, Math.max(afterNameY + 14, bodyY + 186));
+
+  // Verification Code Pill Box inside left card
+  drawRoundedRectPath(ctx, pad + 84, bodyY + 258, 550, 124, 18);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '700 18px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('VERIFICATION CODE', pad + 110, bodyY + 296);
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 30px "JetBrains Mono", monospace';
+  ctx.fillText(verificationCode.slice(0, 28), pad + 110, bodyY + 344);
+
+  // Right QR Code Card
+  const qrCardX = pad + 688;
+  const qrCardW = cardW - 54 - 688;
+  drawRoundedRectPath(ctx, qrCardX, bodyY, qrCardW, bodyH, 24);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fill();
+  ctx.strokeStyle = '#CBD5E1';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  const qrImg = await loadCanvasImage(qrDataUrl);
+  if (qrImg) {
+    const qrSize = 290;
+    const qrX = qrCardX + (qrCardW - qrSize) / 2;
+    drawRoundedRectPath(ctx, qrX - 14, bodyY + 32, qrSize + 28, qrSize + 28, 20);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.drawImage(qrImg, qrX, bodyY + 46, qrSize, qrSize);
+  }
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('SCAN TO VERIFY', qrCardX + qrCardW / 2, bodyY + 388);
+  ctx.textAlign = 'left';
+
+  // Submitted Details Grid (up to 6 fields cleanly arranged in 2 columns)
+  const gridY = bodyY + bodyH + 38;
+  ctx.fillStyle = '#0F172A';
+  ctx.font = '700 24px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText('Recorded Submission Details', pad + 54, gridY);
+
+  const previewFields = form.fields.slice(0, 6);
+  const colW = (cardW - 108 - 24) / 2;
+  previewFields.forEach((field, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const fx = pad + 54 + col * (colW + 24);
+    const fy = gridY + 24 + row * 116;
+
+    drawRoundedRectPath(ctx, fx, fy, colW, 98, 16);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fill();
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#64748B';
+    ctx.font = '600 18px "Plus Jakarta Sans", Arial, sans-serif';
+    ctx.fillText(field.label.slice(0, 34), fx + 22, fy + 34);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '700 23px "Plus Jakarta Sans", Arial, sans-serif';
+    ctx.fillText((record.data[field.id] || '—').slice(0, 32), fx + 22, fy + 72);
+  });
+
+  // Footer
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(pad + 54, height - pad - 92);
+  ctx.lineTo(width - pad - 54, height - pad - 92);
+  ctx.stroke();
+
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 20px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText(
+    `${settings.departmentName} · ${settings.universityName}`,
+    pad + 54,
+    height - pad - 44
+  );
+  ctx.textAlign = 'right';
+  ctx.font = '600 20px "JetBrains Mono", monospace';
+  ctx.fillText(
+    `Submitted ${new Date(record.submittedAt).toLocaleDateString()}`,
+    width - pad - 54,
+    height - pad - 44
+  );
+  ctx.textAlign = 'left';
+
+  const dataUrl = canvas.toDataURL('image/png');
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Failed to encode PNG verification badge.'))),
+      'image/png'
+    );
+  });
+
+  const fileName = `${slugifyFileName(participantName)}_${slugifyFileName(regNo)}_verification_badge.png`;
+  return { blob, dataUrl, fileName, verificationCode, verificationUrl };
+}
+
+export async function downloadEntryVerificationPng(
+  form: DeptForm,
+  record: FormRecord,
+  settings: DeptSettings,
+  origin?: string
+): Promise<{ fileName: string; dataUrl: string }> {
+  const { blob, dataUrl, fileName } = await buildEntryVerificationPng(form, record, settings, origin);
+  await saveOrShareBlob(blob, fileName, `${form.title} Verification Badge`);
+  return { fileName, dataUrl };
+}
+
+

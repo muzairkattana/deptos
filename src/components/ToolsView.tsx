@@ -9,6 +9,7 @@ import {
   Pin as PinIcon,
   Plus,
   QrCode,
+  ScanText,
   Search,
   Share2,
   Square,
@@ -28,8 +29,9 @@ import type {
 } from '../types';
 import { buildShareableFormUrl, formatAnnouncementPost } from '../utils/deptLogic';
 import { QrVerificationScanner } from './QrVerificationScanner';
+import { LivePageDataScanner } from './LivePageDataScanner';
 
-export type ToolSubTab = 'qr-scanner' | 'contacts' | 'notes';
+export type ToolSubTab = 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
@@ -40,6 +42,8 @@ interface ToolsViewProps {
   notes: DeptNote[];
   settings: DeptSettings;
   onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
+  onCommitNewTable: (form: DeptForm, records: FormRecord[]) => void;
+  onAppendToExistingForm: (formId: string, records: FormRecord[]) => void;
   onAddContact: (contact: DeptContact) => void;
   onUpdateContact: (contact: DeptContact) => void;
   onDeleteContact: (id: string) => void;
@@ -66,6 +70,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   notes,
   settings,
   onOpenScannedRecord,
+  onCommitNewTable,
+  onAppendToExistingForm,
   onAddContact,
   onUpdateContact,
   onDeleteContact,
@@ -199,7 +205,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, faculty &amp; CR dispatch directory, and Firebase-synced admin notes
+              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and Firebase-synced admin notes
             </p>
           </div>
           <div
@@ -209,6 +215,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           >
             {[
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
+              { id: 'page-scanner', label: 'Page Data Scanner', icon: ScanText },
               { id: 'contacts', label: 'Contacts & Share', icon: Users },
               { id: 'notes', label: 'Quick Notes', icon: StickyNote },
             ].map((item) => {
@@ -243,6 +250,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           records={records}
           settings={settings}
           onNavigateToRecord={onOpenScannedRecord}
+          onToast={onToast}
+        />
+      )}
+
+      {/* === MODULE 1B: LIVE PAGE DATA SCANNER (CAMERA -> SEPARATE TABLE) === */}
+      {activeSubTab === 'page-scanner' && (
+        <LivePageDataScanner
+          forms={forms}
+          settings={settings}
+          onCommitNewTable={onCommitNewTable}
+          onAppendToExistingForm={onAppendToExistingForm}
           onToast={onToast}
         />
       )}

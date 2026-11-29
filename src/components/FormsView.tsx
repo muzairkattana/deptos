@@ -17,10 +17,13 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  ScanText,
   Send,
   ShieldAlert,
   Trash2,
+  Upload,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   DeptForm,
@@ -29,6 +32,7 @@ import type {
   FormField,
   FormLifecycleStatus,
   FormRecord,
+  RecordAttachment,
   WorkspaceRole,
 } from '../types';
 import {
@@ -39,6 +43,7 @@ import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
+import { readAndCompressImage } from '../utils/imageUpload';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
@@ -65,9 +70,15 @@ interface FormsViewProps {
   onAddForm: (form: DeptForm) => void;
   onUpdateForm: (form: DeptForm) => void;
   onDeleteForm: (formId: string) => void;
-  onSubmitRecord: (formId: string, data: Record<string, string>) => FormRecord | void;
+  onSubmitRecord: (
+    formId: string,
+    data: Record<string, string>,
+    attachments?: RecordAttachment[]
+  ) => FormRecord | void;
   onUpdateRecord: (record: FormRecord) => void;
   onOpenRecordsForForm: (formId: string) => void;
+  onOpenFileImporter?: () => void;
+  onOpenPageScanner?: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
@@ -101,6 +112,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
   onSubmitRecord,
   onUpdateRecord,
   onOpenRecordsForForm,
+  onOpenFileImporter,
+  onOpenPageScanner,
   onToast,
 }) => {
   const readOnly = role === 'Viewer';
@@ -110,6 +123,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
   // Fillable preview state & live candidate record highlight
   const [previewValues, setPreviewValues] = useState<Record<string, string>>({});
+  const [previewAttachments, setPreviewAttachments] = useState<Record<string, RecordAttachment>>({});
   const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
   const [recentRecordId, setRecentRecordId] = useState<string | null>(null);
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
@@ -155,6 +169,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
   useEffect(() => {
     if (!activeForm) return;
     setPreviewValues({});
+    setPreviewAttachments({});
     setPreviewErrors({});
   }, [activeForm?.id]);
 
@@ -233,11 +248,17 @@ export const FormsView: React.FC<FormsViewProps> = ({
       );
       return;
     }
-    const created = onSubmitRecord(activeForm.id, previewValues);
+    const attachedList = Object.values(previewAttachments);
+    const created = onSubmitRecord(
+      activeForm.id,
+      previewValues,
+      attachedList.length > 0 ? attachedList : undefined
+    );
     if (created && created.id) {
       setRecentRecordId(created.id);
     }
     setPreviewValues({});
+    setPreviewAttachments({});
     setPreviewErrors({});
     onToast('Candidate record saved and displayed below!', 'success');
     setTimeout(() => {
@@ -245,15 +266,15 @@ export const FormsView: React.FC<FormsViewProps> = ({
     }, 80);
   };
 
-  // Schema editor actions
+  // Schema editor actions — never auto-fill Field 1 / Field 2 text into user inputs
   const handleAddField = () => {
     if (!activeForm) return;
     const newField: FormField = {
-      id: `field_${Date.now().toString(36)}`,
-      label: 'New Question',
+      id: `field_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      label: '',
       type: 'text',
       required: false,
-      placeholder: 'Enter response',
+      placeholder: '',
     };
     onUpdateForm({ ...activeForm, fields: [...activeForm.fields, newField] });
   };
@@ -298,15 +319,37 @@ export const FormsView: React.FC<FormsViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {onOpenFileImporter && (
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={onOpenFileImporter}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
+              >
+                <Upload className="w-4 h-4 text-[var(--brand-primary)]" />
+                Import File → Table
+              </button>
+            )}
+            {onOpenPageScanner && (
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={onOpenPageScanner}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
+              >
+                <ScanText className="w-4 h-4 text-[var(--brand-primary)]" />
+                Live Page Scanner
+              </button>
+            )}
             {onSyncCloud && (
               <button
                 type="button"
                 disabled={isSyncingCloud}
                 onClick={onSyncCloud}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 text-[var(--brand-primary)] ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                {isSyncingCloud ? 'Syncing Live DB…' : 'Sync Live DB'}
+                {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
               </button>
             )}
             <button
@@ -571,16 +614,82 @@ export const FormsView: React.FC<FormsViewProps> = ({
                             ))}
                           </div>
                         ) : field.type === 'file' ? (
-                          <input
-                            id={inputId}
-                            type="file"
-                            onChange={(e) => {
-                              const fileName = e.target.files?.[0]?.name || '';
-                              setPreviewValues((p) => ({ ...p, [field.id]: fileName }));
-                              setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
-                            }}
-                            className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
-                          />
+                          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5 space-y-2">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-800 truncate">
+                                  {val || 'No file selected yet'}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Upload image, PDF, Word, or supporting document (max 8 MB)
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {val && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPreviewValues((p) => ({ ...p, [field.id]: '' }));
+                                      setPreviewAttachments((prev) => {
+                                        const next = { ...prev };
+                                        delete next[field.id];
+                                        return next;
+                                      });
+                                    }}
+                                    aria-label={`Clear file for ${field.label}`}
+                                    className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-red-600 flex items-center justify-center"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <label
+                                  htmlFor={inputId}
+                                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                                  {val ? 'Replace File' : 'Upload File'}
+                                  <input
+                                    id={inputId}
+                                    type="file"
+                                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                                    className="hidden"
+                                    onChange={async (e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      if (file.size > 8 * 1024 * 1024) {
+                                        onToast('File must be under 8 MB.', 'warning');
+                                        return;
+                                      }
+                                      const sizeKb = Math.max(1, Math.round(file.size / 1024));
+                                      setPreviewValues((p) => ({
+                                        ...p,
+                                        [field.id]: `${file.name} (${sizeKb} KB)`,
+                                      }));
+                                      setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
+                                      if (file.type.startsWith('image/')) {
+                                        try {
+                                          const compressed = await readAndCompressImage(file, 'document');
+                                          setPreviewAttachments((prev) => ({
+                                            ...prev,
+                                            [field.id]: compressed,
+                                          }));
+                                        } catch {
+                                          // Keep filename text cleanly
+                                        }
+                                      }
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                            {previewAttachments[field.id]?.dataUrl && (
+                              <img
+                                src={previewAttachments[field.id].dataUrl}
+                                alt={previewAttachments[field.id].name}
+                                className="w-20 h-20 rounded-lg object-cover border border-slate-200"
+                              />
+                            )}
+                          </div>
                         ) : (
                           <input
                             id={inputId}
@@ -979,8 +1088,9 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   <input
                     type="text"
                     value={activeForm.title}
+                    placeholder="Enter form, event, or seminar title…"
                     onChange={(e) => onUpdateForm({ ...activeForm, title: e.target.value })}
-                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400"
                   />
                 </div>
                 <div>
@@ -1186,9 +1296,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
                         <input
                           type="text"
                           value={field.label}
+                          placeholder="Enter field label (e.g., Full Name, Upload CV)…"
                           aria-label={`Field ${index + 1} label`}
                           onChange={(e) => handleUpdateField(field.id, { label: e.target.value })}
-                          className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900"
+                          className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 placeholder:text-slate-400"
                         />
                       </div>
                       <div className="sm:col-span-3">

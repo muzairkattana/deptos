@@ -117,7 +117,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
       />
 
       {/* Sculpted Architectural Split-Stage Pavilion */}
-      <div className="relative z-10 w-full max-w-[1180px] min-h-screen sm:min-h-[680px] lg:min-h-[710px] sm:rounded-[32px] overflow-hidden border-0 sm:border sm:border-white/15 shadow-[0_36px_100px_-24px_rgba(2,6,23,0.85)] grid grid-cols-1 lg:grid-cols-12 bg-white">
+      <div className="signin-gate-layout relative z-10 w-full max-w-[1180px] min-h-screen sm:min-h-[680px] lg:min-h-[710px] sm:rounded-[32px] overflow-hidden border-0 sm:border sm:border-white/15 shadow-[0_36px_100px_-24px_rgba(2,6,23,0.85)] grid grid-cols-1 lg:grid-cols-12 bg-white">
         {/* Left Architectural Visual Showcase (Desktop) */}
         <aside className="hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#071024] text-white flex-col justify-between p-11 xl:p-14">
           {/* Crisp Architectural Campus Atrium Photography */}
@@ -211,7 +211,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         </aside>
 
         {/* Mobile & Split-Pane Architectural Crown Banner (< lg) */}
-        <div className="lg:hidden relative overflow-hidden bg-[#071024] text-white px-6 pt-7 pb-8">
+        <div className="signin-mobile-banner lg:hidden relative overflow-hidden bg-[#071024] text-white px-6 pt-7 pb-8">
           {!heroImageFailed ? (
             <img
               src={loginCampusImage}
@@ -266,9 +266,12 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           <div className="w-full max-w-[388px] mx-auto my-auto py-4 sm:py-6 lg:py-4 space-y-7">
             {/* Editorial Heading */}
             <div>
-              <h1 className="font-display text-[28px] sm:text-[30px] font-extrabold tracking-[-0.025em] text-slate-950 leading-tight [text-wrap:balance]">
+              <h1 className="font-display text-[28px] sm:text-[30px] font-extrabold tracking-[-0.025em] text-[var(--login-ink)] leading-tight [text-wrap:balance]">
                 Welcome back
               </h1>
+              <p className="mt-2 text-sm leading-relaxed text-slate-500">
+                Sign in to continue to your department workspace.
+              </p>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-5" noValidate>

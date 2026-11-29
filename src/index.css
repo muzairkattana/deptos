@@ -20,6 +20,11 @@
   --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --login-ink: #10243a;
+  --login-night: #10263a;
+  --login-accent: #75c6ba;
+  --login-accent-soft: #dff2ee;
+  --login-paper: #fbfcfd;
 }
 
 html,
@@ -397,6 +402,51 @@ h4,
 
   .desktop-main-column {
     padding-left: 304px;
+  }
+}
+
+/* Responsive campus authentication surface */
+.signin-gate-layout {
+  min-height: 100svh;
+}
+
+@media (min-width: 880px) {
+  .signin-gate-layout {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    min-height: min(710px, calc(100svh - 48px));
+  }
+
+  .signin-gate-layout > aside {
+    display: flex;
+    grid-column: span 6 / span 6;
+    padding: 2rem;
+    background-color: var(--login-night);
+  }
+
+  .signin-gate-layout > main {
+    grid-column: span 6 / span 6;
+    padding-left: 2rem;
+    padding-right: 2rem;
+    background-color: var(--login-paper);
+  }
+
+  .signin-gate-layout input:focus-visible,
+  .signin-gate-layout button:focus-visible {
+    outline-color: var(--login-accent);
+  }
+
+  .signin-gate-layout > .signin-mobile-banner {
+    display: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  .signin-gate-layout > aside {
+    grid-column: span 7 / span 7;
+  }
+
+  .signin-gate-layout > main {
+    grid-column: span 5 / span 5;
   }
 }
 

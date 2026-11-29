@@ -46,9 +46,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'formId', 'ownerId', 'workspaceId', 'title', 'description', 'category',
           'status', 'deadline', 'venue', 'maxResponses', 'preventDuplicates',
-          'openAt', 'closeAt', 'googleFormId', 'googleFormUrl',
-          'googleSheetId', 'googleSheetUrl', 'fields', 'branding',
-          'createdAt', 'updatedAt'
+          'openAt', 'closeAt', 'closedMessage', 'fields', 'branding',
+          'announcements', 'certificateConfig', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.formId) &&
         data.formId == formId &&
@@ -64,13 +63,12 @@ service cloud.firestore {
         (!('preventDuplicates' in data) || data.preventDuplicates is bool) &&
         isOptionalString(data, 'openAt', 64) &&
         isOptionalString(data, 'closeAt', 64) &&
-        isOptionalString(data, 'googleFormId', 200) &&
-        isOptionalString(data, 'googleFormUrl', 1000) &&
-        isOptionalString(data, 'googleSheetId', 200) &&
-        isOptionalString(data, 'googleSheetUrl', 1000) &&
+        isOptionalString(data, 'closedMessage', 400) &&
         data.fields is list && data.fields.size() <= 60 &&
         (data.fields.size() == 0 || data.fields[0] is map) &&
         (!('branding' in data) || data.branding is map) &&
+        (!('announcements' in data) || data.announcements is map) &&
+        (!('certificateConfig' in data) || data.certificateConfig is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -79,8 +77,8 @@ service cloud.firestore {
       return data.keys().hasAll(['recordId', 'formId', 'submittedAt', 'status', 'data', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'recordId', 'formId', 'ownerId', 'submittedAt', 'status', 'syncState',
-          'source', 'data', 'notes', 'verificationCode', 'certificateStatus',
-          'certificateId', 'createdAt', 'updatedAt'
+          'source', 'data', 'attachments', 'notes', 'verificationCode',
+          'certificateStatus', 'certificateId', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.recordId) &&
         data.recordId == recordId &&
@@ -89,8 +87,9 @@ service cloud.firestore {
         data.submittedAt is string && data.submittedAt.size() >= 1 && data.submittedAt.size() <= 64 &&
         data.status in ['Verified', 'Pending', 'Flagged'] &&
         (!('syncState' in data) || data.syncState in ['Synced', 'Local Only', 'Sync Pending']) &&
-        (!('source' in data) || data.source in ['local', 'public-link', 'google-form', 'apps-script']) &&
+        (!('source' in data) || data.source in ['local', 'public-link']) &&
         data.data is map && data.data.keys().size() <= 60 &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 4)) &&
         isOptionalString(data, 'notes', 2000) &&
         isOptionalString(data, 'verificationCode', 80) &&
         (!('certificateStatus' in data) || data.certificateStatus in ['Sent', 'Pending', 'Failed', 'Not Enabled']) &&
@@ -116,6 +115,55 @@ service cloud.firestore {
         isOptionalString(data, 'universityName', 160) &&
         isOptionalString(data, 'submittedAt', 64) &&
         data.createdAt is timestamp;
+    }
+
+    function isValidLiveContact(data, contactId) {
+      return data.keys().hasAll(['contactId', 'ownerId', 'name', 'role', 'category', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'contactId', 'ownerId', 'name', 'role', 'category', 'semester',
+          'section', 'whatsapp', 'email', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.contactId) &&
+        data.contactId == contactId &&
+        isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 140 &&
+        data.category in ['Faculty', 'Class Rep (CR)', 'Student Committee', 'Admin Staff'] &&
+        isOptionalString(data, 'semester', 40) &&
+        isOptionalString(data, 'section', 40) &&
+        isOptionalString(data, 'whatsapp', 60) &&
+        isOptionalString(data, 'email', 254) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveNote(data, noteId) {
+      return data.keys().hasAll(['noteId', 'ownerId', 'title', 'color', 'pinned', 'checklist', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'noteId', 'ownerId', 'title', 'content', 'color', 'pinned',
+          'dueDate', 'checklist', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.noteId) &&
+        data.noteId == noteId &&
+        isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isOptionalString(data, 'content', 4000) &&
+        data.color in ['white', 'sage', 'amber', 'sky', 'rose'] &&
+        data.pinned is bool &&
+        isOptionalString(data, 'dueDate', 40) &&
+        data.checklist is list && data.checklist.size() <= 50 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceConfig(data, configId) {
+      return data.keys().hasAll(['configId', 'ownerId', 'settings', 'updatedAt']) &&
+        data.keys().hasOnly(['configId', 'ownerId', 'settings', 'updatedAt']) &&
+        isValidId(data.configId) &&
+        data.configId == configId &&
+        isValidId(data.ownerId) &&
+        data.settings is map &&
+        data.updatedAt is timestamp;
     }
 
     function isValidUserProfile(data, userId) {
@@ -249,8 +297,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'workspaceId', 'title', 'description', 'category', 'status', 'deadline',
             'venue', 'maxResponses', 'preventDuplicates', 'openAt', 'closeAt',
-            'googleFormId', 'googleFormUrl', 'googleSheetId', 'googleSheetUrl',
-            'fields', 'branding', 'updatedAt'
+            'closedMessage', 'fields', 'branding', 'announcements',
+            'certificateConfig', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn() && isValidId(formId);
@@ -285,8 +333,8 @@ service cloud.firestore {
         (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'syncState', 'data', 'notes', 'verificationCode',
-            'certificateStatus', 'certificateId', 'updatedAt'
+            'status', 'syncState', 'data', 'attachments', 'notes',
+            'verificationCode', 'certificateStatus', 'certificateId', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn() && isValidId(recordId);
@@ -319,6 +367,80 @@ service cloud.firestore {
           ])
         );
       allow delete: if isSignedIn() && isValidId(recordId);
+    }
+
+    // === Live Departmental Contacts (Authenticated Admin only) ===
+    match /contacts/{contactId} {
+      allow get: if isSignedIn() && isValidId(contactId);
+      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow create: if isSignedIn() &&
+        isValidId(contactId) &&
+        isValidLiveContact(incoming(), contactId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(contactId) &&
+        isValidLiveContact(incoming(), contactId) &&
+        incoming().contactId == existing().contactId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'role', 'category', 'semester', 'section', 'whatsapp', 'email', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(contactId);
+    }
+
+    // === Live Departmental Notes (Authenticated Admin only) ===
+    match /notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(noteId);
+      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow create: if isSignedIn() &&
+        isValidId(noteId) &&
+        isValidLiveNote(incoming(), noteId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(noteId) &&
+        isValidLiveNote(incoming(), noteId) &&
+        incoming().noteId == existing().noteId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'color', 'pinned', 'dueDate', 'checklist', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(noteId);
+    }
+
+    // === Shared Workspace Branding & Settings (Authenticated Admin only) ===
+    match /workspaceConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(configId) &&
+        isValidWorkspaceConfig(incoming(), configId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(configId) &&
+        isValidWorkspaceConfig(incoming(), configId) &&
+        incoming().configId == existing().configId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'updatedAt'])
+        );
+      allow delete: if false;
     }
 
     // === Admin Registry ===

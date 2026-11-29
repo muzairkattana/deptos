@@ -15,7 +15,19 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, isFirestoreConfigured, OperationType } from '../firebase';
-import type { DeptForm, FieldType, FormField, FormRecord, RecordStatus } from '../types';
+import type {
+  ContactCategory,
+  DeptContact,
+  DeptForm,
+  DeptNote,
+  DeptSettings,
+  FieldType,
+  FormField,
+  FormRecord,
+  NoteColor,
+  RecordAttachment,
+  RecordStatus,
+} from '../types';
 import { getRecordVerificationCode } from '../utils/deptLogic';
 import type { PublicBrandingSnapshot } from '../utils/formSync';
 import {
@@ -146,6 +158,50 @@ function sanitizeSubmissionDataMap(raw: Record<string, string>): Record<string, 
   return out;
 }
 
+function sanitizeAttachmentsForFirestore(
+  attachments: RecordAttachment[] | undefined
+): RecordAttachment[] | undefined {
+  if (!Array.isArray(attachments) || attachments.length === 0) return undefined;
+  const cleaned: RecordAttachment[] = [];
+  for (const att of attachments.slice(0, 3)) {
+    if (!att || typeof att.dataUrl !== 'string') continue;
+    if (!att.dataUrl.startsWith('data:image/')) continue;
+    if (att.dataUrl.length > 180_000) continue;
+    cleaned.push({
+      id: sanitizeFirestoreId(att.id || `att_${Date.now()}`, 'att'),
+      name: truncateString(att.name || 'image.jpg', 120, 'image.jpg'),
+      kind:
+        att.kind === 'photo' || att.kind === 'screenshot' || att.kind === 'document'
+          ? att.kind
+          : 'photo',
+      dataUrl: att.dataUrl,
+      uploadedAt: truncateString(att.uploadedAt || new Date().toISOString(), 64),
+    });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeCertificateConfigForFirestore(
+  cfg: DeptForm['certificateConfig']
+): Record<string, unknown> | undefined {
+  if (!cfg || typeof cfg !== 'object') return undefined;
+  const clone: Record<string, unknown> = { ...cfg };
+  if (typeof clone.templateDataUrl === 'string' && clone.templateDataUrl.length > 260_000) {
+    delete clone.templateDataUrl;
+  }
+  return JSON.parse(JSON.stringify(clone)) as Record<string, unknown>;
+}
+
+function sanitizeAnnouncementsForFirestore(
+  ann: DeptForm['announcements'] | undefined
+): { formal: string; friendly: string; urgent: string } {
+  return {
+    formal: truncateString(ann?.formal || '', 2000),
+    friendly: truncateString(ann?.friendly || '', 2000),
+    urgent: truncateString(ann?.urgent || '', 2000),
+  };
+}
+
 // ============================================================================
 // LIVE CROSS-DEVICE FORMS & SUBMISSIONS (Firestore Real-Time Cloud Storage)
 // ============================================================================
@@ -185,15 +241,15 @@ export async function publishPublicFormToFirestore(
     preventDuplicates: Boolean(form.preventDuplicates),
     fields: sanitizeFormFields(form.fields),
     branding: sanitizeBrandingForFirestore(branding),
+    announcements: sanitizeAnnouncementsForFirestore(form.announcements),
     updatedAt: serverTimestamp(),
   };
 
   if (form.openAt) mutableFields.openAt = truncateString(form.openAt, 64);
   if (form.closeAt) mutableFields.closeAt = truncateString(form.closeAt, 64);
-  if (form.googleFormId) mutableFields.googleFormId = truncateString(form.googleFormId, 200);
-  if (form.googleFormUrl) mutableFields.googleFormUrl = truncateString(form.googleFormUrl, 1000);
-  if (form.googleSheetId) mutableFields.googleSheetId = truncateString(form.googleSheetId, 200);
-  if (form.googleSheetUrl) mutableFields.googleSheetUrl = truncateString(form.googleSheetUrl, 1000);
+  if (form.closedMessage) mutableFields.closedMessage = truncateString(form.closedMessage, 400);
+  const safeCert = sanitizeCertificateConfigForFirestore(form.certificateConfig);
+  if (safeCert) mutableFields.certificateConfig = safeCert;
 
   try {
     const ref = doc(db, 'publicForms', formId);
@@ -268,16 +324,20 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
       preventDuplicates: Boolean(d.preventDuplicates),
       openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
       closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
-      googleFormId: typeof d.googleFormId === 'string' ? d.googleFormId : undefined,
-      googleFormUrl: typeof d.googleFormUrl === 'string' ? d.googleFormUrl : undefined,
-      googleSheetId: typeof d.googleSheetId === 'string' ? d.googleSheetId : undefined,
-      googleSheetUrl: typeof d.googleSheetUrl === 'string' ? d.googleSheetUrl : undefined,
+      closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
+      certificateConfig:
+        d.certificateConfig && typeof d.certificateConfig === 'object'
+          ? (d.certificateConfig as DeptForm['certificateConfig'])
+          : undefined,
       createdAt:
         typeof d.createdAt?.toDate === 'function'
           ? d.createdAt.toDate().toISOString()
           : new Date().toISOString(),
       fields: sanitizeFormFields(d.fields as FormField[]),
-      announcements: { formal: '', friendly: '', urgent: '' },
+      announcements:
+        d.announcements && typeof d.announcements === 'object'
+          ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
+          : { formal: '', friendly: '', urgent: '' },
     };
     return {
       workspaceId: String(d.workspaceId || 'ws-primary'),
@@ -297,6 +357,7 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
 export async function submitPublicFormToFirestore(params: {
   form: DeptForm;
   data: Record<string, string>;
+  attachments?: RecordAttachment[];
   refPrefix: string;
   branding: PublicBrandingSnapshot;
 }): Promise<FormRecord> {
@@ -314,6 +375,7 @@ export async function submitPublicFormToFirestore(params: {
     params.refPrefix
   );
   const cleanData = sanitizeSubmissionDataMap(params.data);
+  const cleanAttachments = sanitizeAttachmentsForFirestore(params.attachments);
   const certificateStatus: FormRecord['certificateStatus'] = params.form.certificateConfig?.enabled
     ? 'Pending'
     : 'Not Enabled';
@@ -328,6 +390,7 @@ export async function submitPublicFormToFirestore(params: {
       syncState: 'Synced',
       source: 'public-link',
       data: cleanData,
+      ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
       verificationCode,
       certificateStatus,
       createdAt: serverTimestamp(),
@@ -367,6 +430,7 @@ export async function submitPublicFormToFirestore(params: {
     syncState: 'Synced',
     source: 'public-link',
     data: cleanData,
+    attachments: cleanAttachments,
     verificationCode,
     certificateStatus,
   };
@@ -429,16 +493,20 @@ export function subscribeToLivePublicForms(
           preventDuplicates: Boolean(d.preventDuplicates),
           openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
           closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
-          googleFormId: typeof d.googleFormId === 'string' ? d.googleFormId : undefined,
-          googleFormUrl: typeof d.googleFormUrl === 'string' ? d.googleFormUrl : undefined,
-          googleSheetId: typeof d.googleSheetId === 'string' ? d.googleSheetId : undefined,
-          googleSheetUrl: typeof d.googleSheetUrl === 'string' ? d.googleSheetUrl : undefined,
+          closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
+          certificateConfig:
+            d.certificateConfig && typeof d.certificateConfig === 'object'
+              ? (d.certificateConfig as DeptForm['certificateConfig'])
+              : undefined,
           createdAt:
             typeof d.createdAt?.toDate === 'function'
               ? d.createdAt.toDate().toISOString()
               : new Date().toISOString(),
           fields: sanitizeFormFields(d.fields as FormField[]),
-          announcements: { formal: '', friendly: '', urgent: '' },
+          announcements:
+            d.announcements && typeof d.announcements === 'object'
+              ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
+              : { formal: '', friendly: '', urgent: '' },
         };
       });
       onForms(items);
@@ -480,12 +548,11 @@ export function subscribeToLiveSubmissions(
             syncState: (['Synced', 'Local Only', 'Sync Pending'].includes(String(d.syncState))
               ? d.syncState
               : 'Synced') as FormRecord['syncState'],
-            source: (['local', 'public-link', 'google-form', 'apps-script'].includes(
-              String(d.source)
-            )
+            source: (['local', 'public-link'].includes(String(d.source))
               ? d.source
               : 'public-link') as FormRecord['source'],
             data: dataMap,
+            attachments: sanitizeAttachmentsForFirestore(d.attachments as RecordAttachment[]),
             notes: typeof d.notes === 'string' ? d.notes : undefined,
             verificationCode:
               typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
@@ -531,6 +598,7 @@ export async function saveAdminSubmissionToFirestore(
     ? record.certificateStatus
     : 'Not Enabled';
   const cleanData = sanitizeSubmissionDataMap(record.data);
+  const cleanAttachments = sanitizeAttachmentsForFirestore(record.attachments);
 
   const mutableFields: Record<string, unknown> = {
     status: validStatus,
@@ -540,6 +608,9 @@ export async function saveAdminSubmissionToFirestore(
     certificateStatus: validCert,
     updatedAt: serverTimestamp(),
   };
+  if (cleanAttachments) {
+    mutableFields.attachments = cleanAttachments;
+  }
   if (record.notes !== undefined) {
     mutableFields.notes = truncateString(record.notes || '', 2000);
   }
@@ -558,7 +629,7 @@ export async function saveAdminSubmissionToFirestore(
         formId,
         ownerId: safeOwnerId,
         submittedAt: truncateString(record.submittedAt || new Date().toISOString(), 64),
-        source: record.source || 'local',
+        source: record.source === 'public-link' ? 'public-link' : 'local',
         ...mutableFields,
         createdAt: serverTimestamp(),
       });
@@ -616,6 +687,266 @@ export async function deleteAdminSubmissionsFromFirestore(recordIds: string[]): 
       // Ignore if pass didn't exist
     }
   }
+}
+
+// ============================================================================
+// LIVE CONTACTS, NOTES & WORKSPACE BRANDING (Full Cross-Device Firebase Sync)
+// ============================================================================
+
+const VALID_CONTACT_CATEGORIES: ContactCategory[] = [
+  'Faculty',
+  'Class Rep (CR)',
+  'Student Committee',
+  'Admin Staff',
+];
+
+const VALID_NOTE_COLORS: NoteColor[] = ['white', 'sage', 'amber', 'sky', 'rose'];
+
+export async function saveContactToFirestore(
+  contact: DeptContact,
+  ownerId: string
+): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const contactId = sanitizeFirestoreId(contact.id, 'cnt');
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
+  const docPath = `contacts/${contactId}`;
+  const mutableFields: Record<string, unknown> = {
+    name: truncateString(contact.name || 'Contact', 140, 'Contact'),
+    role: truncateString(contact.role || 'Staff', 140, 'Staff'),
+    category: VALID_CONTACT_CATEGORIES.includes(contact.category) ? contact.category : 'Faculty',
+    semester: truncateString(contact.semester || '', 40),
+    section: truncateString(contact.section || '', 40),
+    whatsapp: truncateString(contact.whatsapp || '', 60),
+    email: truncateString(contact.email || '', 254),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const ref = doc(db, 'contacts', contactId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        contactId,
+        ownerId: safeOwnerId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function deleteContactFromFirestore(contactId: string): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const safeId = sanitizeFirestoreId(contactId, 'cnt');
+  try {
+    await deleteDoc(doc(db, 'contacts', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `contacts/${safeId}`);
+  }
+}
+
+export function subscribeToLiveContacts(
+  onContacts: (contacts: DeptContact[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!isFirestoreConfigured || !db) return () => {};
+  const q = query(collection(db, 'contacts'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: DeptContact[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: String(d.contactId || docSnap.id),
+          name: String(d.name || ''),
+          role: String(d.role || ''),
+          category: VALID_CONTACT_CATEGORIES.includes(d.category) ? d.category : 'Faculty',
+          semester: typeof d.semester === 'string' && d.semester ? d.semester : undefined,
+          section: typeof d.section === 'string' && d.section ? d.section : undefined,
+          whatsapp: String(d.whatsapp || ''),
+          email: String(d.email || ''),
+        };
+      });
+      onContacts(items);
+    },
+    (error) => {
+      onError?.(new Error(error.message || 'Live contacts subscription failed.'));
+    }
+  );
+}
+
+export async function saveNoteToFirestore(note: DeptNote, ownerId: string): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const noteId = sanitizeFirestoreId(note.id, 'note');
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
+  const docPath = `notes/${noteId}`;
+  const safeChecklist = Array.isArray(note.checklist)
+    ? note.checklist.slice(0, 50).map((item, idx) => ({
+        id: sanitizeFirestoreId(item.id || `ck_${idx}`, `ck_${idx}`),
+        text: truncateString(item.text || '', 300),
+        done: Boolean(item.done),
+      }))
+    : [];
+  const mutableFields: Record<string, unknown> = {
+    title: truncateString(note.title || 'Admin Note', 200, 'Admin Note'),
+    content: truncateString(note.content || '', 4000),
+    color: VALID_NOTE_COLORS.includes(note.color) ? note.color : 'white',
+    pinned: Boolean(note.pinned),
+    checklist: safeChecklist,
+    updatedAt: serverTimestamp(),
+  };
+  if (note.dueDate) {
+    mutableFields.dueDate = truncateString(note.dueDate, 40);
+  }
+  try {
+    const ref = doc(db, 'notes', noteId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        noteId,
+        ownerId: safeOwnerId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function deleteNoteFromFirestore(noteId: string): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const safeId = sanitizeFirestoreId(noteId, 'note');
+  try {
+    await deleteDoc(doc(db, 'notes', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `notes/${safeId}`);
+  }
+}
+
+export function subscribeToLiveNotes(
+  onNotes: (notes: DeptNote[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!isFirestoreConfigured || !db) return () => {};
+  const q = query(collection(db, 'notes'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: DeptNote[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: String(d.noteId || docSnap.id),
+          title: String(d.title || 'Admin Note'),
+          content: String(d.content || ''),
+          color: VALID_NOTE_COLORS.includes(d.color) ? d.color : 'white',
+          pinned: Boolean(d.pinned),
+          dueDate: typeof d.dueDate === 'string' && d.dueDate ? d.dueDate : undefined,
+          checklist: Array.isArray(d.checklist)
+            ? (d.checklist as DeptNote['checklist'])
+            : [],
+          updatedAt:
+            typeof d.updatedAt?.toDate === 'function'
+              ? d.updatedAt.toDate().toISOString()
+              : new Date().toISOString(),
+        };
+      });
+      onNotes(items);
+    },
+    (error) => {
+      onError?.(new Error(error.message || 'Live notes subscription failed.'));
+    }
+  );
+}
+
+export async function saveWorkspaceConfigToFirestore(
+  settings: DeptSettings,
+  ownerId: string,
+  configId = 'primary'
+): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const safeConfigId = sanitizeFirestoreId(configId, 'primary');
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
+  const docPath = `workspaceConfig/${safeConfigId}`;
+
+  // Strip device-local PIN/biometric security fields; sync branding & operational config live
+  const cleanSettings: Record<string, unknown> = {
+    universityName: truncateString(settings.universityName || '', 160),
+    universityShortName: truncateString(settings.universityShortName || '', 40),
+    departmentName: truncateString(settings.departmentName || '', 160),
+    tagline: truncateString(settings.tagline || '', 200),
+    address: truncateString(settings.address || '', 240),
+    adminName: truncateString(settings.adminName || '', 120),
+    adminTitle: truncateString(settings.adminTitle || '', 120),
+    hodName: truncateString(settings.hodName || '', 120),
+    refPrefix: truncateString(settings.refPrefix || 'DEPT', 24),
+    accentColor: truncateString(settings.accentColor || '#1B3B8C', 32),
+    autoMatchThemeToLogo: Boolean(settings.autoMatchThemeToLogo),
+    extractedLogoColor: truncateString(settings.extractedLogoColor || '', 32),
+    defaultPostSignature: truncateString(settings.defaultPostSignature || '', 240),
+    autoDuplicateCheck: Boolean(settings.autoDuplicateCheck),
+    tableDensity: settings.tableDensity === 'compact' ? 'compact' : 'comfortable',
+    defaultLandingTab: settings.defaultLandingTab || 'home',
+  };
+  if (settings.logoDataUrl && settings.logoDataUrl.length <= 220_000) {
+    cleanSettings.logoDataUrl = settings.logoDataUrl;
+  }
+  if (settings.universityLogoDataUrl && settings.universityLogoDataUrl.length <= 220_000) {
+    cleanSettings.universityLogoDataUrl = settings.universityLogoDataUrl;
+  }
+  if (settings.officialStampDataUrl && settings.officialStampDataUrl.length <= 180_000) {
+    cleanSettings.officialStampDataUrl = settings.officialStampDataUrl;
+  }
+  if (settings.authorizedSignatureDataUrl && settings.authorizedSignatureDataUrl.length <= 180_000) {
+    cleanSettings.authorizedSignatureDataUrl = settings.authorizedSignatureDataUrl;
+  }
+
+  try {
+    const ref = doc(db, 'workspaceConfig', safeConfigId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        settings: cleanSettings,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        configId: safeConfigId,
+        ownerId: safeOwnerId,
+        settings: cleanSettings,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export function subscribeToWorkspaceConfig(
+  onSettings: (patch: Partial<DeptSettings>) => void,
+  onError?: (err: Error) => void,
+  configId = 'primary'
+): Unsubscribe {
+  if (!isFirestoreConfigured || !db) return () => {};
+  const safeConfigId = sanitizeFirestoreId(configId, 'primary');
+  return onSnapshot(
+    doc(db, 'workspaceConfig', safeConfigId),
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      if (d?.settings && typeof d.settings === 'object') {
+        onSettings(d.settings as Partial<DeptSettings>);
+      }
+    },
+    (error) => {
+      onError?.(new Error(error.message || 'Live workspace settings subscription failed.'));
+    }
+  );
 }
 
 // ============================================================================
@@ -694,21 +1025,24 @@ export async function syncUserProfileToFirestore(
 }
 
 /**
- * Syncs all local forms & records into live Firestore (/publicForms and /submissions).
+ * Syncs all local forms, records, contacts, notes & branding into live Firebase Firestore.
  */
 export async function syncWorkspaceToFirestore(
   user: User,
   forms: DeptForm[],
   records: FormRecord[],
   branding?: PublicBrandingSnapshot,
-  workspaceId = 'ws-primary'
-): Promise<{ formsSynced: number; recordsSynced: number }> {
+  workspaceId = 'ws-primary',
+  extras?: { contacts?: DeptContact[]; notes?: DeptNote[]; settings?: DeptSettings }
+): Promise<{ formsSynced: number; recordsSynced: number; contactsSynced: number; notesSynced: number }> {
   if (!isFirestoreConfigured || !db) {
-    return { formsSynced: 0, recordsSynced: 0 };
+    return { formsSynced: 0, recordsSynced: 0, contactsSynced: 0, notesSynced: 0 };
   }
   const uid = sanitizeFirestoreId(user.uid, 'user');
   let formsSynced = 0;
   let recordsSynced = 0;
+  let contactsSynced = 0;
+  let notesSynced = 0;
   const fallbackBranding: PublicBrandingSnapshot = branding || {
     universityName: '',
     departmentName: '',
@@ -717,8 +1051,12 @@ export async function syncWorkspaceToFirestore(
     logoDataUrl: '',
     universityLogoDataUrl: '',
     refPrefix: 'DEPT',
-    accentColor: '#14532D',
+    accentColor: '#1B3B8C',
   };
+
+  if (extras?.settings) {
+    await saveWorkspaceConfigToFirestore(extras.settings, uid);
+  }
 
   for (const form of forms.slice(0, 50)) {
     await publishPublicFormToFirestore(form, fallbackBranding, workspaceId, uid);
@@ -726,7 +1064,7 @@ export async function syncWorkspaceToFirestore(
   }
 
   const formTitleMap = new Map(forms.map((f) => [f.id, f.title]));
-  for (const rec of records.slice(0, 100)) {
+  for (const rec of records.slice(0, 150)) {
     await saveAdminSubmissionToFirestore(rec, uid, {
       formTitle: formTitleMap.get(rec.formId),
       departmentName: fallbackBranding.departmentName,
@@ -735,7 +1073,21 @@ export async function syncWorkspaceToFirestore(
     recordsSynced++;
   }
 
-  return { formsSynced, recordsSynced };
+  if (extras?.contacts) {
+    for (const c of extras.contacts.slice(0, 100)) {
+      await saveContactToFirestore(c, uid);
+      contactsSynced++;
+    }
+  }
+
+  if (extras?.notes) {
+    for (const n of extras.notes.slice(0, 100)) {
+      await saveNoteToFirestore(n, uid);
+      notesSynced++;
+    }
+  }
+
+  return { formsSynced, recordsSynced, contactsSynced, notesSynced };
 }
 
 export function subscribeToCloudChatThreads(

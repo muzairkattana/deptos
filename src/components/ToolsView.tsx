@@ -2,16 +2,15 @@ import React, { useState } from 'react';
 import {
   Check,
   CheckSquare,
-  CloudUpload,
-  ExternalLink,
-  FolderOpen,
+  Copy,
+  Link2,
   Mail,
   MessageSquare,
   Pin as PinIcon,
   Plus,
   QrCode,
   Search,
-  Send,
+  Share2,
   Square,
   StickyNote,
   Trash2,
@@ -27,21 +26,10 @@ import type {
   FormRecord,
   NoteColor,
 } from '../types';
-import {
-  archiveBlobToGoogleDrive,
-  CHAT_CONSOLE_CONFIG_URL,
-  getWorkspaceAccessToken,
-  importGoogleWorkspaceContacts,
-  listGoogleChatSpaces,
-  sendGoogleChatMessage,
-  type GoogleChatSpace,
-} from '../services/workspaceAuth';
 import { buildShareableFormUrl, formatAnnouncementPost } from '../utils/deptLogic';
-import { ConfirmDialog } from './ConfirmDialog';
-import { GoogleDriveBrowserPanel } from './GoogleDriveBrowserPanel';
 import { QrVerificationScanner } from './QrVerificationScanner';
 
-export type ToolSubTab = 'qr-scanner' | 'drive' | 'contacts' | 'notes';
+export type ToolSubTab = 'qr-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
@@ -55,12 +43,10 @@ interface ToolsViewProps {
   onAddContact: (contact: DeptContact) => void;
   onUpdateContact: (contact: DeptContact) => void;
   onDeleteContact: (id: string) => void;
-  onMergeContacts: (newContacts: DeptContact[]) => void;
   onAddNote: (note: DeptNote) => void;
   onUpdateNote: (note: DeptNote) => void;
   onDeleteNote: (id: string) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
-  onRequestGoogleSignIn: () => void;
 }
 
 const NOTE_BG_MAP: Record<NoteColor, string> = {
@@ -83,14 +69,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onAddContact,
   onUpdateContact,
   onDeleteContact,
-  onMergeContacts,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
   onToast,
-  onRequestGoogleSignIn,
 }) => {
-  // === 1. Contacts & Google Chat State ===
+  // === 1. Contacts & Broadcast State ===
   const [contactSearch, setContactSearch] = useState('');
   const [contactCategory, setContactCategory] = useState<'All' | ContactCategory>('All');
   const [contactFormOpen, setContactFormOpen] = useState(false);
@@ -106,13 +90,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     chatHandle: '',
   });
   const [dispatchFormId, setDispatchFormId] = useState(forms[0]?.id || '');
-  const [chatSpaces, setChatSpaces] = useState<GoogleChatSpace[]>([]);
-  const [selectedSpace, setSelectedSpace] = useState('');
-  const [chatMessage, setChatMessage] = useState('');
-  const [chatError, setChatError] = useState('');
-  const [loadingSpaces, setLoadingSpaces] = useState(false);
-  const [confirmChatSend, setConfirmChatSend] = useState(false);
-  const [importingContacts, setImportingContacts] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // === 2. Quick Notes State ===
   const [noteTitle, setNoteTitle] = useState('');
@@ -120,9 +98,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [noteColor, setNoteColor] = useState<NoteColor>('sage');
   const [noteDueDate, setNoteDueDate] = useState('');
   const [noteCheckDraft, setNoteCheckDraft] = useState('');
-  const [confirmNotesBackup, setConfirmNotesBackup] = useState(false);
 
-  // === Contacts & Chat Handlers ===
   const filteredContacts = contacts.filter((c) => {
     if (contactCategory !== 'All' && c.category !== contactCategory) return false;
     if (contactSearch.trim()) {
@@ -145,7 +121,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     }
     if (editingContact) {
       onUpdateContact({ ...editingContact, ...contactDraft });
-      onToast(`Updated ${contactDraft.name}.`, 'success');
+      onToast(`Updated ${contactDraft.name} live in Firebase.`, 'success');
     } else {
       onAddContact({ id: `cnt-${Date.now()}`, ...contactDraft });
       onToast(`Added ${contactDraft.name} to directory.`, 'success');
@@ -154,72 +130,34 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setEditingContact(null);
   };
 
-  const handleImportGoogleContacts = async () => {
-    const token = getWorkspaceAccessToken();
-    if (!token) {
-      onRequestGoogleSignIn();
-      onToast('Sign in with Google Workspace to import contacts.', 'warning');
-      return;
-    }
-    setImportingContacts(true);
-    try {
-      const fetched = await importGoogleWorkspaceContacts(token);
-      if (fetched.length === 0) {
-        onToast('No contacts returned from Google People API.', 'info');
-      } else {
-        onMergeContacts(fetched);
-        onToast(`Imported ${fetched.length} contact(s) from Google Contacts.`, 'success');
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Contact import failed.', 'error');
-    } finally {
-      setImportingContacts(false);
-    }
-  };
-
-  const handleLoadChatSpaces = async () => {
-    const token = getWorkspaceAccessToken();
-    if (!token) {
-      onRequestGoogleSignIn();
-      onToast('Sign in with Google Workspace to load Google Chat spaces.', 'warning');
-      return;
-    }
-    setLoadingSpaces(true);
-    setChatError('');
-    try {
-      const spaces = await listGoogleChatSpaces(token);
-      setChatSpaces(spaces);
-      if (spaces.length > 0) {
-        setSelectedSpace(spaces[0].name);
-      } else {
-        setChatError('No Google Chat spaces found for this account.');
-      }
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to load Google Chat spaces.');
-    } finally {
-      setLoadingSpaces(false);
-    }
-  };
-
-  const executeChatDispatch = async () => {
-    setConfirmChatSend(false);
-    const token = getWorkspaceAccessToken();
-    if (!token || !selectedSpace || !chatMessage.trim()) return;
-    try {
-      await sendGoogleChatMessage(selectedSpace, chatMessage.trim(), token);
-      onToast('Dispatched announcement to Google Chat space.', 'success');
-      setChatMessage('');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Chat dispatch failed.';
-      setChatError(msg);
-      onToast(msg, 'error');
-    }
-  };
-
   const selectedDispatchForm = forms.find((f) => f.id === dispatchFormId) || forms[0] || null;
+  const selectedShareUrl = selectedDispatchForm
+    ? buildShareableFormUrl(selectedDispatchForm.id, window.location.origin)
+    : '';
   const quickDispatchText = selectedDispatchForm
     ? formatAnnouncementPost(selectedDispatchForm, 'friendly', settings, window.location.origin)
     : `Hello from ${settings.departmentName}`;
+
+  const handleCopyBroadcastLink = async () => {
+    if (!selectedShareUrl) return;
+    try {
+      await navigator.clipboard.writeText(selectedShareUrl);
+      setCopiedLink(true);
+      onToast('Copied live Firebase form link.', 'success');
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      onToast('Unable to access clipboard.', 'error');
+    }
+  };
+
+  const handleCopyAnnouncement = async () => {
+    try {
+      await navigator.clipboard.writeText(quickDispatchText);
+      onToast('Copied broadcast message with live form link.', 'success');
+    } catch {
+      onToast('Unable to access clipboard.', 'error');
+    }
+  };
 
   // === Notes Handlers ===
   const handleAddNoteSubmit = (e: React.FormEvent) => {
@@ -248,31 +186,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setNoteContent('');
     setNoteCheckDraft('');
     setNoteDueDate('');
-    onToast('Saved departmental note.', 'success');
-  };
-
-  const executeNotesDriveBackup = async () => {
-    setConfirmNotesBackup(false);
-    const token = getWorkspaceAccessToken();
-    if (!token) {
-      onRequestGoogleSignIn();
-      onToast('Sign in with Google Workspace to back up notes to Google Drive.', 'warning');
-      return;
-    }
-    try {
-      const blob = new Blob([JSON.stringify(notes, null, 2)], { type: 'application/json' });
-      const fileName = `deptos_notes_${new Date().toISOString().slice(0, 10)}.json`;
-      await archiveBlobToGoogleDrive(
-        fileName,
-        'application/json',
-        blob,
-        `${settings.departmentName} — DeptOS Notes`,
-        token
-      );
-      onToast(`Backed up ${notes.length} note(s) to Google Drive.`, 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Drive backup failed.', 'error');
-    }
+    onToast('Saved departmental note live to Firebase.', 'success');
   };
 
   return (
@@ -285,7 +199,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, Google Drive explorer, faculty &amp; CR dispatch directory, and pinned admin notes
+              Live QR verification scanner, faculty &amp; CR dispatch directory, and Firebase-synced admin notes
             </p>
           </div>
           <div
@@ -295,8 +209,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           >
             {[
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
-              { id: 'drive', label: 'Google Drive', icon: FolderOpen },
-              { id: 'contacts', label: 'Contacts & Chat', icon: Users },
+              { id: 'contacts', label: 'Contacts & Share', icon: Users },
               { id: 'notes', label: 'Quick Notes', icon: StickyNote },
             ].map((item) => {
               const Icon = item.icon;
@@ -334,19 +247,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         />
       )}
 
-      {/* === MODULE 1B: GOOGLE DRIVE EXPLORER & CLOUD ARCHIVE === */}
-      {activeSubTab === 'drive' && (
-        <GoogleDriveBrowserPanel
-          forms={forms}
-          records={records}
-          notes={notes}
-          settings={settings}
-          onRequestGoogleSignIn={onRequestGoogleSignIn}
-          onToast={onToast}
-        />
-      )}
-
-      {/* === MODULE 2: DEPARTMENT CONTACTS & GOOGLE CHAT DISPATCH === */}
+      {/* === MODULE 2: DEPARTMENT CONTACTS & LIVE LINK SHARE === */}
       {activeSubTab === 'contacts' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Directory */}
@@ -355,40 +256,30 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               <div>
                 <h2 className="text-base font-bold text-slate-900">Faculty &amp; CR Directory</h2>
                 <p className="text-xs text-slate-500">
-                  One-tap WhatsApp, Email, and Google Chat outreach for form links and reports
+                  One-tap WhatsApp and Email outreach for live Firebase registration links — synced across devices
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleImportGoogleContacts}
-                  disabled={importingContacts}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  {importingContacts ? 'Syncing…' : 'Sync Google Contacts'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingContact(null);
-                    setContactDraft({
-                      name: '',
-                      role: '',
-                      category: 'Class Rep (CR)',
-                      semester: '',
-                      section: '',
-                      whatsapp: '',
-                      email: '',
-                      chatHandle: '',
-                    });
-                    setContactFormOpen(true);
-                  }}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[var(--dept-accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Contact
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingContact(null);
+                  setContactDraft({
+                    name: '',
+                    role: '',
+                    category: 'Class Rep (CR)',
+                    semester: '',
+                    section: '',
+                    whatsapp: '',
+                    email: '',
+                    chatHandle: '',
+                  });
+                  setContactFormOpen(true);
+                }}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[var(--dept-accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
+              >
+                <Plus className="w-4 h-4" />
+                Add Contact
+              </button>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">
@@ -522,100 +413,62 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
           </section>
 
-          {/* Google Chat Dispatch Panel */}
+          {/* Quick Live Form Share Card */}
           <section className="lg:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Google Chat Dispatch</h2>
+              <h2 className="text-base font-bold text-slate-900">Quick Form Broadcast</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                For Google Workspace Business/Education accounts. Personal Gmail users should use the one-tap WhatsApp &amp; Email buttons in the directory.
+                Share the selected live Firebase form link to student groups so responses appear directly in your dashboard.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleLoadChatSpaces}
-              disabled={loadingSpaces}
-              className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800"
-            >
-              {loadingSpaces ? 'Loading Chat Spaces…' : 'Load Google Chat Spaces'}
-            </button>
+            {selectedDispatchForm ? (
+              <div className="space-y-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5">
+                  <p className="text-xs font-bold text-slate-900">{selectedDispatchForm.title}</p>
+                  <p className="text-[11px] font-mono-tabular text-slate-600 break-all">
+                    {selectedShareUrl}
+                  </p>
+                </div>
 
-            {chatError && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1.5">
-                <p>{chatError}</p>
+                <button
+                  type="button"
+                  onClick={handleCopyBroadcastLink}
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                  {copiedLink ? 'Link Copied' : 'Copy Live Form Link'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyAnnouncement}
+                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Announcement Text
+                </button>
+
                 <a
-                  href={CHAT_CONSOLE_CONFIG_URL}
+                  href={`https://wa.me/?text=${encodeURIComponent(quickDispatchText)}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold underline"
+                  className="w-full min-h-[40px] px-4 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                 >
-                  Open Google Cloud Chat Configuration <ExternalLink className="w-3 h-3" />
+                  <Share2 className="w-3.5 h-3.5" />
+                  Share on WhatsApp
                 </a>
               </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Create a form in the Forms tab to generate a shareable live link.
+              </p>
             )}
-
-            {chatSpaces.length > 0 && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Target Space</label>
-                <select
-                  value={selectedSpace}
-                  onChange={(e) => setSelectedSpace(e.target.value)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-                >
-                  {chatSpaces.map((sp) => (
-                    <option key={sp.name} value={sp.name}>
-                      {sp.displayName || sp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label htmlFor="chat-dispatch-msg" className="text-xs font-semibold text-slate-700">
-                  Message Content
-                </label>
-                {selectedDispatchForm && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatMessage(
-                        `${selectedDispatchForm.title}\nRegister: ${
-                          selectedDispatchForm.googleFormUrl ||
-                          buildShareableFormUrl(selectedDispatchForm.id, window.location.origin)
-                        }`
-                      )
-                    }
-                    className="text-[11px] font-semibold text-[var(--dept-accent)] hover:underline"
-                  >
-                    Insert Form Link
-                  </button>
-                )}
-              </div>
-              <textarea
-                id="chat-dispatch-msg"
-                rows={4}
-                value={chatMessage}
-                onChange={(e) => setChatMessage(e.target.value)}
-                placeholder="Write a departmental announcement for Google Chat…"
-                className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900"
-              />
-              <button
-                type="button"
-                onClick={() => setConfirmChatSend(true)}
-                disabled={!selectedSpace || !chatMessage.trim()}
-                className="w-full min-h-[42px] px-4 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Send to Google Chat
-              </button>
-            </div>
           </section>
         </div>
       )}
 
-      {/* === MODULE 4: DEPARTMENTAL QUICK NOTES === */}
+      {/* === MODULE 3: DEPARTMENTAL QUICK NOTES === */}
       {activeSubTab === 'notes' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Create Note Card */}
@@ -686,14 +539,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Add Note
             </button>
 
-            <button
-              type="button"
-              onClick={() => setConfirmNotesBackup(true)}
-              className="w-full min-h-[40px] rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
-            >
-              <CloudUpload className="w-3.5 h-3.5" />
-              Backup Notes to Google Drive
-            </button>
+            <p className="text-[11px] text-slate-500 text-center">
+              Notes sync automatically to your live Firebase database.
+            </p>
           </form>
 
           {/* Notes Grid */}
@@ -874,24 +722,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </form>
         </div>
       )}
-
-      <ConfirmDialog
-        open={confirmChatSend}
-        title="Send Announcement to Google Chat?"
-        description="This will post your message to the selected Google Workspace Chat space on your behalf."
-        confirmLabel="Send Message"
-        onConfirm={executeChatDispatch}
-        onCancel={() => setConfirmChatSend(false)}
-      />
-
-      <ConfirmDialog
-        open={confirmNotesBackup}
-        title="Backup Notes to Google Drive?"
-        description={`This will upload ${notes.length} departmental note(s) as a JSON archive to your Google Drive folder.`}
-        confirmLabel="Upload Backup"
-        onConfirm={executeNotesDriveBackup}
-        onCancel={() => setConfirmNotesBackup(false)}
-      />
     </div>
   );
 };

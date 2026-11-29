@@ -179,7 +179,7 @@ export function createBlankWorkspaceData(
         checklist: [
           { id: 'ck-init-1', text: 'Upload organization logo & signature in Settings', done: false },
           { id: 'ck-init-2', text: 'Configure certificate template in Forms -> Certificates', done: false },
-          { id: 'ck-init-3', text: 'Connect Google Workspace or Apps Script backend', done: false },
+          { id: 'ck-init-3', text: 'Share your live Firebase form link or QR code for instant submissions', done: false },
         ],
       },
     ],
@@ -393,9 +393,8 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       formId: 'form-demo-ai-summit',
       submittedAt: '2026-11-24T08:30:00Z',
       status: 'Flagged',
-      syncState: 'Local Only',
-      certificateStatus: 'Failed',
-      certificateError: 'Connect Gmail or Apps Script connector to dispatch certificate email.',
+      syncState: 'Synced',
+      certificateStatus: 'Pending',
       isSample: true,
       notes: 'Duplicate email check review',
       data: {

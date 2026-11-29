@@ -125,26 +125,20 @@
           "type": "string",
           "maxLength": 64
         },
-        "googleFormId": {
+        "closedMessage": {
           "type": "string",
-          "maxLength": 200
-        },
-        "googleFormUrl": {
-          "type": "string",
-          "maxLength": 1000
-        },
-        "googleSheetId": {
-          "type": "string",
-          "maxLength": 200
-        },
-        "googleSheetUrl": {
-          "type": "string",
-          "maxLength": 1000
+          "maxLength": 400
         },
         "fields": {
           "type": "array"
         },
         "branding": {
+          "type": "object"
+        },
+        "announcements": {
+          "type": "object"
+        },
+        "certificateConfig": {
           "type": "object"
         },
         "createdAt": {
@@ -194,6 +188,9 @@
         },
         "data": {
           "type": "object"
+        },
+        "attachments": {
+          "type": "array"
         },
         "notes": {
           "type": "string",
@@ -274,6 +271,85 @@
         }
       },
       "required": ["recordId", "formId", "verificationCode", "status", "createdAt"]
+    },
+    "LiveContact": {
+      "title": "LiveContact",
+      "description": "Department faculty, class rep, committee, or staff contact synced live across admin devices.",
+      "type": "object",
+      "properties": {
+        "contactId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "role": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["Faculty", "Class Rep (CR)", "Student Committee", "Admin Staff"] },
+        "semester": { "type": "string", "maxLength": 40 },
+        "section": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactId", "ownerId", "name", "role", "category", "createdAt", "updatedAt"]
+    },
+    "LiveNote": {
+      "title": "LiveNote",
+      "description": "Departmental admin note with checklist synced live across admin devices.",
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 4000 },
+        "color": { "type": "string", "enum": ["white", "sage", "amber", "sky", "rose"] },
+        "pinned": { "type": "boolean" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "checklist": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["noteId", "ownerId", "title", "color", "pinned", "checklist", "createdAt", "updatedAt"]
+    },
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Shared departmental branding and operational settings synced live across admin devices.",
+      "type": "object",
+      "properties": {
+        "configId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "settings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "ownerId", "settings", "updatedAt"]
     },
     "CloudForm": {
       "title": "CloudForm",
@@ -533,6 +609,18 @@
     "/verificationPasses/{recordId}": {
       "schema": { "$ref": "#/entities/VerificationPass" },
       "description": "Non-PII verification receipt readable by direct record ID for QR pass verification."
+    },
+    "/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/LiveContact" },
+      "description": "Department faculty and CR contacts synced live for authenticated admins."
+    },
+    "/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/LiveNote" },
+      "description": "Departmental admin notes synced live for authenticated admins."
+    },
+    "/workspaceConfig/{configId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Shared departmental branding and operational settings synced live for authenticated admins."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

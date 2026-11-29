@@ -26,7 +26,7 @@ import type {
   WorkspaceRole,
 } from '../types';
 import { computeDepartmentStats } from '../utils/deptLogic';
-import { GoogleSignInButton } from './GoogleSignInButton';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 
 interface HomeViewProps {
   forms: DeptForm[];
@@ -36,10 +36,8 @@ interface HomeViewProps {
   settings: DeptSettings;
   role?: WorkspaceRole;
   workspaceUser: { displayName: string | null; email: string | null; photoURL?: string | null } | null;
-  isSigningIn: boolean;
   isSyncingCloud?: boolean;
   lastCloudSyncLabel?: string | null;
-  onSignIn: () => void;
   onSignOut: () => void;
   onSyncCloud?: () => void;
   onNavigate: (tab: TabId) => void;
@@ -58,12 +56,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   contacts,
   notes,
   settings,
-  role = 'Admin',
   workspaceUser,
-  isSigningIn,
   isSyncingCloud = false,
   lastCloudSyncLabel = null,
-  onSignIn,
   onSignOut,
   onSyncCloud,
   onNavigate,
@@ -271,7 +266,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
           <div className="min-w-0">
             <p className="text-[13px] sm:text-sm font-semibold text-slate-900 truncate">CR Dispatch</p>
-            <p className="text-[11px] sm:text-xs text-slate-500 truncate">WhatsApp &amp; Chat</p>
+            <p className="text-[11px] sm:text-xs text-slate-500 truncate">WhatsApp &amp; Email</p>
           </div>
         </button>
       </section>
@@ -435,64 +430,51 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Right 4 Cols: Workspace Connection + Pinned Admin Notes */}
         <div className="lg:col-span-4 space-y-6">
-          {/* Firebase Cloud Account & Firestore Persistence */}
+          {/* Firebase Live Database & Admin Session */}
           <section className="rounded-[24px] bg-white border border-slate-200/90 p-5 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.05)]">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">Cloud Account &amp; Sync</h2>
+              <h2 className="text-base font-bold text-slate-900">Firebase Live Database</h2>
               <Cloud className="w-4 h-4 text-[var(--brand-primary)]" />
             </div>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Sign in with Google via Firebase Auth to sync forms and candidate records securely to Firestore.
+              Project <span className="font-mono-tabular font-semibold text-slate-700">{FIREBASE_PROJECT_ID}</span> · Forms, mobile submissions, contacts, and notes stream live across devices.
             </p>
-            <div className="mt-4">
-              {workspaceUser ? (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-3.5 flex items-center gap-3">
-                    {workspaceUser.photoURL ? (
-                      <img
-                        src={workspaceUser.photoURL}
-                        alt={workspaceUser.displayName || 'Signed in user'}
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-full border border-white shadow-xs shrink-0"
-                      />
-                    ) : (
-                      <CheckCircle2 className="w-5 h-5 text-[var(--brand-text-on-soft)] shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {workspaceUser.displayName || 'Connected Account'}
-                      </p>
-                      <p className="text-xs text-slate-600 truncate">{workspaceUser.email}</p>
-                      {lastCloudSyncLabel && (
-                        <p className="text-[10px] text-emerald-700 font-medium mt-0.5">
-                          Firestore synced · {lastCloudSyncLabel}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  {onSyncCloud && (
-                    <button
-                      type="button"
-                      disabled={isSyncingCloud}
-                      onClick={onSyncCloud}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-55 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                      {isSyncingCloud ? 'Syncing to Firestore…' : 'Sync Workspace to Firestore'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Sign Out
-                  </button>
+            <div className="mt-4 space-y-2.5">
+              <div className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-3.5 flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-[var(--brand-text-on-soft)] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 truncate">
+                    {workspaceUser?.displayName || settings.adminName || 'Admin Account'}
+                  </p>
+                  <p className="text-xs text-slate-600 truncate">
+                    {workspaceUser?.email || 'Firebase Authenticated'}
+                  </p>
+                  <p className="text-[10px] text-emerald-700 font-medium mt-0.5">
+                    {lastCloudSyncLabel
+                      ? `Live Firestore synced · ${lastCloudSyncLabel}`
+                      : 'Real-time Firestore listeners active'}
+                  </p>
                 </div>
-              ) : (
-                <GoogleSignInButton onClick={onSignIn} loading={isSigningIn} />
+              </div>
+              {onSyncCloud && (
+                <button
+                  type="button"
+                  disabled={isSyncingCloud}
+                  onClick={onSyncCloud}
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-55 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                  {isSyncingCloud ? 'Syncing to Firebase…' : 'Sync All to Firebase'}
+                </button>
               )}
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
             </div>
           </section>
 

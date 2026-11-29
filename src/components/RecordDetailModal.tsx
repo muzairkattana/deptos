@@ -19,18 +19,12 @@ import {
 } from 'lucide-react';
 import type { DeptForm, DeptSettings, FormRecord, RecordAttachment } from '../types';
 import {
-  buildVerificationMimeEmail,
   buildVerificationUrl,
   extractRecordEmail,
   getRecordVerificationCode,
 } from '../utils/deptLogic';
-import {
-  downloadEntryVerificationPdf,
-  generateEntryVerificationPdfBase64,
-} from '../services/exports';
-import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from '../services/workspaceAuth';
+import { downloadEntryVerificationPdf } from '../services/exports';
 import { readAndCompressImage } from '../utils/imageUpload';
-import { ConfirmDialog } from './ConfirmDialog';
 
 interface RecordDetailModalProps {
   open: boolean;
@@ -41,7 +35,6 @@ interface RecordDetailModalProps {
   onEdit: (record: FormRecord) => void;
   onUpdateRecord: (record: FormRecord) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
-  onRequestGoogleSignIn: () => void;
 }
 
 export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
@@ -53,7 +46,6 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   onEdit,
   onUpdateRecord,
   onToast,
-  onRequestGoogleSignIn,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -63,8 +55,6 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   const [recipientEmail, setRecipientEmail] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailNote, setEmailNote] = useState('');
-  const [confirmEmailOpen, setConfirmEmailOpen] = useState(false);
-  const [sendingEmail, setSendingEmail] = useState(false);
 
   // Image Upload & Lightbox state
   const [uploadKind, setUploadKind] = useState<RecordAttachment['kind']>('screenshot');
@@ -122,7 +112,6 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (confirmEmailOpen) return;
       if (previewImage) {
         setPreviewImage(null);
       } else {
@@ -131,7 +120,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, previewImage, confirmEmailOpen, onClose]);
+  }, [open, previewImage, onClose]);
 
   if (!open || !record || !form) return null;
 
@@ -193,67 +182,42 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     onToast('Removed image attachment from entry.', 'info');
   };
 
-  const handleRequestEmailSend = (e: React.FormEvent) => {
+  const handleOpenEmailClient = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = recipientEmail.trim();
     if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       onToast('Enter a valid recipient email address first.', 'warning');
       return;
     }
-    setConfirmEmailOpen(true);
-  };
+    const bodyLines = [
+      `Dear ${participantName},`,
+      '',
+      `Your registration for "${form.title}" (${settings.departmentName}, ${settings.universityName}) is recorded with status: ${record.status}.`,
+      '',
+      `Verification Code: ${verificationCode}`,
+      `Live Verification Pass Link: ${verificationUrl}`,
+      form.venue ? `Venue: ${form.venue}` : '',
+      '',
+      emailNote.trim(),
+      '',
+      `Regards,`,
+      `${settings.adminName}`,
+      `${settings.departmentName}`,
+    ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
-  const executeGmailSend = async () => {
-    setConfirmEmailOpen(false);
-    setSendingEmail(true);
-    try {
-      const token = getWorkspaceAccessToken();
-      if (!token) {
-        onRequestGoogleSignIn();
-        onToast('Sign in with Google to send verification emails via Gmail.', 'warning');
-        return;
-      }
+    const mailtoHref = `mailto:${encodeURIComponent(trimmed)}?subject=${encodeURIComponent(
+      emailSubject.trim() || `Verification Pass — ${form.title}`
+    )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
 
-      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-      const pdfBundle = await generateEntryVerificationPdfBase64(form, record, settings, origin);
+    window.location.href = mailtoHref;
 
-      const { rawBase64Url } = buildVerificationMimeEmail({
-        to: recipientEmail.trim(),
-        subject: emailSubject.trim() || `Verification Pass — ${form.title}`,
-        participantName,
-        eventTitle: form.title,
-        venue: form.venue,
-        deadline: form.deadline,
-        status: record.status,
-        verificationCode: pdfBundle.verificationCode,
-        verificationUrl: pdfBundle.verificationUrl,
-        departmentName: settings.departmentName,
-        universityName: settings.universityName,
-        coordinatorName: settings.adminName,
-        customNote: emailNote,
-        fieldRows: form.fields.map((f) => ({
-          label: f.label,
-          value: record.data[f.id] || '—',
-        })),
-        qrPngBase64: pdfBundle.qrDataUrl,
-        pdfBase64: pdfBundle.pdfBase64,
-        pdfFileName: pdfBundle.fileName,
-      });
-
-      await sendVerificationEmailViaGmail(rawBase64Url, token);
-
-      onUpdateRecord({
-        ...record,
-        verificationCode: pdfBundle.verificationCode,
-        lastEmailSentAt: new Date().toISOString(),
-        lastEmailRecipient: recipientEmail.trim(),
-      });
-      onToast(`Verification email with QR & PDF sent to ${recipientEmail.trim()}.`, 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to send verification email.', 'error');
-    } finally {
-      setSendingEmail(false);
-    }
+    onUpdateRecord({
+      ...record,
+      verificationCode,
+      lastEmailSentAt: new Date().toISOString(),
+      lastEmailRecipient: trimmed,
+    });
+    onToast(`Opened email draft for ${trimmed} with verification link.`, 'success');
   };
 
   return createPortal(
@@ -555,7 +519,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
             )}
           </section>
 
-          {/* 4. Send Verification Email with QR Code & Attached PDF via Gmail */}
+          {/* 4. Send Verification Pass via Email */}
           <section className="rounded-[24px] bg-white border border-slate-200/90 p-5 space-y-4 shadow-xs">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -564,10 +528,10 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Send Verification Email (QR Code + PDF Pass)
+                    Email Verification Pass Link
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Sends a formatted email via Gmail containing the scannable QR code inline and the complete official Verification PDF booklet attached.
+                    Opens your email app with the participant&apos;s verification code and live QR pass link pre-filled.
                   </p>
                 </div>
               </div>
@@ -583,7 +547,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleRequestEmailSend} className="space-y-3">
+            <form onSubmit={handleOpenEmailClient} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="verify-email-to" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -629,15 +593,14 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <p className="text-[11px] text-slate-500">
-                  Attachments included: <strong>Inline QR PNG</strong> + <strong>Verification Pass PDF</strong>
+                  Tip: Download the PDF pass above if you want to attach it to the email.
                 </p>
                 <button
                   type="submit"
-                  disabled={sendingEmail}
-                  className="min-h-[44px] px-5 py-2 rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
+                  className="min-h-[44px] px-5 py-2 rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
                 >
                   <Send className="w-4 h-4" />
-                  {sendingEmail ? 'Sending via Gmail…' : 'Send Verification Email'}
+                  Compose Email
                 </button>
               </div>
             </form>
@@ -678,16 +641,6 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
           </div>
         </div>
       )}
-
-      {/* Mandatory User Confirmation Dialog before sending Gmail */}
-      <ConfirmDialog
-        open={confirmEmailOpen}
-        title="Send Verification Email via Gmail?"
-        description={`This will send an official verification email to ${recipientEmail.trim()} containing the scannable QR code (${verificationCode}) and the attached PDF Verification Booklet for "${form.title}".`}
-        confirmLabel="Send Email"
-        onConfirm={executeGmailSend}
-        onCancel={() => setConfirmEmailOpen(false)}
-      />
     </div>,
     document.body
   );

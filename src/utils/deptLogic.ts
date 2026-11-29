@@ -179,7 +179,7 @@ export function formatAnnouncementPost(
   settings: DeptSettings,
   origin?: string
 ): string {
-  const link = form.googleFormUrl || buildShareableFormUrl(form.id, origin);
+  const link = buildShareableFormUrl(form.id, origin);
   const template = form.announcements?.[tone];
   if (template) {
     let output = template.replace(/\{\{FORM_URL\}\}/g, link);

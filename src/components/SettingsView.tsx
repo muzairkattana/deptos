@@ -1,34 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Check,
-  CloudUpload,
-  Code2,
-  Copy,
+  CheckCircle2,
+  Cloud,
   Download,
   Fingerprint,
-  Globe,
   KeyRound,
   Lock,
+  LogOut,
   Palette,
+  RefreshCw,
   RotateCcw,
   Shield,
   ShieldCheck,
   Sliders,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   DeptSettings,
-  ExternalConnectorType,
   TabId,
 } from '../types';
 import {
   DEFAULT_DEPARTMENT_LOGO_PATH,
   DEFAULT_UNIVERSITY_LOGO_PATH,
 } from '../data/seedData';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 import { useBranding } from '../context/BrandingContext';
-import { getAppsScriptTemplate } from '../utils/deptLogic';
 import {
   checkBiometricSupport,
   enrollBiometricLock,
@@ -41,15 +38,13 @@ import {
   type BiometricSupportInfo,
 } from '../utils/appLock';
 import { ConfirmDialog } from './ConfirmDialog';
-import { GoogleSignInButton } from './GoogleSignInButton';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 
 interface SettingsViewProps {
   settings: DeptSettings;
   workspaceUser: { displayName: string | null; email: string | null } | null;
-  isSigningIn: boolean;
+  lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
-  onSignIn: () => void;
   onSignOut: () => void;
   onSyncCloudSnapshot: () => Promise<void>;
   onExportBackup: () => void;
@@ -71,9 +66,8 @@ const ACCENT_PRESETS = [
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   workspaceUser,
-  isSigningIn,
+  lastCloudSyncLabel = null,
   onUpdateSettings,
-  onSignIn,
   onSignOut,
   onSyncCloudSnapshot,
   onExportBackup,
@@ -94,10 +88,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useBranding();
   const readOnly = false;
 
-  const [scriptModalOpen, setScriptModalOpen] = useState(false);
-  const [copiedScript, setCopiedScript] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-  const [testingConnector, setTestingConnector] = useState(false);
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
 
   // Self-configured PIN & Biometric Lock state
@@ -208,57 +199,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
     reader.readAsText(file);
     e.target.value = '';
-  };
-
-  const handleCopyScript = async () => {
-    try {
-      await navigator.clipboard.writeText(getAppsScriptTemplate(settings));
-      setCopiedScript(true);
-      onToast('Copied Universal Google Apps Script backend code.', 'success');
-      setTimeout(() => setCopiedScript(false), 1800);
-    } catch {
-      onToast('Unable to access clipboard.', 'error');
-    }
-  };
-
-  const handleTestConnector = async () => {
-    setTestingConnector(true);
-    try {
-      if (settings.appsScriptUrl?.trim()) {
-        const res = await fetch('/api/apps-script-proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            webhookUrl: settings.appsScriptUrl.trim(),
-            payload: { action: 'ping' },
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Apps Script ping failed.');
-        onToast('Universal Google Apps Script backend responded OK!', 'success');
-        return;
-      }
-      if (settings.externalConnectorType !== 'none' && settings.externalEndpointUrl?.trim()) {
-        const res = await fetch('/api/connector-proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            endpointUrl: settings.externalEndpointUrl.trim(),
-            authHeader: settings.externalAuthHeader || undefined,
-            payload: { event: 'ping', organization: settings.universityName },
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'External endpoint test failed.');
-        onToast('External backend connector responded successfully!', 'success');
-        return;
-      }
-      onToast('Paste an Apps Script URL or External HTTPS Endpoint first.', 'warning');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Connection test failed.', 'error');
-    } finally {
-      setTestingConnector(false);
-    }
   };
 
   const handleSavePin = async (e: React.FormEvent) => {
@@ -809,172 +749,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* 2. Universal Backend & Workspace Connector */}
+      {/* 2. Firebase Live Database & Admin Session */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
         <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Globe className="w-4 h-4 text-[var(--brand-primary)]" />
-              2. Universal Backend &amp; Workspace Connector
+              <Cloud className="w-4 h-4 text-[var(--brand-primary)]" />
+              2. Firebase Live Database &amp; Admin Session
             </h2>
             <p className="text-xs text-slate-500">
-              Any organization can connect their own Google Workspace, Google Apps Script Web App, or External REST/Firebase/Supabase backend.
+              All forms, live mobile submissions, contacts, notes, and department branding sync directly with Firebase Firestore.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setScriptModalOpen(true)}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            Copy Universal Google Apps Script Backend Code
-          </button>
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-mono-tabular font-bold text-emerald-700">
+            Project: {FIREBASE_PROJECT_ID}
+          </span>
         </div>
 
-        {/* Google Workspace OAuth */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200 p-4">
-          <div>
-            <p className="text-sm font-semibold text-slate-900">Google Workspace OAuth</p>
-            <p className="text-xs text-slate-500">
-              {workspaceUser
-                ? `Connected as ${workspaceUser.email}`
-                : 'Connect your organization Google account for live Forms, Sheets, Drive, Gmail certificates & Contacts'}
-            </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-[var(--brand-soft-bg)]/60 border border-[var(--brand-border)] p-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <CheckCircle2 className="w-5 h-5 text-[var(--brand-primary)] shrink-0" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 truncate">
+                {workspaceUser?.email || 'Authenticated Admin'}
+              </p>
+              <p className="text-xs text-slate-600">
+                {lastCloudSyncLabel
+                  ? `Real-time Firestore active · Last synced ${lastCloudSyncLabel}`
+                  : 'Real-time Firestore listeners active across all devices'}
+              </p>
+            </div>
           </div>
-          {workspaceUser ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={readOnly || syncingSnapshot}
+              onClick={async () => {
+                setSyncingSnapshot(true);
+                try {
+                  await onSyncCloudSnapshot();
+                } finally {
+                  setSyncingSnapshot(false);
+                }
+              }}
+              className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingSnapshot ? 'animate-spin' : ''}`} />
+              {syncingSnapshot ? 'Syncing to Firebase…' : 'Sync All to Firebase'}
+            </button>
             <button
               type="button"
               onClick={onSignOut}
-              className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
             >
-              Disconnect Google
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
             </button>
-          ) : (
-            <GoogleSignInButton onClick={onSignIn} loading={isSigningIn} />
-          )}
-        </div>
-
-        {/* Universal Google Apps Script URL */}
-        <div className="space-y-2">
-          <label htmlFor="set-apps-script" className="block text-xs font-semibold text-slate-700">
-            Organization Google Apps Script Web App URL (Free 2-Minute Cloud Backend)
-          </label>
-          <input
-            id="set-apps-script"
-            type="url"
-            disabled={readOnly}
-            value={settings.appsScriptUrl}
-            onChange={(e) => onUpdateSettings({ appsScriptUrl: e.target.value })}
-            placeholder="https://script.google.com/macros/s/…/exec"
-            className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-xs font-mono-tabular text-slate-900"
-          />
-        </div>
-
-        {/* External API / Firebase / Supabase Connector */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1">
-          <div>
-            <label htmlFor="set-ext-type" className="block text-xs font-semibold text-slate-700 mb-1">
-              External Cloud Connector
-            </label>
-            <select
-              id="set-ext-type"
-              disabled={readOnly}
-              value={settings.externalConnectorType || 'none'}
-              onChange={(e) =>
-                onUpdateSettings({ externalConnectorType: e.target.value as ExternalConnectorType })
-              }
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="none">Local IndexedDB Only</option>
-              <option value="apps_script">Google Apps Script Bridge</option>
-              <option value="webhook">Custom HTTPS Webhook / API</option>
-              <option value="firebase_rest">Firebase REST Endpoint</option>
-              <option value="supabase_rest">Supabase REST Endpoint</option>
-            </select>
           </div>
-          <div className="sm:col-span-2">
-            <label htmlFor="set-ext-url" className="block text-xs font-semibold text-slate-700 mb-1">
-              External Endpoint URL (HTTPS only)
-            </label>
-            <input
-              id="set-ext-url"
-              type="url"
-              disabled={readOnly || settings.externalConnectorType === 'none'}
-              value={settings.externalEndpointUrl || ''}
-              onChange={(e) => onUpdateSettings({ externalEndpointUrl: e.target.value })}
-              placeholder="https://your-project.supabase.co/rest/v1/workspaces"
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-xs font-mono-tabular text-slate-900 disabled:bg-slate-50"
-            />
-          </div>
-        </div>
-
-        {settings.externalConnectorType !== 'none' && settings.externalConnectorType !== 'apps_script' && (
-          <div>
-            <label htmlFor="set-ext-auth" className="block text-xs font-semibold text-slate-700 mb-1">
-              Optional Authorization Header (e.g., Bearer token or API Key)
-            </label>
-            <input
-              id="set-ext-auth"
-              type="password"
-              disabled={readOnly}
-              value={settings.externalAuthHeader || ''}
-              onChange={(e) => onUpdateSettings({ externalAuthHeader: e.target.value })}
-              placeholder="Bearer eyJhbGciOi..."
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-xs font-mono-tabular text-slate-900"
-            />
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={testingConnector}
-            onClick={handleTestConnector}
-            className="min-h-[40px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
-          >
-            {testingConnector ? 'Testing…' : 'Test Connector'}
-          </button>
-          <button
-            type="button"
-            disabled={readOnly || syncingSnapshot}
-            onClick={async () => {
-              setSyncingSnapshot(true);
-              try {
-                await onSyncCloudSnapshot();
-              } finally {
-                setSyncingSnapshot(false);
-              }
-            }}
-            className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <CloudUpload className="w-4 h-4" />
-            {syncingSnapshot ? 'Syncing Snapshot…' : 'Sync Workspace Snapshot to Cloud'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-          {[
-            { key: 'enableContactsSync', label: 'Google Contacts Directory Sync' },
-            { key: 'enableChatDispatch', label: 'Google Chat Announcement Dispatch' },
-            { key: 'enableDriveAutoBackup', label: 'Prompt Drive Archive on PDF Export' },
-          ].map((item) => {
-            const checked = Boolean(settings[item.key as keyof DeptSettings]);
-            return (
-              <label
-                key={item.key}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-4 py-3 cursor-pointer hover:bg-slate-50"
-              >
-                <span className="text-xs font-medium text-slate-800">{item.label}</span>
-                <input
-                  type="checkbox"
-                  disabled={readOnly}
-                  checked={checked}
-                  onChange={(e) => onUpdateSettings({ [item.key]: e.target.checked })}
-                  className="w-4 h-4 accent-[var(--brand-primary)]"
-                />
-              </label>
-            );
-          })}
         </div>
       </section>
 
@@ -990,7 +821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               3. App Lock — PIN &amp; Fingerprint Biometric Security
             </h2>
             <p className="text-xs text-slate-500">
-              No accounts or logins needed. Open the app instantly, or protect it yourself with a private PIN and device Fingerprint / Face ID.
+              Optionally add an extra device-local PIN or Fingerprint / Face ID screen lock on top of your Firebase admin session.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1250,7 +1081,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900"
           />
           <p className="text-[11px] text-slate-500 mt-1">
-            Automatically appended to WhatsApp, Email, and Google Chat announcements generated for your forms.
+            Automatically appended to WhatsApp and Email announcements generated for your live Firebase forms.
           </p>
         </div>
       </section>
@@ -1355,57 +1186,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
-
-      {/* Universal Google Apps Script Backend Code Modal */}
-      {scriptModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="apps-script-modal-title"
-        >
-          <div className="w-full sm:max-w-2xl max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
-              <div>
-                <h3 id="apps-script-modal-title" className="text-base font-bold text-slate-900">
-                  Universal Google Apps Script Backend Code
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Open script.google.com → Paste code → Deploy → Web App (Execute as Me, Access: Anyone) → Paste URL in Settings.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setScriptModalOpen(false)}
-                aria-label="Close Apps Script modal"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="overflow-y-auto p-5 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed">
-              <pre className="whitespace-pre-wrap break-words">{getAppsScriptTemplate(settings)}</pre>
-            </div>
-            <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setScriptModalOpen(false)}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyScript}
-                className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                {copiedScript ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                {copiedScript ? 'Copied Code' : 'Copy Universal Backend Code'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <ConfirmDialog
         open={confirmClearOpen}

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Award,
   CheckCircle2,
-  CloudUpload,
   Download,
   Edit3,
   Eye,
@@ -34,7 +33,6 @@ import {
   filterAndSortRecords,
   validateRecordInput,
 } from '../utils/deptLogic';
-import { getWorkspaceAccessToken, syncFormToGoogleSheet } from '../services/workspaceAuth';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
 import {
   createDefaultCertificateConfig,
@@ -54,12 +52,8 @@ interface RecordsViewProps {
   selectedFormId: string;
   settings: DeptSettings;
   role?: WorkspaceRole;
-  workspaceUser?: { displayName: string | null; email: string | null } | null;
-  isPullingResponses?: boolean;
-  onPullResponses?: (
-    formId?: string,
-    opts?: { includeGoogle?: boolean; interactive?: boolean }
-  ) => Promise<{ addedCount: number; mergedRecords: FormRecord[] }>;
+  isSyncingCloud?: boolean;
+  onSyncCloud?: () => void;
   externalFilter?: ExternalRecordFilter | null;
   onClearExternalFilter?: () => void;
   focusRecordId?: string | null;
@@ -74,10 +68,8 @@ interface RecordsViewProps {
   ) => void;
   onUpdateRecord: (record: FormRecord) => void;
   onDeleteRecords: (recordIds: string[]) => void;
-  onUpdateForm: (form: DeptForm) => void;
   onOpenExport: (formId: string) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
-  onRequestGoogleSignIn: () => void;
 }
 
 export const RecordsView: React.FC<RecordsViewProps> = ({
@@ -86,9 +78,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   selectedFormId,
   settings,
   role = 'Admin',
-  workspaceUser = null,
-  isPullingResponses = false,
-  onPullResponses,
+  isSyncingCloud = false,
+  onSyncCloud,
   externalFilter,
   onClearExternalFilter,
   focusRecordId,
@@ -97,10 +88,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   onAddRecord,
   onUpdateRecord,
   onDeleteRecords,
-  onUpdateForm,
   onOpenExport,
   onToast,
-  onRequestGoogleSignIn,
 }) => {
   const readOnly = role === 'Viewer';
   const [viewMode, setViewMode] = useState<'cards' | 'table'>(() =>
@@ -138,8 +127,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   // Confirmations
   const [deleteTargetIds, setDeleteTargetIds] = useState<string[] | null>(null);
-  const [confirmSheetSync, setConfirmSheetSync] = useState(false);
-  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
 
   const activeForm = forms.find((f) => f.id === selectedFormId) || forms[0] || null;
 
@@ -348,48 +335,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         status: draftStatus,
         notes: draftNotes,
         attachments: draftAttachments,
-        syncState: activeForm.googleSheetId ? 'Sync Pending' : 'Local Only',
+        syncState: 'Synced',
       });
-      onToast('Record updated and saved.', 'success');
+      onToast('Record updated live in Firebase.', 'success');
     } else {
       onAddRecord(activeForm.id, draftData, draftStatus, draftNotes, draftAttachments);
-      onToast('New record added to sheet.', 'success');
+      onToast('New record saved live to Firebase.', 'success');
     }
     setDrawerOpen(false);
-  };
-
-  const executeSheetSync = async () => {
-    setConfirmSheetSync(false);
-    if (!activeForm) return;
-    setIsSyncingSheet(true);
-    try {
-      const token = getWorkspaceAccessToken();
-      if (!token) {
-        onRequestGoogleSignIn();
-        onToast('Sign in with Google Workspace to sync this table directly to Google Sheets.', 'warning');
-        return;
-      }
-      // Pull any newly submitted Google Form / cross-account entries FIRST so we never overwrite them
-      let recordsToPush = formRecords;
-      if (onPullResponses) {
-        const pulled = await onPullResponses(activeForm.id, {
-          includeGoogle: true,
-          interactive: false,
-        });
-        recordsToPush = pulled.mergedRecords.filter((r) => r.formId === activeForm.id);
-      }
-      const synced = await syncFormToGoogleSheet(activeForm, recordsToPush, token);
-      onUpdateForm({
-        ...activeForm,
-        googleSheetId: synced.spreadsheetId,
-        googleSheetUrl: synced.spreadsheetUrl,
-      });
-      onToast(`Synced ${recordsToPush.length} record(s) to Google Sheets.`, 'success');
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Google Sheets sync failed.', 'error');
-    } finally {
-      setIsSyncingSheet(false);
-    }
   };
 
   const toggleSelectId = (id: string) => {
@@ -418,7 +371,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               Records &amp; Sheet Manager
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Full CRUD control · <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> total entries
+              Live Firebase Database · <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> total entries
             </p>
           </div>
           {forms.length > 0 && (
@@ -520,30 +473,18 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               Export &amp; Report
             </button>
 
-            {onPullResponses && (
+            {onSyncCloud && (
               <button
                 type="button"
-                data-testid="pull-responses-btn"
-                onClick={() =>
-                  onPullResponses(activeForm?.id, { includeGoogle: true, interactive: true })
-                }
-                disabled={!activeForm || isPullingResponses}
+                data-testid="sync-live-db-btn"
+                onClick={onSyncCloud}
+                disabled={isSyncingCloud}
                 className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
               >
-                <RefreshCw className={`w-4 h-4 ${isPullingResponses ? 'animate-spin' : ''}`} />
-                {isPullingResponses ? 'Pulling…' : 'Pull Responses'}
+                <RefreshCw className={`w-4 h-4 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setConfirmSheetSync(true)}
-              disabled={readOnly || !activeForm || isSyncingSheet}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <CloudUpload className="w-4 h-4" />
-              {isSyncingSheet ? 'Syncing…' : 'Sync Sheet'}
-            </button>
 
             <button
               type="button"
@@ -556,21 +497,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </button>
           </div>
         </div>
-
-        {activeForm?.googleFormId && !workspaceUser && !settings.appsScriptUrl && (
-          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
-            <span>
-              This form is linked to a live Google Form. Sign in with the Google account that created it to pull responses submitted from other accounts.
-            </span>
-            <button
-              type="button"
-              onClick={onRequestGoogleSignIn}
-              className="min-h-[34px] px-3 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
-            >
-              Connect Google &amp; Pull
-            </button>
-          </div>
-        )}
 
         {/* Search & Filter Controls */}
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-2.5 pt-2 border-t border-slate-100">
@@ -1301,7 +1227,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         </div>
       )}
 
-      {/* Full Entry Detail, Verification QR Code, PDF Booklet & Gmail Dispatch Modal */}
+      {/* Full Entry Detail, Verification QR Code & PDF Booklet Modal */}
       <RecordDetailModal
         open={detailRecordId !== null}
         form={activeForm}
@@ -1311,7 +1237,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         onEdit={(rec) => openEditDrawer(rec)}
         onUpdateRecord={onUpdateRecord}
         onToast={onToast}
-        onRequestGoogleSignIn={onRequestGoogleSignIn}
       />
 
       {/* Shareable Candidate QR Code Modal */}
@@ -1372,15 +1297,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           setDeleteTargetIds(null);
         }}
         onCancel={() => setDeleteTargetIds(null)}
-      />
-
-      <ConfirmDialog
-        open={confirmSheetSync}
-        title="Update Linked Google Sheet?"
-        description={`This will write all ${formRecords.length} record(s) from "${activeForm?.title ?? ''}" to your Google Sheets spreadsheet.`}
-        confirmLabel="Sync to Sheets"
-        onConfirm={executeSheetSync}
-        onCancel={() => setConfirmSheetSync(false)}
       />
     </div>
   );

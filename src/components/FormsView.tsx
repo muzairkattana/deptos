@@ -10,7 +10,6 @@ import {
   Copy,
   ExternalLink,
   Eye,
-  Globe,
   Link2,
   Lock,
   PauseCircle,
@@ -43,25 +42,18 @@ import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
-import {
-  createLiveGoogleForm,
-  getWorkspaceAccessToken,
-  syncFormToGoogleSheet,
-} from '../services/workspaceAuth';
 import { parseFormPromptLocally } from '../utils/smartFormParser';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { RecordDetailModal } from './RecordDetailModal';
-import { GoogleFormsHubPanel } from './GoogleFormsHubPanel';
 
 export type FormsLaunchTab =
   | 'preview'
   | 'responses'
   | 'announcement'
   | 'editor'
-  | 'certificates'
-  | 'sync';
+  | 'certificates';
 
 interface FormsViewProps {
   forms: DeptForm[];
@@ -72,22 +64,16 @@ interface FormsViewProps {
   role?: WorkspaceRole;
   initialLaunchTab?: FormsLaunchTab;
   launchTabTrigger?: number;
-  isPullingResponses?: boolean;
-  onPullResponses?: (
-    formId?: string,
-    opts?: { includeGoogle?: boolean; interactive?: boolean }
-  ) => Promise<{ addedCount: number; mergedRecords: FormRecord[] }>;
+  isSyncingCloud?: boolean;
+  onSyncCloud?: () => void;
   onSelectForm: (formId: string) => void;
   onAddForm: (form: DeptForm) => void;
   onUpdateForm: (form: DeptForm) => void;
   onDeleteForm: (formId: string) => void;
   onSubmitRecord: (formId: string, data: Record<string, string>) => FormRecord | void;
-  onMergeRecords?: (incoming: FormRecord[]) => number;
   onUpdateRecord: (record: FormRecord) => void;
-  onDeleteRecords?: (recordIds: string[]) => void;
   onOpenRecordsForForm: (formId: string) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
-  onRequestGoogleSignIn: () => void;
 }
 
 const QUICK_FORM_TEMPLATES: Array<{ label: string; spec: string }> = [
@@ -130,19 +116,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
   role = 'Admin',
   initialLaunchTab,
   launchTabTrigger,
-  isPullingResponses = false,
-  onPullResponses,
+  isSyncingCloud = false,
+  onSyncCloud,
   onSelectForm,
   onAddForm,
   onUpdateForm,
   onDeleteForm,
   onSubmitRecord,
-  onMergeRecords,
   onUpdateRecord,
-  onDeleteRecords,
   onOpenRecordsForForm,
   onToast,
-  onRequestGoogleSignIn,
 }) => {
   const readOnly = role === 'Viewer';
   const [quickSpec, setQuickSpec] = useState('');
@@ -159,9 +142,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
 
-  // Workspace sync / delete confirmations
-  const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
-  const [isSyncingWorkspace, setIsSyncingWorkspace] = useState(false);
+  // Delete confirmation
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const launchCardRef = useRef<HTMLElement | null>(null);
@@ -203,21 +184,21 @@ export const FormsView: React.FC<FormsViewProps> = ({
     setPreviewValues({});
     setPreviewErrors({});
     setAnnouncementDraft(formatAnnouncementPost(activeForm, tone, settings, window.location.origin));
-  }, [activeForm?.id, activeForm?.googleFormUrl, tone, settings]);
+  }, [activeForm?.id, tone, settings]);
 
   useEffect(() => {
     if (!shareUrl) {
       setQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(activeForm?.googleFormUrl || shareUrl, {
+    QRCode.toDataURL(shareUrl, {
       width: 220,
       margin: 1,
       color: { dark: '#0F172A', light: '#FFFFFF' },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
-  }, [shareUrl, activeForm?.googleFormUrl]);
+  }, [shareUrl]);
 
   const handleCopy = async (text: string, key: string, label: string) => {
     try {
@@ -408,91 +389,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
     });
   };
 
-  const executeGoogleWorkspaceSync = async () => {
-    setConfirmSyncOpen(false);
-    if (!activeForm) return;
-    setIsSyncingWorkspace(true);
-    try {
-      const token = getWorkspaceAccessToken();
-      const formRecords = records.filter((r) => r.formId === activeForm.id);
-
-      if (token) {
-        let googleFormId = activeForm.googleFormId;
-        let googleFormUrl = activeForm.googleFormUrl;
-
-        if (!googleFormId) {
-          const createdForm = await createLiveGoogleForm(activeForm, token);
-          googleFormId = createdForm.formId;
-          googleFormUrl = createdForm.responderUri;
-        }
-
-        // Pull any responses submitted on the Google Form or public link before pushing to Sheet
-        let latestRecords = formRecords;
-        if (onPullResponses && activeForm.googleFormId) {
-          const pulled = await onPullResponses(activeForm.id, {
-            includeGoogle: true,
-            interactive: false,
-          });
-          latestRecords = pulled.mergedRecords.filter((r) => r.formId === activeForm.id);
-        }
-
-        const syncedSheet = await syncFormToGoogleSheet(activeForm, latestRecords, token);
-
-        onUpdateForm({
-          ...activeForm,
-          googleFormId,
-          googleFormUrl,
-          googleSheetId: syncedSheet.spreadsheetId,
-          googleSheetUrl: syncedSheet.spreadsheetUrl,
-        });
-        onToast('Synced to live Google Form & Google Sheet!', 'success');
-        return;
-      }
-
-      if (settings.appsScriptUrl) {
-        const res = await fetch('/api/apps-script-proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            webhookUrl: settings.appsScriptUrl,
-            payload: {
-              action: 'createFormAndSheet',
-              title: activeForm.title,
-              description: activeForm.description,
-              fields: activeForm.fields,
-            },
-          }),
-        });
-        const result = await res.json();
-        if (!res.ok || !result?.data?.ok) {
-          throw new Error(result?.error || result?.data?.error || 'Apps Script sync failed.');
-        }
-        onUpdateForm({
-          ...activeForm,
-          googleFormId: result.data.googleFormId,
-          googleFormUrl: result.data.googleFormUrl,
-          googleSheetId: result.data.googleSheetId,
-          googleSheetUrl: result.data.googleSheetUrl,
-        });
-        onToast('Published Google Form & Sheet via Apps Script webhook!', 'success');
-        return;
-      }
-
-      onRequestGoogleSignIn();
-      onToast('Sign in with Google Workspace, or paste your popup-free Apps Script Web App URL in Settings (recommended on mobile phones).', 'warning');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Forms/Sheets sync failed.';
-      onToast(
-        /popup|blocked/i.test(msg)
-          ? 'Mobile browser blocked the Google sign-in popup. Paste your Organization Apps Script URL in Settings for popup-free mobile sync.'
-          : msg,
-        'error'
-      );
-    } finally {
-      setIsSyncingWorkspace(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Departmental Form Studio & Quick Builder */}
@@ -503,25 +399,21 @@ export const FormsView: React.FC<FormsViewProps> = ({
               Form Studio &amp; Quick Builder
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Launch a ready-made departmental template, list your fields for instant creation, or build a custom form manually.
+              Build live Firebase registration forms — every mobile or online submission streams straight into your dashboard in real time.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-            <button
-              type="button"
-              data-testid="open-google-forms-hub-btn"
-              onClick={() => {
-                setLaunchTab('sync');
-                setTimeout(
-                  () => launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-                  60
-                );
-              }}
-              className="min-h-[42px] px-4 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Globe className="w-4 h-4 text-[var(--brand-primary)]" />
-              Google Forms &amp; Scraper
-            </button>
+            {onSyncCloud && (
+              <button
+                type="button"
+                disabled={isSyncingCloud}
+                onClick={onSyncCloud}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 text-[var(--brand-primary)] ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                {isSyncingCloud ? 'Syncing Live DB…' : 'Sync Live DB'}
+              </button>
+            )}
             <button
               type="button"
               data-testid="create-manual-form-btn"
@@ -723,13 +615,11 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    handleCopy(activeForm.googleFormUrl || shareUrl, 'link', 'public form link')
-                  }
+                  onClick={() => handleCopy(shareUrl, 'link', 'live form link')}
                   className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600" /> : <Link2 className="w-4 h-4" />}
-                  Copy Link
+                  Copy Live Link
                 </button>
                 <a
                   href={shareUrl}
@@ -754,7 +644,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 { id: 'announcement', label: 'Group Announcement' },
                 { id: 'editor', label: 'Schema & Limits' },
                 { id: 'certificates', label: 'Certificates' },
-                { id: 'sync', label: 'Google Forms & Sheets' },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -906,10 +795,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                     <QrCode className="w-4 h-4 text-[var(--dept-accent)]" />
-                    Public Form QR Code
+                    Live Firebase Form QR Code
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    Share this link or QR so candidates can submit entries straight into the live table below.
+                    Share this link or QR code — submissions from any phone or browser appear live below automatically.
                   </p>
                 </div>
 
@@ -929,28 +818,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
                 <div className="w-full space-y-2">
                   <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-[11px] font-mono-tabular text-slate-600 truncate">
-                    {activeForm.googleFormUrl || shareUrl}
+                    {shareUrl}
                   </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      handleCopy(activeForm.googleFormUrl || shareUrl, 'qr-link', 'form URL')
-                    }
+                    onClick={() => handleCopy(shareUrl, 'qr-link', 'live form URL')}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-[var(--dept-accent)] text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    {activeForm.googleFormUrl ? 'Copy Google Form Link' : 'Copy Shareable Link'}
+                    Copy Live Shareable Link
                   </button>
-                  {activeForm.googleFormUrl && (
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(shareUrl, 'direct-link', 'direct app form link')}
-                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[11px] font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      Copy Built-in Direct Form Link
-                    </button>
-                  )}
                 </div>
               </div>
               </div>
@@ -968,21 +845,19 @@ export const FormsView: React.FC<FormsViewProps> = ({
                       <span className="font-mono-tabular">{activeFormRecords.length}</span>)
                     </h3>
                     <p className="text-xs text-slate-600">
-                      Every entry submitted above or via the public candidate link appears here immediately.
+                      Connected to Firebase Firestore — mobile and online submissions stream here live.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {onPullResponses && (
+                    {onSyncCloud && (
                       <button
                         type="button"
-                        onClick={() =>
-                          onPullResponses(activeForm.id, { includeGoogle: true, interactive: true })
-                        }
-                        disabled={isPullingResponses}
+                        onClick={onSyncCloud}
+                        disabled={isSyncingCloud}
                         className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isPullingResponses ? 'animate-spin' : ''}`} />
-                        {isPullingResponses ? 'Refreshing…' : 'Pull New Entries'}
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                        {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
                       </button>
                     )}
                     <button
@@ -1143,17 +1018,15 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {onPullResponses && (
+                  {onSyncCloud && (
                     <button
                       type="button"
-                      onClick={() =>
-                        onPullResponses(activeForm.id, { includeGoogle: true, interactive: true })
-                      }
-                      disabled={isPullingResponses}
+                      onClick={onSyncCloud}
+                      disabled={isSyncingCloud}
                       className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isPullingResponses ? 'animate-spin' : ''}`} />
-                      {isPullingResponses ? 'Pulling…' : 'Pull New Entries'}
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                      {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
                     </button>
                   )}
                   <button
@@ -1650,55 +1523,20 @@ export const FormsView: React.FC<FormsViewProps> = ({
               onToast={onToast}
             />
           )}
-
-          {/* Tab 5: Google Forms Creator, Scraper & Full Response Manager */}
-          {launchTab === 'sync' && (
-            <GoogleFormsHubPanel
-              activeForm={activeForm}
-              formRecords={activeFormRecords}
-              settings={settings}
-              readOnly={readOnly}
-              isSyncingWorkspace={isSyncingWorkspace}
-              isPullingResponses={isPullingResponses}
-              onRequestPublishSync={() => setConfirmSyncOpen(true)}
-              onPullResponses={onPullResponses}
-              onAddForm={onAddForm}
-              onUpdateForm={onUpdateForm}
-              onMergeRecords={onMergeRecords || (() => 0)}
-              onUpdateRecord={onUpdateRecord}
-              onDeleteRecords={onDeleteRecords}
-              onOpenRecordDetail={setDetailRecordId}
-              onOpenRecordCert={setCertPreviewRecordId}
-              onOpenFullRecords={onOpenRecordsForForm}
-              onRequestGoogleSignIn={onRequestGoogleSignIn}
-              onToast={onToast}
-            />
-          )}
         </section>
       ) : (
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
           <p className="text-sm font-semibold text-slate-800">No forms available</p>
           <p className="text-xs text-slate-500 mt-1">
-            Use a departmental template above, scrape a Google Form link, or create a blank form.
+            Use a departmental template above or click Create Blank Form to publish a live Firebase form.
           </p>
         </div>
       )}
 
       <ConfirmDialog
-        open={confirmSyncOpen}
-        title="Publish & Sync to Google Workspace?"
-        description={`This will create/update a live Google Form and write ${
-          activeForm ? records.filter((r) => r.formId === activeForm.id).length : 0
-        } record(s) to a linked Google Sheet for "${activeForm?.title ?? ''}".`}
-        confirmLabel="Publish & Sync"
-        onConfirm={executeGoogleWorkspaceSync}
-        onCancel={() => setConfirmSyncOpen(false)}
-      />
-
-      <ConfirmDialog
         open={confirmDeleteOpen}
         title="Delete Departmental Form?"
-        description={`Deleting "${activeForm?.title ?? ''}" will permanently remove this form schema and its linked local records.`}
+        description={`Deleting "${activeForm?.title ?? ''}" will permanently remove this form and its submissions from your live Firebase database.`}
         confirmLabel="Delete Form"
         destructive
         onConfirm={() => {
@@ -1720,7 +1558,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
         }}
         onUpdateRecord={onUpdateRecord}
         onToast={onToast}
-        onRequestGoogleSignIn={onRequestGoogleSignIn}
       />
 
       <CertificatePreviewModal

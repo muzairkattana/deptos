@@ -42,6 +42,7 @@ import { createDemoWorkspaceData, DEFAULT_SETTINGS, DEMO_WORKSPACE_ID } from './
 import { OrgDB } from './services/orgDb';
 import { BrandingProvider } from './context/BrandingContext';
 import { useFirebase } from './context/FirebaseContext';
+import type { GoogleSignInOptions } from './firebase';
 import { syncUserProfileToFirestore, syncWorkspaceToFirestore } from './services/firestoreSync';
 import {
   getRecordVerificationCode,
@@ -66,7 +67,6 @@ import {
   fetchLiveGoogleFormResponses,
   getWorkspaceAccessToken,
   initWorkspaceAuth,
-  signInWithGoogleWorkspace,
   signOutWorkspace,
 } from './services/workspaceAuth';
 import {
@@ -83,6 +83,7 @@ import { ToolsView, type ToolSubTab } from './components/ToolsView';
 import { SettingsView } from './components/SettingsView';
 import { ExportSheet } from './components/ExportSheet';
 import { PinLockOverlay } from './components/PinLockOverlay';
+import { SignInGate } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
@@ -125,14 +126,21 @@ export default function App() {
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
 
-  // Firebase Auth & Firestore Cloud Sync
+  // Firebase Auth, Google Workspace OAuth & Firestore Cloud Sync
   const {
     firebaseUser,
     authReady: firebaseAuthReady,
     isSigningIn: isFirebaseSigningIn,
+    authError: firebaseAuthError,
+    hasWorkspaceToken,
+    rememberedAccount,
     signInWithGoogle: firebaseSignInWithGoogle,
     signOut: firebaseSignOut,
+    forgetRememberedAccount,
   } = useFirebase();
+  const [offlinePreviewEntered, setOfflinePreviewEntered] = useState<boolean>(
+    () => new URLSearchParams(window.location.search).get('autostart') === '1'
+  );
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
 
@@ -178,6 +186,12 @@ export default function App() {
   } | null>(null);
   const [isPullingResponses, setIsPullingResponses] = useState(false);
   const lastAutoPullRef = useRef<number>(0);
+  const pullResponsesRef = useRef<
+    ((
+      targetFormId?: string,
+      opts?: { includeGoogle?: boolean; interactive?: boolean }
+    ) => Promise<{ addedCount: number; mergedRecords: FormRecord[] }>) | null
+  >(null);
   const recordsRef = useRef<FormRecord[]>(records);
   const formsRef = useRef<DeptForm[]>(forms);
   recordsRef.current = records;
@@ -562,51 +576,90 @@ export default function App() {
     }
   }, [firebaseUser, settings.departmentName, settings.universityName, showToast]);
 
-  const handleFirebaseGoogleSignIn = useCallback(async () => {
-    try {
-      const user = await firebaseSignInWithGoogle();
-      if (user) {
-        showToast(`Signed in as ${user.displayName || user.email}. Syncing to Firestore…`, 'success');
-        await syncUserProfileToFirestore(user, settings.departmentName, settings.universityName);
-        const result = await syncWorkspaceToFirestore(user, formsRef.current, recordsRef.current);
-        setLastFirestoreSyncLabel(
-          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        );
-        showToast(
-          `Cloud database connected (${result.formsSynced} forms, ${result.recordsSynced} records synced).`,
-          'success'
-        );
-      }
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Google Sign-in canceled or blocked.',
-        'warning'
-      );
-    }
-  }, [firebaseSignInWithGoogle, settings.departmentName, settings.universityName, showToast]);
+  const handleFirebaseGoogleSignIn = useCallback(
+    async (opts?: GoogleSignInOptions) => {
+      const safeOpts: GoogleSignInOptions | undefined =
+        opts &&
+        typeof opts === 'object' &&
+        !('nativeEvent' in opts) &&
+        ('loginHint' in opts || 'forceAccountPicker' in opts)
+          ? {
+              loginHint: typeof opts.loginHint === 'string' ? opts.loginHint : undefined,
+              forceAccountPicker: Boolean(opts.forceAccountPicker),
+            }
+          : undefined;
+      setIsSigningIn(true);
+      try {
+        const result = await firebaseSignInWithGoogle(safeOpts);
+        if (result?.user) {
+          const { user, accessToken } = result;
+          setWorkspaceUser({
+            displayName: user.displayName,
+            email: user.email,
+            photoURL: user.photoURL,
+          });
+          showToast(
+            accessToken
+              ? `Signed in as ${user.email} with Google Forms, Drive, Sheets & Gmail access.`
+              : `Signed in as ${user.displayName || user.email}.`,
+            'success'
+          );
 
-  const handleWorkspaceSignIn = async () => {
-    setIsSigningIn(true);
-    try {
-      const { user } = await signInWithGoogleWorkspace();
-      setWorkspaceUser({
-        displayName: user.displayName,
-        email: user.email,
-        photoURL: user.photoURL,
-      });
-      showToast(`Connected Google Workspace (${user.email})`, 'success');
-      window.setTimeout(() => {
-        handlePullResponses(undefined, { includeGoogle: true, interactive: false }).catch(() => {});
-      }, 200);
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Google Workspace sign-in canceled or failed.',
-        'warning'
-      );
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
+          // Best-effort Firestore sync (never blocks Google Workspace Forms/Drive/Gmail login)
+          try {
+            await syncUserProfileToFirestore(user, settings.departmentName, settings.universityName);
+            const syncRes = await syncWorkspaceToFirestore(
+              user,
+              formsRef.current,
+              recordsRef.current
+            );
+            setLastFirestoreSyncLabel(
+              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            );
+            if (syncRes.formsSynced > 0 || syncRes.recordsSynced > 0) {
+              showToast(
+                `Cloud sync complete (${syncRes.formsSynced} forms, ${syncRes.recordsSynced} records).`,
+                'info'
+              );
+            }
+          } catch {
+            // Firestore sync is optional when Google Workspace APIs are primary
+          }
+
+          window.setTimeout(() => {
+            pullResponsesRef.current?.(undefined, {
+              includeGoogle: true,
+              interactive: false,
+            }).catch(() => {});
+          }, 250);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Google Sign-in canceled or blocked.',
+          'warning'
+        );
+      } finally {
+        setIsSigningIn(false);
+      }
+    },
+    [firebaseSignInWithGoogle, settings.departmentName, settings.universityName, showToast]
+  );
+
+  const handleWorkspaceSignIn = useCallback(
+    async (opts?: GoogleSignInOptions) => {
+      const safeOpts: GoogleSignInOptions | undefined =
+        opts &&
+        typeof opts === 'object' &&
+        !('nativeEvent' in opts) &&
+        ('loginHint' in opts || 'forceAccountPicker' in opts)
+          ? opts
+          : firebaseUser?.email
+            ? { loginHint: firebaseUser.email }
+            : undefined;
+      await handleFirebaseGoogleSignIn(safeOpts);
+    },
+    [firebaseUser?.email, handleFirebaseGoogleSignIn]
+  );
 
   // Merge scraped or imported external records into workspace state cleanly
   const handleMergeIncomingRecords = useCallback((incoming: FormRecord[]): number => {
@@ -793,8 +846,9 @@ export default function App() {
         setIsPullingResponses(false);
       }
     },
-    [session?.workspaceId, settings.appsScriptUrl, settings.refPrefix, showToast]
+    [session?.workspaceId, settings.appsScriptUrl, settings.refPrefix, showToast, handleWorkspaceSignIn]
   );
+  pullResponsesRef.current = handlePullResponses;
 
   // Auto-pull cross-account & Google Form responses on launch, Records/Home switch, and window focus
   useEffect(() => {
@@ -843,6 +897,7 @@ export default function App() {
     await firebaseSignOut();
     setWorkspaceUser(null);
     setLastFirestoreSyncLabel(null);
+    setOfflinePreviewEntered(false);
     showToast('Signed out of Google & Firestore session.', 'info');
   };
 
@@ -1752,6 +1807,25 @@ export default function App() {
     );
   }
 
+  // === Protected Google Account Sign-In Gate (Bypassed for Public ?form=, ?verify=, and ?autostart=1) ===
+  if (firebaseAuthReady && !firebaseUser && !offlinePreviewEntered) {
+    return (
+      <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
+        <SignInGate
+          settings={settings}
+          appShortName={appShortName}
+          universityLogoUrl={universityLogoUrl}
+          rememberedAccount={rememberedAccount}
+          isSigningIn={isFirebaseSigningIn || isSigningIn}
+          authError={firebaseAuthError}
+          onSignIn={handleFirebaseGoogleSignIn}
+          onForgetAccount={forgetRememberedAccount}
+          onContinueOffline={() => setOfflinePreviewEntered(true)}
+        />
+      </BrandingProvider>
+    );
+  }
+
   return (
     <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
       <a href="#main-workspace" className="skip-link">
@@ -1845,6 +1919,22 @@ export default function App() {
                         <p className="text-[10px] text-slate-600 truncate">{firebaseUser.email}</p>
                       </div>
                     </div>
+                    {!hasWorkspaceToken && (
+                      <button
+                        type="button"
+                        data-testid="sidebar-reconnect-workspace-btn"
+                        disabled={isFirebaseSigningIn || isSigningIn}
+                        onClick={() =>
+                          handleFirebaseGoogleSignIn({
+                            loginHint: firebaseUser.email || undefined,
+                          })
+                        }
+                        className="w-full min-h-[34px] px-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Cloud className="w-3 h-3" />
+                        Reconnect Drive &amp; Forms
+                      </button>
+                    )}
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1869,12 +1959,12 @@ export default function App() {
                   <button
                     type="button"
                     data-testid="sidebar-google-signin-btn"
-                    disabled={isFirebaseSigningIn}
-                    onClick={handleFirebaseGoogleSignIn}
+                    disabled={isFirebaseSigningIn || isSigningIn}
+                    onClick={() => handleFirebaseGoogleSignIn()}
                     className="w-full min-h-[42px] px-3.5 rounded-[18px] bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-border)]/50 border border-[var(--brand-border)] text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors"
                   >
                     <Cloud className="w-3.5 h-3.5" />
-                    {isFirebaseSigningIn ? 'Signing in…' : 'Sign in with Google'}
+                    {isFirebaseSigningIn || isSigningIn ? 'Signing in…' : 'Sign in with Google'}
                   </button>
                 )}
                 {appLockEnabled ? (

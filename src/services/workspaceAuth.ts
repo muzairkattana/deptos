@@ -1,40 +1,39 @@
-import {
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  type User,
-} from 'firebase/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth } from '../firebase';
-import type { DeptContact, DeptForm, FormRecord } from '../types';
+import {
+  auth,
+  signInWithFirebaseGoogle,
+  WORKSPACE_SCOPES,
+  type GoogleSignInOptions,
+} from '../firebase';
+import type { DeptContact, DeptForm, FieldType, FormField, FormRecord } from '../types';
 import {
   mapGoogleFormResponsesToRecords,
   type GoogleFormResponseItem,
   type GoogleFormSchemaResponse,
 } from '../utils/formSync';
 
-export const WORKSPACE_SCOPES = [
-  'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/forms.body',
-  'https://www.googleapis.com/auth/forms.responses.readonly',
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/chat.spaces.readonly',
-  'https://www.googleapis.com/auth/chat.messages.create',
-  'https://www.googleapis.com/auth/contacts',
-  'https://www.googleapis.com/auth/gmail.send',
-] as const;
+export { WORKSPACE_SCOPES };
 
 export const CLOUD_PROJECT_ID = firebaseConfig.projectId;
 export const CHAT_CONSOLE_CONFIG_URL = `https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=${CLOUD_PROJECT_ID}`;
 
-const provider = new GoogleAuthProvider();
-for (const scope of WORKSPACE_SCOPES) {
-  provider.addScope(scope);
-}
-
 // Strict in-memory token cache (never stored in localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+const tokenListeners = new Set<(token: string | null) => void>();
+
+export function setWorkspaceAccessToken(token: string | null): void {
+  cachedAccessToken = token && token.trim() ? token.trim() : null;
+  tokenListeners.forEach((fn) => fn(cachedAccessToken));
+}
+
+export function subscribeWorkspaceToken(listener: (token: string | null) => void): () => void {
+  tokenListeners.add(listener);
+  return () => {
+    tokenListeners.delete(listener);
+  };
+}
 
 export function initWorkspaceAuth(
   onAuthSuccess?: (user: User, token: string) => void,
@@ -45,26 +44,27 @@ export function initWorkspaceAuth(
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
+        setWorkspaceAccessToken(null);
         onAuthFailure?.();
       }
     } else {
-      cachedAccessToken = null;
+      setWorkspaceAccessToken(null);
       onAuthFailure?.();
     }
   });
 }
 
-export async function signInWithGoogleWorkspace(): Promise<{ user: User; accessToken: string }> {
+export async function signInWithGoogleWorkspace(
+  opts?: GoogleSignInOptions
+): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
+    const { user, accessToken } = await signInWithFirebaseGoogle(opts);
+    if (!accessToken) {
       throw new Error('Google sign-in succeeded but no Workspace access token was returned.');
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    setWorkspaceAccessToken(accessToken);
+    return { user, accessToken };
   } finally {
     isSigningIn = false;
   }
@@ -75,8 +75,8 @@ export function getWorkspaceAccessToken(): string | null {
 }
 
 export async function signOutWorkspace(): Promise<void> {
+  setWorkspaceAccessToken(null);
   await auth.signOut();
-  cachedAccessToken = null;
 }
 
 // 1. Google Forms API: Create a live Google Form and populate questions
@@ -587,4 +587,160 @@ export async function sendVerificationEmailViaGmail(
   }
   return { id: String(data.id || ''), threadId: data.threadId };
 }
+
+// 7. Google Drive API: List user's Google Drive files (all files or Google Forms only)
+export interface GoogleDriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  webViewLink: string;
+  modifiedTime?: string;
+  size?: string;
+}
+
+export async function listMyGoogleDriveFiles(
+  accessToken: string,
+  opts?: { query?: string; mimeFilter?: 'all' | 'forms' | 'sheets' | 'docs' | 'pdf'; pageSize?: number }
+): Promise<GoogleDriveFileItem[]> {
+  const parts: string[] = ['trashed = false'];
+  if (opts?.mimeFilter === 'forms') {
+    parts.push("mimeType = 'application/vnd.google-apps.form'");
+  } else if (opts?.mimeFilter === 'sheets') {
+    parts.push("mimeType = 'application/vnd.google-apps.spreadsheet'");
+  } else if (opts?.mimeFilter === 'docs') {
+    parts.push("mimeType = 'application/vnd.google-apps.document'");
+  } else if (opts?.mimeFilter === 'pdf') {
+    parts.push("mimeType = 'application/pdf'");
+  }
+  if (opts?.query && opts.query.trim()) {
+    const escaped = opts.query.trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    parts.push(`name contains '${escaped}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: parts.join(' and '),
+    pageSize: String(Math.min(Math.max(opts?.pageSize ?? 25, 1), 50)),
+    orderBy: 'modifiedTime desc',
+    fields: 'files(id,name,mimeType,webViewLink,modifiedTime,size)',
+  });
+
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error?.message || `Unable to list Google Drive files (${res.status}).`);
+  }
+
+  const files = Array.isArray(json.files) ? json.files : [];
+  return files.map(
+    (f: {
+      id?: string;
+      name?: string;
+      mimeType?: string;
+      webViewLink?: string;
+      modifiedTime?: string;
+      size?: string;
+    }) => ({
+      id: String(f.id || ''),
+      name: String(f.name || 'Untitled'),
+      mimeType: String(f.mimeType || 'application/octet-stream'),
+      webViewLink:
+        f.webViewLink ||
+        (f.mimeType === 'application/vnd.google-apps.form'
+          ? `https://docs.google.com/forms/d/${encodeURIComponent(String(f.id || ''))}/edit`
+          : `https://drive.google.com/file/d/${encodeURIComponent(String(f.id || ''))}/view`),
+      modifiedTime: f.modifiedTime,
+      size: f.size,
+    })
+  );
+}
+
+// 8. Google Forms API: Fetch schema of any owned/accessible Google Form (including private forms)
+export async function fetchGoogleFormStructureViaApi(
+  googleFormId: string,
+  accessToken: string
+): Promise<{
+  formId: string;
+  title: string;
+  description: string;
+  responderUri: string;
+  linkedSheetId?: string;
+  fields: FormField[];
+}> {
+  const safeId = encodeURIComponent(googleFormId.trim());
+  const res = await fetch(`https://forms.googleapis.com/v1/forms/${safeId}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error?.message || `Unable to read Google Form (${res.status}).`);
+  }
+
+  const items: Array<{
+    itemId?: string;
+    title?: string;
+    questionItem?: {
+      question?: {
+        questionId?: string;
+        required?: boolean;
+        choiceQuestion?: { type?: string; options?: Array<{ value?: string }> };
+        dateQuestion?: unknown;
+        fileUploadQuestion?: unknown;
+      };
+    };
+  }> = Array.isArray(json.items) ? json.items : [];
+
+  const fields: FormField[] = [];
+  items.forEach((item, idx) => {
+    const q = item.questionItem?.question;
+    if (!q) return;
+    const label = String(item.title || `Question ${idx + 1}`).trim();
+    const lower = label.toLowerCase();
+    let type: FieldType = 'text';
+    let options: string[] | undefined;
+
+    if (q.choiceQuestion) {
+      type = q.choiceQuestion.type === 'DROP_DOWN' ? 'dropdown' : 'radio';
+      options = (q.choiceQuestion.options || [])
+        .map((o) => String(o.value || '').trim())
+        .filter(Boolean);
+    } else if (q.dateQuestion) {
+      type = 'date';
+    } else if (q.fileUploadQuestion) {
+      type = 'file';
+    } else if (lower.includes('email')) {
+      type = 'email';
+    } else if (lower.includes('phone') || lower.includes('whatsapp') || lower.includes('mobile')) {
+      type = 'phone';
+    }
+
+    const baseKey = label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 32);
+
+    fields.push({
+      id: baseKey ? `${baseKey}_${idx + 1}` : `field_${idx + 1}`,
+      label,
+      type,
+      required: Boolean(q.required),
+      options: options && options.length > 0 ? options : undefined,
+      placeholder: `Enter ${label.toLowerCase()}`,
+    });
+  });
+
+  return {
+    formId: String(json.formId || googleFormId),
+    title: String(json.info?.title || json.info?.documentTitle || 'Imported Google Form').trim(),
+    description: String(json.info?.description || '').trim(),
+    responderUri:
+      String(json.responderUri || '') ||
+      `https://docs.google.com/forms/d/${encodeURIComponent(String(json.formId || googleFormId))}/viewform`,
+    linkedSheetId: typeof json.linkedSheetId === 'string' ? json.linkedSheetId : undefined,
+    fields,
+  };
+}
+
 

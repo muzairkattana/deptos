@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  FolderOpen,
   Globe,
   Link2,
   Plus,
@@ -29,9 +30,13 @@ import {
 } from '../utils/googleFormScraper';
 import { mapTitledResponsesToRecords, type TitledExternalResponse } from '../utils/formSync';
 import {
+  fetchGoogleFormStructureViaApi,
   fetchGoogleSheetResponsesViaApi,
+  fetchLiveGoogleFormResponses,
   getWorkspaceAccessToken,
+  listMyGoogleDriveFiles,
   updateLiveGoogleFormInfo,
+  type GoogleDriveFileItem,
 } from '../services/workspaceAuth';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -100,6 +105,12 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [confirmPushMetaOpen, setConfirmPushMetaOpen] = useState(false);
   const [isPushingMeta, setIsPushingMeta] = useState(false);
+
+  // Browse My Google Forms (from connected Gmail / Google Drive)
+  const [showMyFormsDrawer, setShowMyFormsDrawer] = useState(false);
+  const [myGoogleForms, setMyGoogleForms] = useState<GoogleDriveFileItem[]>([]);
+  const [loadingMyForms, setLoadingMyForms] = useState(false);
+  const [importingFormId, setImportingFormId] = useState<string | null>(null);
 
   useEffect(() => {
     setFormUrlInput(activeForm.googleFormUrl || '');
@@ -421,6 +432,94 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
     }
   };
 
+  const handleBrowseMyGoogleForms = async () => {
+    const token = getWorkspaceAccessToken();
+    if (!token) {
+      onRequestGoogleSignIn();
+      onToast('Sign in with your Gmail account to browse your Google Forms.', 'info');
+      return;
+    }
+    setShowMyFormsDrawer(true);
+    setLoadingMyForms(true);
+    try {
+      const list = await listMyGoogleDriveFiles(token, { mimeFilter: 'forms', pageSize: 25 });
+      setMyGoogleForms(list);
+      if (list.length === 0) {
+        onToast('No Google Forms were found in your connected Google Drive.', 'info');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to load your Google Forms.', 'error');
+    } finally {
+      setLoadingMyForms(false);
+    }
+  };
+
+  const handleImportOwnedGoogleForm = async (file: GoogleDriveFileItem) => {
+    const token = getWorkspaceAccessToken();
+    if (!token) {
+      onRequestGoogleSignIn();
+      return;
+    }
+    setImportingFormId(file.id);
+    try {
+      const structure = await fetchGoogleFormStructureViaApi(file.id, token);
+      const resolvedFields =
+        structure.fields.length > 0
+          ? structure.fields
+          : [
+              { id: 'fullName', label: 'Full Name', type: 'text' as const, required: true },
+              { id: 'email', label: 'Email Address', type: 'email' as const, required: true },
+            ];
+
+      const newForm: DeptForm = {
+        id: `form-gf-${Date.now()}`,
+        title: structure.title || file.name || 'Imported Google Form',
+        description:
+          structure.description ||
+          `Connected directly from Google Forms for ${settings.departmentName || 'Department'}.`,
+        category: 'Google Form',
+        status: 'Active',
+        deadline: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+        venue: settings.departmentName || 'Main Campus',
+        maxResponses: null,
+        preventDuplicates: true,
+        createdAt: new Date().toISOString(),
+        googleFormId: structure.formId,
+        googleFormUrl: structure.responderUri,
+        googleSheetId: structure.linkedSheetId,
+        googleSheetUrl: structure.linkedSheetId
+          ? `https://docs.google.com/spreadsheets/d/${encodeURIComponent(structure.linkedSheetId)}/edit`
+          : undefined,
+        fields: resolvedFields,
+        announcements: { formal: '', friendly: '', urgent: '' },
+      };
+
+      onAddForm(newForm);
+
+      let importedCount = 0;
+      try {
+        const pulled = await fetchLiveGoogleFormResponses(newForm, token, [], settings.refPrefix);
+        if (pulled.imported.length > 0) {
+          importedCount = onMergeRecords(pulled.imported);
+        }
+      } catch {
+        // Form imported successfully even if response pull has 0 or restricted access
+      }
+
+      setShowMyFormsDrawer(false);
+      onToast(
+        importedCount > 0
+          ? `Imported "${newForm.title}" and synced ${importedCount} live response(s)!`
+          : `Imported "${newForm.title}" with ${newForm.fields.length} field(s) from your Google account.`,
+        'success'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to import Google Form.', 'error');
+    } finally {
+      setImportingFormId(null);
+    }
+  };
+
   const openInlineEdit = (rec: FormRecord) => {
     setEditingRecord(rec);
     setEditDraft({ ...rec.data });
@@ -464,6 +563,16 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              data-testid="gforms-browse-my-forms-btn"
+              onClick={handleBrowseMyGoogleForms}
+              disabled={readOnly || loadingMyForms}
+              className="min-h-[40px] px-3.5 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <FolderOpen className="w-4 h-4 text-[var(--brand-primary)]" />
+              {loadingMyForms ? 'Loading Forms…' : 'Browse My Google Forms'}
+            </button>
+            <button
+              type="button"
               data-testid="gforms-publish-create-btn"
               onClick={onRequestPublishSync}
               disabled={readOnly || isSyncingWorkspace}
@@ -489,6 +598,80 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
             )}
           </div>
         </div>
+
+        {/* Collapsible Drawer: My Google Forms from Connected Gmail Account */}
+        {showMyFormsDrawer && (
+          <div
+            data-testid="gforms-my-forms-drawer"
+            className="rounded-xl border border-sky-200/90 bg-white p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  My Google Forms (Connected Gmail Account)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Import any private or public Google Form you own along with all live responses in one click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMyFormsDrawer(false)}
+                aria-label="Close My Google Forms drawer"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingMyForms ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                Loading Google Forms from your Google Drive…
+              </p>
+            ) : myGoogleForms.length === 0 ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                No Google Forms found in this Google account yet.
+              </p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-xl">
+                {myGoogleForms.map((file) => (
+                  <div
+                    key={file.id}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{file.name}</p>
+                      <p className="text-[11px] text-slate-500 font-mono-tabular">
+                        {file.modifiedTime
+                          ? `Modified ${new Date(file.modifiedTime).toLocaleDateString()}`
+                          : 'Google Form'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={file.webViewLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1"
+                      >
+                        Open
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        type="button"
+                        disabled={importingFormId === file.id}
+                        onClick={() => handleImportOwnedGoogleForm(file)}
+                        className="min-h-[30px] px-3 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-[11px] font-semibold whitespace-nowrap"
+                      >
+                        {importingFormId === file.id ? 'Importing…' : 'Import & Pull Responses'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Status Links Bar */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

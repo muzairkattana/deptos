@@ -4,6 +4,7 @@ import {
   CheckSquare,
   CloudUpload,
   ExternalLink,
+  FolderOpen,
   Mail,
   MessageSquare,
   Pin as PinIcon,
@@ -37,9 +38,10 @@ import {
 } from '../services/workspaceAuth';
 import { buildShareableFormUrl, formatAnnouncementPost } from '../utils/deptLogic';
 import { ConfirmDialog } from './ConfirmDialog';
+import { GoogleDriveBrowserPanel } from './GoogleDriveBrowserPanel';
 import { QrVerificationScanner } from './QrVerificationScanner';
 
-export type ToolSubTab = 'qr-scanner' | 'contacts' | 'notes';
+export type ToolSubTab = 'qr-scanner' | 'drive' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
@@ -283,7 +285,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, faculty &amp; CR dispatch directory, and pinned admin notes
+              Live QR verification scanner, Google Drive explorer, faculty &amp; CR dispatch directory, and pinned admin notes
             </p>
           </div>
           <div
@@ -293,6 +295,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           >
             {[
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
+              { id: 'drive', label: 'Google Drive', icon: FolderOpen },
               { id: 'contacts', label: 'Contacts & Chat', icon: Users },
               { id: 'notes', label: 'Quick Notes', icon: StickyNote },
             ].map((item) => {
@@ -327,6 +330,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           records={records}
           settings={settings}
           onNavigateToRecord={onOpenScannedRecord}
+          onToast={onToast}
+        />
+      )}
+
+      {/* === MODULE 1B: GOOGLE DRIVE EXPLORER & CLOUD ARCHIVE === */}
+      {activeSubTab === 'drive' && (
+        <GoogleDriveBrowserPanel
+          forms={forms}
+          records={records}
+          notes={notes}
+          settings={settings}
+          onRequestGoogleSignIn={onRequestGoogleSignIn}
           onToast={onToast}
         />
       )}

@@ -1,12 +1,11 @@
 {
-  "projectId": "tera-decorator-4drm3",
-  "appId": "1:375853764655:web:44351c27a133feb05976da",
-  "apiKey": "AIzaSyBkhtll9EyEs2nyg0NRcBZhh75gjfyMxzg",
-  "authDomain": "tera-decorator-4drm3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-deptos-a45bd633-db17-449a-8d8e-c8b776349c03",
-  "storageBucket": "tera-decorator-4drm3.firebasestorage.app",
-  "messagingSenderId": "375853764655",
+  "projectId": "gen-lang-client-0683712399",
+  "appId": "1:741079304448:web:5b1fc62a02a4b7f7038be5",
+  "apiKey": "AIzaSyBxPQZRS4Vh3-2WgX8j2h1OJfLRv4FOUhA",
+  "authDomain": "gen-lang-client-0683712399.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0683712399.firebasestorage.app",
+  "messagingSenderId": "741079304448",
   "measurementId": "",
-  "oAuthClientId": "375853764655-pnj7lphkvbp7bc1po9t925jure6rvtud.apps.googleusercontent.com",
+  "oAuthClientId": "741079304448-cgtj5sojnoojheuiturvmkiq20uukjdb.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

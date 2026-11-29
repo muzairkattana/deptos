@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   auth,
+  signInWithFirebaseEmailPassword,
   signInWithFirebaseGoogle,
   signOutFirebaseUser,
   type GoogleSignInOptions,
@@ -26,8 +27,12 @@ interface FirebaseContextValue {
   workspaceAccessToken: string | null;
   hasWorkspaceToken: boolean;
   rememberedAccount: RememberedGoogleAccount | null;
-  signInWithGoogle: (opts?: GoogleSignInOptions) => Promise<{ user: User; accessToken: string | null } | null>;
+  signInWithEmail: (email: string, password: string) => Promise<User | null>;
+  signInWithGoogle: (
+    opts?: GoogleSignInOptions
+  ) => Promise<{ user: User; accessToken: string | null } | null>;
   signOut: () => Promise<void>;
+  clearAuthError: () => void;
   forgetRememberedAccount: () => void;
 }
 
@@ -39,8 +44,10 @@ const FirebaseContext = createContext<FirebaseContextValue>({
   workspaceAccessToken: null,
   hasWorkspaceToken: false,
   rememberedAccount: null,
+  signInWithEmail: async () => null,
   signInWithGoogle: async () => null,
   signOut: async () => {},
+  clearAuthError: () => {},
   forgetRememberedAccount: () => {},
 });
 
@@ -80,8 +87,29 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, []);
 
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<User | null> => {
+      setIsSigningIn(true);
+      setAuthError(null);
+      try {
+        const user = await signInWithFirebaseEmailPassword(email, password);
+        setFirebaseUser(user);
+        return user;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+        setAuthError(msg);
+        throw err;
+      } finally {
+        setIsSigningIn(false);
+      }
+    },
+    []
+  );
+
   const signInWithGoogle = useCallback(
-    async (opts?: GoogleSignInOptions): Promise<{ user: User; accessToken: string | null } | null> => {
+    async (
+      opts?: GoogleSignInOptions
+    ): Promise<{ user: User; accessToken: string | null } | null> => {
       setIsSigningIn(true);
       setAuthError(null);
       try {
@@ -113,6 +141,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setFirebaseUser(null);
   }, []);
 
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
   const forgetRememberedAccount = useCallback(() => {
     clearRememberedGoogleAccount();
     setRememberedAccount(null);
@@ -128,8 +160,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         workspaceAccessToken,
         hasWorkspaceToken: Boolean(workspaceAccessToken),
         rememberedAccount,
+        signInWithEmail,
         signInWithGoogle,
         signOut,
+        clearAuthError,
         forgetRememberedAccount,
       }}
     >

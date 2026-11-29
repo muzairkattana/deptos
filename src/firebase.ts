@@ -2,17 +2,29 @@ import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+export const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyD-ORtu_3qnXt02zQfwjhdGLPfy1RvY-ss',
+  authDomain: 'deptos-uetm.firebaseapp.com',
+  projectId: 'deptos-uetm',
+  storageBucket: 'deptos-uetm.firebasestorage.app',
+  messagingSenderId: '926190679630',
+  appId: '1:926190679630:web:d6879dfa98b1c30849f51f',
+  measurementId: 'G-1PTFZLWLB4',
+} as const;
 
-const configuredDbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-export const db = configuredDbId ? getFirestore(app, configuredDbId) : getFirestore(app);
+export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
+
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
+
+export const isFirestoreConfigured = true;
+export const db: Firestore | null = getFirestore(app);
 export const auth = getAuth(app);
 export const firebaseApp = app;
 
@@ -105,6 +117,47 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled by the administrator.';
+    case 'auth/too-many-requests':
+      return 'Too many failed login attempts. Please wait a few minutes and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Authentication Console.';
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your internet connection and try again.';
+    default:
+      return error instanceof Error ? error.message : 'Sign-in failed. Please try again.';
+  }
+}
+
+export async function signInWithFirebaseEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail || !password) {
+    throw new Error('Please enter both your email address and password.');
+  }
+  try {
+    const credential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+    return credential.user;
+  } catch (error) {
+    throw new Error(formatFirebaseAuthError(error));
+  }
+}
+
 export async function signInWithFirebaseGoogle(
   opts?: GoogleSignInOptions
 ): Promise<{ user: User; accessToken: string | null }> {
@@ -123,6 +176,7 @@ export async function signOutFirebaseUser(): Promise<void> {
 
 // Startup Firestore connectivity validation check
 async function testConnection(): Promise<void> {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -132,6 +186,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-if (typeof window !== 'undefined' && configuredDbId) {
+if (typeof window !== 'undefined' && isFirestoreConfigured) {
   void testConnection();
 }

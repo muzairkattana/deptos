@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  Cloud,
   Download,
   FilePlus2,
   Fingerprint,
@@ -42,8 +41,20 @@ import { createDemoWorkspaceData, DEFAULT_SETTINGS, DEMO_WORKSPACE_ID } from './
 import { OrgDB } from './services/orgDb';
 import { BrandingProvider } from './context/BrandingContext';
 import { useFirebase } from './context/FirebaseContext';
-import type { GoogleSignInOptions } from './firebase';
-import { syncUserProfileToFirestore, syncWorkspaceToFirestore } from './services/firestoreSync';
+import { isFirestoreConfigured, type GoogleSignInOptions } from './firebase';
+import {
+  deleteAdminSubmissionsFromFirestore,
+  deletePublicFormFromFirestore,
+  fetchPublicFormFromFirestore,
+  fetchVerificationPassFromFirestore,
+  publishPublicFormToFirestore,
+  saveAdminSubmissionToFirestore,
+  subscribeToLivePublicForms,
+  subscribeToLiveSubmissions,
+  submitPublicFormToFirestore,
+  syncUserProfileToFirestore,
+  syncWorkspaceToFirestore,
+} from './services/firestoreSync';
 import {
   getRecordVerificationCode,
   parseBackupJson,
@@ -126,23 +137,21 @@ export default function App() {
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
 
-  // Firebase Auth, Google Workspace OAuth & Firestore Cloud Sync
+  // Firebase Auth (Admin Login) & Live Firestore Cloud Sync
   const {
     firebaseUser,
     authReady: firebaseAuthReady,
     isSigningIn: isFirebaseSigningIn,
     authError: firebaseAuthError,
-    hasWorkspaceToken,
-    rememberedAccount,
+    signInWithEmail: firebaseSignInWithEmail,
     signInWithGoogle: firebaseSignInWithGoogle,
     signOut: firebaseSignOut,
-    forgetRememberedAccount,
+    clearAuthError: clearFirebaseAuthError,
   } = useFirebase();
-  const [offlinePreviewEntered, setOfflinePreviewEntered] = useState<boolean>(
-    () => new URLSearchParams(window.location.search).get('autostart') === '1'
-  );
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
+  const liveSubmissionsReadyRef = useRef(false);
+  const knownRecordIdsRef = useRef<Set<string>>(new Set());
 
   // Google Workspace OAuth state
   const [workspaceUser, setWorkspaceUser] = useState<{
@@ -243,12 +252,69 @@ export default function App() {
     let active = true;
     const bootstrap = async () => {
       try {
-        // 1. Resolve Public Verification Pass if requested (local first, then server cross-device)
+        // 1. Resolve Public Verification Pass if requested (Firestore live first, then local, then server)
         if (verifyParams) {
           let hit = await OrgDB.findVerificationRecordAcrossWorkspaces(
             verifyParams.recordId,
             verifyParams.orgId
           );
+
+          if (!hit && isFirestoreConfigured) {
+            try {
+              const livePass = await fetchVerificationPassFromFirestore(verifyParams.recordId);
+              if (livePass) {
+                const liveFormDoc = livePass.formId
+                  ? await fetchPublicFormFromFirestore(livePass.formId)
+                  : null;
+                const passSettings: DeptSettings = {
+                  ...DEFAULT_SETTINGS,
+                  ...(liveFormDoc?.branding || {}),
+                  departmentName: livePass.departmentName || liveFormDoc?.branding?.departmentName || DEFAULT_SETTINGS.departmentName,
+                  universityName: livePass.universityName || liveFormDoc?.branding?.universityName || DEFAULT_SETTINGS.universityName,
+                };
+                const passForm: DeptForm = liveFormDoc?.form || {
+                  id: livePass.formId || 'form',
+                  title: livePass.formTitle,
+                  description: '',
+                  category: 'Registration',
+                  status: 'Active',
+                  deadline: '',
+                  venue: '',
+                  maxResponses: null,
+                  preventDuplicates: false,
+                  createdAt: livePass.submittedAt || new Date().toISOString(),
+                  fields: [{ id: 'fullName', label: 'Participant Name', type: 'text', required: true }],
+                  announcements: { formal: '', friendly: '', urgent: '' },
+                };
+                const passRecord: FormRecord = {
+                  id: livePass.recordId,
+                  formId: passForm.id,
+                  submittedAt: livePass.submittedAt || new Date().toISOString(),
+                  status: livePass.status,
+                  syncState: 'Synced',
+                  source: 'public-link',
+                  verificationCode: livePass.verificationCode,
+                  data: { fullName: livePass.participantName },
+                };
+                hit = {
+                  workspaceData: {
+                    workspaceId: liveFormDoc?.workspaceId || verifyParams.orgId || DEMO_WORKSPACE_ID,
+                    forms: [passForm],
+                    records: [passRecord],
+                    contacts: [],
+                    notes: [],
+                    settings: passSettings,
+                    updatedAt: new Date().toISOString(),
+                  },
+                  record: passRecord,
+                  form: passForm,
+                };
+              }
+            } catch {
+              // Ignore Firestore pass lookup failure; fall back below
+            }
+          }
+
           if (!hit && verifyParams.code) {
             try {
               const vRes = await fetch(
@@ -295,7 +361,7 @@ export default function App() {
           if (active) setVerifyResolved(hit);
         }
 
-        // 2. Resolve Public Fillable Form if requested (server first so cross-account/device links always work!)
+        // 2. Resolve Public Fillable Form if requested (Live Firebase Firestore FIRST so mobile/cross-device links always work!)
         if (publicParams) {
           let resolved: {
             workspaceData: WorkspacePersistedData;
@@ -304,40 +370,66 @@ export default function App() {
             serverSubmissionCount?: number;
           } | null = null;
 
-          try {
-            const orgQuery = publicParams.orgId
-              ? `?orgId=${encodeURIComponent(publicParams.orgId)}`
-              : '';
-            const pRes = await fetch(
-              `/api/public-forms/${encodeURIComponent(publicParams.formId)}${orgQuery}`
-            );
-            if (pRes.ok) {
-              const pJson = (await pRes.json()) as {
-                workspaceId: string;
-                form: DeptForm;
-                branding: PublicBrandingSnapshot;
-                submissionCount?: number;
-              };
-              if (pJson?.form) {
+          if (isFirestoreConfigured) {
+            try {
+              const liveForm = await fetchPublicFormFromFirestore(publicParams.formId);
+              if (liveForm?.form) {
                 resolved = {
                   workspaceData: {
-                    workspaceId: pJson.workspaceId || publicParams.orgId || DEMO_WORKSPACE_ID,
-                    forms: [pJson.form],
+                    workspaceId: liveForm.workspaceId || publicParams.orgId || DEMO_WORKSPACE_ID,
+                    forms: [liveForm.form],
                     records: [],
                     contacts: [],
                     notes: [],
-                    settings: { ...DEFAULT_SETTINGS, ...(pJson.branding || {}) },
+                    settings: { ...DEFAULT_SETTINGS, ...(liveForm.branding || {}) },
                     updatedAt: new Date().toISOString(),
                   },
-                  form: pJson.form,
+                  form: liveForm.form,
                   fromServer: true,
-                  serverSubmissionCount:
-                    typeof pJson.submissionCount === 'number' ? pJson.submissionCount : 0,
+                  serverSubmissionCount: 0,
                 };
               }
+            } catch {
+              // Fall back to API / local IndexedDB below
             }
-          } catch {
-            // Offline or unreachable — fall back to local IndexedDB
+          }
+
+          if (!resolved) {
+            try {
+              const orgQuery = publicParams.orgId
+                ? `?orgId=${encodeURIComponent(publicParams.orgId)}`
+                : '';
+              const pRes = await fetch(
+                `/api/public-forms/${encodeURIComponent(publicParams.formId)}${orgQuery}`
+              );
+              if (pRes.ok) {
+                const pJson = (await pRes.json()) as {
+                  workspaceId: string;
+                  form: DeptForm;
+                  branding: PublicBrandingSnapshot;
+                  submissionCount?: number;
+                };
+                if (pJson?.form) {
+                  resolved = {
+                    workspaceData: {
+                      workspaceId: pJson.workspaceId || publicParams.orgId || DEMO_WORKSPACE_ID,
+                      forms: [pJson.form],
+                      records: [],
+                      contacts: [],
+                      notes: [],
+                      settings: { ...DEFAULT_SETTINGS, ...(pJson.branding || {}) },
+                      updatedAt: new Date().toISOString(),
+                    },
+                    form: pJson.form,
+                    fromServer: true,
+                    serverSubmissionCount:
+                      typeof pJson.submissionCount === 'number' ? pJson.submissionCount : 0,
+                  };
+                }
+              }
+            } catch {
+              // Offline or unreachable — fall back to local IndexedDB
+            }
           }
 
           if (!resolved) {
@@ -417,7 +509,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [session, forms, records, contacts, notes, settings]);
 
-  // Publish forms & safe public branding to server so any other account/device can open & submit ?form= links
+  // Publish forms & safe public branding LIVE to Firebase Firestore (and dev API) so any mobile device can open & submit ?form= links
   useEffect(() => {
     if (!session || hydratedWorkspaceIdRef.current !== session.workspaceId || forms.length === 0) {
       return;
@@ -425,6 +517,16 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const branding = extractPublicBranding(settings);
       for (const form of forms) {
+        if (isFirestoreConfigured && firebaseUser) {
+          publishPublicFormToFirestore(
+            form,
+            branding,
+            session.workspaceId,
+            firebaseUser.uid
+          ).catch(() => {
+            // Non-blocking: will retry on next sync
+          });
+        }
         fetch(`/api/public-forms/${encodeURIComponent(form.id)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -434,12 +536,92 @@ export default function App() {
             branding,
           }),
         }).catch(() => {
-          // Offline-safe: form stays saved locally in OrgDB
+          // Dev API is optional on static deployments (Vercel uses Firestore)
         });
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [session, forms, settings]);
+  }, [session, forms, settings, firebaseUser]);
+
+  // === LIVE Cross-Device Firestore Real-Time Listeners (Admin Dashboard) ===
+  useEffect(() => {
+    if (!isFirestoreConfigured || !firebaseAuthReady || !firebaseUser || publicParams || verifyParams) {
+      return;
+    }
+
+    liveSubmissionsReadyRef.current = false;
+    knownRecordIdsRef.current = new Set(recordsRef.current.map((r) => r.id));
+
+    const unsubForms = subscribeToLivePublicForms(
+      (remoteForms) => {
+        if (!remoteForms.length) return;
+        setForms((prev) => {
+          const prevMap = new Map(prev.map((f) => [f.id, f]));
+          let changed = false;
+          for (const rf of remoteForms) {
+            const existing = prevMap.get(rf.id);
+            if (!existing) {
+              prevMap.set(rf.id, rf);
+              changed = true;
+            }
+          }
+          return changed ? Array.from(prevMap.values()) : prev;
+        });
+      },
+      (err) => {
+        console.warn('Firestore live forms listener warning:', err.message);
+      }
+    );
+
+    const unsubSubmissions = subscribeToLiveSubmissions(
+      (liveRecords) => {
+        let newlyArrivedCount = 0;
+        const nextKnown = new Set(knownRecordIdsRef.current);
+        for (const lr of liveRecords) {
+          if (!nextKnown.has(lr.id)) {
+            if (liveSubmissionsReadyRef.current) {
+              newlyArrivedCount++;
+            }
+            nextKnown.add(lr.id);
+          }
+        }
+        knownRecordIdsRef.current = nextKnown;
+        liveSubmissionsReadyRef.current = true;
+
+        setRecords((prev) => {
+          const byId = new Map(prev.map((r) => [r.id, r]));
+          for (const lr of liveRecords) {
+            const existing = byId.get(lr.id);
+            byId.set(lr.id, existing ? { ...existing, ...lr, syncState: 'Synced' } : lr);
+          }
+          const merged = Array.from(byId.values()).sort((a, b) =>
+            (b.submittedAt || '').localeCompare(a.submittedAt || '')
+          );
+          recordsRef.current = merged;
+          return merged;
+        });
+
+        setLastFirestoreSyncLabel(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
+
+        if (newlyArrivedCount > 0) {
+          showToast(
+            `${newlyArrivedCount} new live form ${newlyArrivedCount === 1 ? 'submission' : 'submissions'} received!`,
+            'success'
+          );
+        }
+      },
+      (err) => {
+        console.warn('Firestore live submissions listener warning:', err.message);
+      }
+    );
+
+    return () => {
+      unsubForms();
+      unsubSubmissions();
+    };
+  }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, showToast]);
 
   // === Navigation & Swipe Transitions ===
   const navigateTab = useCallback(
@@ -533,7 +715,7 @@ export default function App() {
 
   // Automatically sync signed-in Firebase user profile & isolated PII doc to Firestore
   useEffect(() => {
-    if (!firebaseAuthReady || !firebaseUser) return;
+    if (!isFirestoreConfigured || !firebaseAuthReady || !firebaseUser) return;
     void syncUserProfileToFirestore(
       firebaseUser,
       settings.departmentName,
@@ -545,7 +727,7 @@ export default function App() {
 
   const handleSyncFirestoreNow = useCallback(async () => {
     if (!firebaseUser) {
-      showToast('Sign in with Google first to sync workspace data to Firestore.', 'info');
+      showToast('Sign in first to sync live database records.', 'info');
       return;
     }
     setIsSyncingFirestore(true);
@@ -558,23 +740,61 @@ export default function App() {
       const result = await syncWorkspaceToFirestore(
         firebaseUser,
         formsRef.current,
-        recordsRef.current
+        recordsRef.current,
+        extractPublicBranding(settings),
+        session?.workspaceId || DEMO_WORKSPACE_ID
       );
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setLastFirestoreSyncLabel(timeLabel);
       showToast(
-        `Synced ${result.formsSynced} form(s) and ${result.recordsSynced} record(s) to Firestore.`,
+        `Synced ${result.formsSynced} form(s) and ${result.recordsSynced} record(s) to live Firebase database.`,
         'success'
       );
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Firestore sync failed. Please check permissions.',
-        'error'
+        err instanceof Error ? err.message : 'Firebase sync failed. Check Firestore rules and connection.',
+        'warning'
       );
     } finally {
       setIsSyncingFirestore(false);
     }
-  }, [firebaseUser, settings.departmentName, settings.universityName, showToast]);
+  }, [firebaseUser, session?.workspaceId, settings, showToast]);
+
+  const handleEmailPasswordLogin = useCallback(
+    async (email: string, password: string) => {
+      setIsSigningIn(true);
+      try {
+        const user = await firebaseSignInWithEmail(email, password);
+        if (!user) return;
+        showToast(`Signed in as ${user.email || email}.`, 'success');
+
+        if (isFirestoreConfigured) {
+          try {
+            await syncUserProfileToFirestore(
+              user,
+              settings.departmentName,
+              settings.universityName
+            );
+            await syncWorkspaceToFirestore(
+              user,
+              formsRef.current,
+              recordsRef.current,
+              extractPublicBranding(settings),
+              session?.workspaceId || DEMO_WORKSPACE_ID
+            );
+            setLastFirestoreSyncLabel(
+              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            );
+          } catch {
+            // Firestore rules may still need to be published in Console
+          }
+        }
+      } finally {
+        setIsSigningIn(false);
+      }
+    },
+    [firebaseSignInWithEmail, session?.workspaceId, settings, showToast]
+  );
 
   const handleFirebaseGoogleSignIn = useCallback(
     async (opts?: GoogleSignInOptions) => {
@@ -600,31 +820,10 @@ export default function App() {
           });
           showToast(
             accessToken
-              ? `Signed in as ${user.email} with Google Forms, Drive, Sheets & Gmail access.`
+              ? `Connected ${user.email} with Google Forms, Drive, Sheets & Gmail access.`
               : `Signed in as ${user.displayName || user.email}.`,
             'success'
           );
-
-          // Best-effort Firestore sync (never blocks Google Workspace Forms/Drive/Gmail login)
-          try {
-            await syncUserProfileToFirestore(user, settings.departmentName, settings.universityName);
-            const syncRes = await syncWorkspaceToFirestore(
-              user,
-              formsRef.current,
-              recordsRef.current
-            );
-            setLastFirestoreSyncLabel(
-              new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            );
-            if (syncRes.formsSynced > 0 || syncRes.recordsSynced > 0) {
-              showToast(
-                `Cloud sync complete (${syncRes.formsSynced} forms, ${syncRes.recordsSynced} records).`,
-                'info'
-              );
-            }
-          } catch {
-            // Firestore sync is optional when Google Workspace APIs are primary
-          }
 
           window.setTimeout(() => {
             pullResponsesRef.current?.(undefined, {
@@ -635,14 +834,14 @@ export default function App() {
         }
       } catch (err) {
         showToast(
-          err instanceof Error ? err.message : 'Google Sign-in canceled or blocked.',
+          err instanceof Error ? err.message : 'Google Workspace connection canceled or blocked.',
           'warning'
         );
       } finally {
         setIsSigningIn(false);
       }
     },
-    [firebaseSignInWithGoogle, settings.departmentName, settings.universityName, showToast]
+    [firebaseSignInWithGoogle, showToast]
   );
 
   const handleWorkspaceSignIn = useCallback(
@@ -897,8 +1096,7 @@ export default function App() {
     await firebaseSignOut();
     setWorkspaceUser(null);
     setLastFirestoreSyncLabel(null);
-    setOfflinePreviewEntered(false);
-    showToast('Signed out of Google & Firestore session.', 'info');
+    showToast('Signed out.', 'info');
   };
 
   const handleUpdateSettings = useCallback((patch: Partial<DeptSettings>) => {
@@ -971,17 +1169,34 @@ export default function App() {
     throw new Error('Configure a Google Apps Script URL or External Connector endpoint first.');
   };
 
-  // === CRUD Handlers ===
+  // === CRUD Handlers (Local OrgDB + Live Firebase Firestore) ===
   const handleAddForm = (form: DeptForm) => {
     setForms((prev) => [form, ...prev]);
     setSelectedFormId(form.id);
+    if (isFirestoreConfigured && firebaseUser) {
+      publishPublicFormToFirestore(
+        form,
+        extractPublicBranding(settings),
+        session?.workspaceId || DEMO_WORKSPACE_ID,
+        firebaseUser.uid
+      ).catch(() => {});
+    }
   };
 
   const handleUpdateForm = (updated: DeptForm) => {
     setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+    if (isFirestoreConfigured && firebaseUser) {
+      publishPublicFormToFirestore(
+        updated,
+        extractPublicBranding(settings),
+        session?.workspaceId || DEMO_WORKSPACE_ID,
+        firebaseUser.uid
+      ).catch(() => {});
+    }
   };
 
   const handleDeleteForm = (formId: string) => {
+    const formRecordIds = recordsRef.current.filter((r) => r.formId === formId).map((r) => r.id);
     setForms((prev) => {
       const remaining = prev.filter((f) => f.id !== formId);
       if (selectedFormId === formId) {
@@ -990,13 +1205,19 @@ export default function App() {
       return remaining;
     });
     setRecords((prev) => prev.filter((r) => r.formId !== formId));
+    if (isFirestoreConfigured && firebaseUser) {
+      deletePublicFormFromFirestore(formId).catch(() => {});
+      if (formRecordIds.length > 0) {
+        deleteAdminSubmissionsFromFirestore(formRecordIds).catch(() => {});
+      }
+    }
     if (session?.workspaceId) {
       fetch(
         `/api/public-forms/${encodeURIComponent(formId)}?orgId=${encodeURIComponent(session.workspaceId)}`,
         { method: 'DELETE' }
       ).catch(() => {});
     }
-    showToast('Deleted form and its local records.', 'info');
+    showToast('Deleted form and its records.', 'info');
   };
 
   const handleAddRecord = (
@@ -1013,26 +1234,55 @@ export default function App() {
       formId,
       submittedAt: new Date().toISOString(),
       status,
-      syncState: 'Local Only',
+      syncState: isFirestoreConfigured && firebaseUser ? 'Synced' : 'Local Only',
       data,
       notes: notesText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       verificationCode: getRecordVerificationCode({ id: newId, formId }, settings.refPrefix),
       certificateStatus: targetForm?.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',
     };
+    knownRecordIdsRef.current.add(newId);
     setRecords((prev) => [newRec, ...prev]);
+    if (isFirestoreConfigured && firebaseUser) {
+      saveAdminSubmissionToFirestore(newRec, firebaseUser.uid, {
+        formTitle: targetForm?.title,
+        departmentName: settings.departmentName,
+        universityName: settings.universityName,
+      }).catch(() => {});
+    }
     return newRec;
   };
 
   const handleUpdateRecord = (updated: FormRecord) => {
     setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    if (isFirestoreConfigured && firebaseUser) {
+      const targetForm = formsRef.current.find((f) => f.id === updated.formId);
+      saveAdminSubmissionToFirestore(updated, firebaseUser.uid, {
+        formTitle: targetForm?.title,
+        departmentName: settings.departmentName,
+        universityName: settings.universityName,
+      }).catch(() => {});
+    }
   };
 
   const handleDeleteRecords = (recordIds: string[]) => {
     const removed = records.filter((r) => recordIds.includes(r.id));
     setRecords((prev) => prev.filter((r) => !recordIds.includes(r.id)));
+    if (isFirestoreConfigured && firebaseUser) {
+      deleteAdminSubmissionsFromFirestore(recordIds).catch(() => {});
+    }
     showToast(`Deleted ${removed.length} record(s).`, 'info', () => {
       setRecords((prev) => [...removed, ...prev]);
+      if (isFirestoreConfigured && firebaseUser) {
+        for (const rec of removed) {
+          const targetForm = formsRef.current.find((f) => f.id === rec.formId);
+          saveAdminSubmissionToFirestore(rec, firebaseUser.uid, {
+            formTitle: targetForm?.title,
+            departmentName: settings.departmentName,
+            universityName: settings.universityName,
+          }).catch(() => {});
+        }
+      }
       showToast(`Restored ${removed.length} record(s).`, 'success');
     });
   };
@@ -1310,68 +1560,80 @@ export default function App() {
       try {
         let createdRecord: FormRecord | null = null;
         let nextServerCount = effectivePublicCount + 1;
+        let firestoreSubmitError: string | null = null;
 
-        // 1. Submit to central backend first so the form creator ALWAYS sees entries from other accounts/devices
-        try {
-          const submitRes = await fetch(
-            `/api/public-forms/${encodeURIComponent(publicForm.id)}/submissions`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                orgId: publicWs.workspaceId,
-                data: publicValues,
-                attachments: publicAttachments.length > 0 ? publicAttachments : undefined,
-              }),
-            }
-          );
-          const submitJson = (await submitRes.json().catch(() => ({}))) as {
-            ok?: boolean;
-            record?: FormRecord;
-            submissionCount?: number;
-            error?: string;
-            fieldErrors?: Record<string, string>;
-          };
-
-          if (submitRes.status === 409) {
-            setPublicDuplicateError(
-              submitJson.error || 'A matching submission already exists or this form is closed.'
-            );
-            return;
+        // 1. Submit LIVE to Firebase Firestore FIRST so mobile/external submissions appear instantaneously on the admin dashboard!
+        if (isFirestoreConfigured) {
+          try {
+            const liveRecord = await submitPublicFormToFirestore({
+              form: publicForm,
+              data: publicValues,
+              refPrefix: publicSettings.refPrefix,
+              branding: extractPublicBranding(publicSettings),
+            });
+            createdRecord =
+              publicAttachments.length > 0
+                ? { ...liveRecord, attachments: publicAttachments }
+                : liveRecord;
+          } catch (err) {
+            firestoreSubmitError =
+              err instanceof Error
+                ? err.message
+                : 'Unable to save submission to live Firebase database.';
           }
-          if (submitRes.status === 400 && submitJson.fieldErrors) {
-            setPublicErrors(submitJson.fieldErrors);
-            return;
-          }
-          if (submitRes.ok && submitJson.ok && submitJson.record) {
-            createdRecord = submitJson.record;
-            if (typeof submitJson.submissionCount === 'number') {
-              nextServerCount = submitJson.submissionCount;
-            }
-          }
-        } catch {
-          // Offline fallback handled below
         }
 
-        // 2. Fallback local record creation if server was unreachable (offline mode)
+        // 2. Also attempt local Express API fallback (for local dev or when Firestore rules are not yet published)
         if (!createdRecord) {
-          const newId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-          const fallbackCode = getRecordVerificationCode(
-            { id: newId, formId: publicForm.id },
-            publicSettings.refPrefix
+          try {
+            const submitRes = await fetch(
+              `/api/public-forms/${encodeURIComponent(publicForm.id)}/submissions`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  orgId: publicWs.workspaceId,
+                  data: publicValues,
+                  attachments: publicAttachments.length > 0 ? publicAttachments : undefined,
+                }),
+              }
+            );
+            const submitJson = (await submitRes.json().catch(() => ({}))) as {
+              ok?: boolean;
+              record?: FormRecord;
+              submissionCount?: number;
+              error?: string;
+              fieldErrors?: Record<string, string>;
+            };
+
+            if (submitRes.status === 409) {
+              setPublicDuplicateError(
+                submitJson.error || 'A matching submission already exists or this form is closed.'
+              );
+              return;
+            }
+            if (submitRes.status === 400 && submitJson.fieldErrors) {
+              setPublicErrors(submitJson.fieldErrors);
+              return;
+            }
+            if (submitRes.ok && submitJson.ok && submitJson.record) {
+              createdRecord = submitJson.record;
+              if (typeof submitJson.submissionCount === 'number') {
+                nextServerCount = submitJson.submissionCount;
+              }
+            }
+          } catch {
+            // Handled below
+          }
+        }
+
+        // 3. Never silently fake a local-only save when live cloud submission failed
+        if (!createdRecord) {
+          setPublicDuplicateError(
+            firestoreSubmitError ||
+              'Could not submit your response live to the department database. Please check your internet connection and try again.'
           );
-          createdRecord = {
-            id: newId,
-            formId: publicForm.id,
-            submittedAt: new Date().toISOString(),
-            status: 'Pending',
-            syncState: 'Local Only',
-            data: publicValues,
-            attachments: publicAttachments.length > 0 ? publicAttachments : undefined,
-            verificationCode: fallbackCode,
-            certificateStatus: publicForm.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',
-            source: 'public-link',
-          };
+          return;
         }
 
         const verificationCode =
@@ -1807,20 +2069,30 @@ export default function App() {
     );
   }
 
-  // === Protected Google Account Sign-In Gate (Bypassed for Public ?form=, ?verify=, and ?autostart=1) ===
-  if (firebaseAuthReady && !firebaseUser && !offlinePreviewEntered) {
+  // === Wait for Firebase Auth check before revealing admin workspace ===
+  if (!firebaseAuthReady) {
+    return (
+      <div className="min-h-screen bg-[#F3F5F9] flex items-center justify-center p-6">
+        <div className="rounded-2xl bg-white border border-slate-200 px-6 py-5 shadow-xs flex items-center gap-3">
+          <Loader2 className="w-5 h-5 text-[var(--brand-primary)] animate-spin" />
+          <span className="text-sm font-semibold text-slate-700">Checking authentication…</span>
+        </div>
+      </div>
+    );
+  }
+
+  // === Protected Admin Login Gate (Email & Password via Firebase Auth; bypassed for public ?form= & ?verify= links) ===
+  if (!firebaseUser) {
     return (
       <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
         <SignInGate
           settings={settings}
           appShortName={appShortName}
           universityLogoUrl={universityLogoUrl}
-          rememberedAccount={rememberedAccount}
           isSigningIn={isFirebaseSigningIn || isSigningIn}
           authError={firebaseAuthError}
-          onSignIn={handleFirebaseGoogleSignIn}
-          onForgetAccount={forgetRememberedAccount}
-          onContinueOffline={() => setOfflinePreviewEntered(true)}
+          onLogin={handleEmailPasswordLogin}
+          onClearError={clearFirebaseAuthError}
         />
       </BrandingProvider>
     );
@@ -1897,21 +2169,12 @@ export default function App() {
               </nav>
 
               <div className="p-3.5 border-t border-slate-100/90 space-y-2.5">
-                {firebaseUser ? (
+                {firebaseUser && (
                   <div className="rounded-[20px] bg-[var(--brand-soft-bg)]/80 border border-[var(--brand-border)] px-3.5 py-3 space-y-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {firebaseUser.photoURL ? (
-                        <img
-                          src={firebaseUser.photoURL}
-                          alt={firebaseUser.displayName || 'User'}
-                          referrerPolicy="no-referrer"
-                          className="w-8 h-8 rounded-full border border-white shrink-0"
-                        />
-                      ) : (
-                        <div className="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                          {(firebaseUser.displayName || firebaseUser.email || 'U')[0].toUpperCase()}
-                        </div>
-                      )}
+                      <div className="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {(firebaseUser.displayName || firebaseUser.email || 'A')[0].toUpperCase()}
+                      </div>
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-slate-900 truncate">
                           {firebaseUser.displayName || settings.adminName}
@@ -1919,22 +2182,6 @@ export default function App() {
                         <p className="text-[10px] text-slate-600 truncate">{firebaseUser.email}</p>
                       </div>
                     </div>
-                    {!hasWorkspaceToken && (
-                      <button
-                        type="button"
-                        data-testid="sidebar-reconnect-workspace-btn"
-                        disabled={isFirebaseSigningIn || isSigningIn}
-                        onClick={() =>
-                          handleFirebaseGoogleSignIn({
-                            loginHint: firebaseUser.email || undefined,
-                          })
-                        }
-                        className="w-full min-h-[34px] px-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Cloud className="w-3 h-3" />
-                        Reconnect Drive &amp; Forms
-                      </button>
-                    )}
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1943,29 +2190,19 @@ export default function App() {
                         className="flex-1 min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[var(--brand-border)] text-[11px] font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <RefreshCw className={`w-3 h-3 ${isSyncingFirestore ? 'animate-spin' : ''}`} />
-                        {isSyncingFirestore ? 'Syncing…' : 'Sync Cloud'}
+                        {isSyncingFirestore ? 'Syncing…' : 'Sync Live DB'}
                       </button>
                       <button
                         type="button"
                         onClick={handleWorkspaceSignOut}
-                        aria-label="Sign out of Google account"
+                        aria-label="Sign out"
+                        title="Sign out"
                         className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-red-50 border border-slate-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center transition-colors"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="sidebar-google-signin-btn"
-                    disabled={isFirebaseSigningIn || isSigningIn}
-                    onClick={() => handleFirebaseGoogleSignIn()}
-                    className="w-full min-h-[42px] px-3.5 rounded-[18px] bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-border)]/50 border border-[var(--brand-border)] text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Cloud className="w-3.5 h-3.5" />
-                    {isFirebaseSigningIn || isSigningIn ? 'Signing in…' : 'Sign in with Google'}
-                  </button>
                 )}
                 {appLockEnabled ? (
                   <button

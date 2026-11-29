@@ -1,7 +1,7 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
   auth,
+  FIREBASE_PROJECT_ID,
   signInWithFirebaseGoogle,
   WORKSPACE_SCOPES,
   type GoogleSignInOptions,
@@ -15,7 +15,7 @@ import {
 
 export { WORKSPACE_SCOPES };
 
-export const CLOUD_PROJECT_ID = firebaseConfig.projectId;
+export const CLOUD_PROJECT_ID = FIREBASE_PROJECT_ID;
 export const CHAT_CONSOLE_CONFIG_URL = `https://console.cloud.google.com/apis/api/chat.googleapis.com/hangouts-chat?project=${CLOUD_PROJECT_ID}`;
 
 // Strict in-memory token cache (never stored in localStorage or sessionStorage)

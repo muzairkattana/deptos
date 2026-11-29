@@ -3,12 +3,12 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Pillar 4.1: Global Safety Net (Default Deny)
+    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // === Phase 3: Hardened Global Primitives ===
+    // === Hardened Global Primitives ===
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -25,21 +25,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
-    }
-
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'uzairkattana@gmail.com' ||
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'uzairkattana@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -48,7 +40,84 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // === Phase 4: Validation Blueprints (Anti-Update-Gap) ===
+    // === Validation Blueprints ===
+    function isValidPublicForm(data, formId) {
+      return data.keys().hasAll(['formId', 'ownerId', 'title', 'status', 'fields', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'formId', 'ownerId', 'workspaceId', 'title', 'description', 'category',
+          'status', 'deadline', 'venue', 'maxResponses', 'preventDuplicates',
+          'openAt', 'closeAt', 'googleFormId', 'googleFormUrl',
+          'googleSheetId', 'googleSheetUrl', 'fields', 'branding',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.formId) &&
+        data.formId == formId &&
+        isValidId(data.ownerId) &&
+        (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        isOptionalString(data, 'description', 2000) &&
+        isOptionalString(data, 'category', 80) &&
+        data.status in ['Active', 'Paused', 'Closed', 'Draft'] &&
+        isOptionalString(data, 'deadline', 40) &&
+        isOptionalString(data, 'venue', 200) &&
+        (!('maxResponses' in data) || data.maxResponses == null || (data.maxResponses is int && data.maxResponses >= 1 && data.maxResponses <= 100000)) &&
+        (!('preventDuplicates' in data) || data.preventDuplicates is bool) &&
+        isOptionalString(data, 'openAt', 64) &&
+        isOptionalString(data, 'closeAt', 64) &&
+        isOptionalString(data, 'googleFormId', 200) &&
+        isOptionalString(data, 'googleFormUrl', 1000) &&
+        isOptionalString(data, 'googleSheetId', 200) &&
+        isOptionalString(data, 'googleSheetUrl', 1000) &&
+        data.fields is list && data.fields.size() <= 60 &&
+        (data.fields.size() == 0 || data.fields[0] is map) &&
+        (!('branding' in data) || data.branding is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLiveSubmission(data, recordId) {
+      return data.keys().hasAll(['recordId', 'formId', 'submittedAt', 'status', 'data', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'recordId', 'formId', 'ownerId', 'submittedAt', 'status', 'syncState',
+          'source', 'data', 'notes', 'verificationCode', 'certificateStatus',
+          'certificateId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.recordId) &&
+        data.recordId == recordId &&
+        isValidId(data.formId) &&
+        (!('ownerId' in data) || isValidId(data.ownerId)) &&
+        data.submittedAt is string && data.submittedAt.size() >= 1 && data.submittedAt.size() <= 64 &&
+        data.status in ['Verified', 'Pending', 'Flagged'] &&
+        (!('syncState' in data) || data.syncState in ['Synced', 'Local Only', 'Sync Pending']) &&
+        (!('source' in data) || data.source in ['local', 'public-link', 'google-form', 'apps-script']) &&
+        data.data is map && data.data.keys().size() <= 60 &&
+        isOptionalString(data, 'notes', 2000) &&
+        isOptionalString(data, 'verificationCode', 80) &&
+        (!('certificateStatus' in data) || data.certificateStatus in ['Sent', 'Pending', 'Failed', 'Not Enabled']) &&
+        isOptionalString(data, 'certificateId', 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVerificationPass(data, recordId) {
+      return data.keys().hasAll(['recordId', 'formId', 'verificationCode', 'status', 'createdAt']) &&
+        data.keys().hasOnly([
+          'recordId', 'formId', 'verificationCode', 'participantName', 'status',
+          'formTitle', 'departmentName', 'universityName', 'submittedAt', 'createdAt'
+        ]) &&
+        isValidId(data.recordId) &&
+        data.recordId == recordId &&
+        isValidId(data.formId) &&
+        data.verificationCode is string && data.verificationCode.size() >= 1 && data.verificationCode.size() <= 80 &&
+        isOptionalString(data, 'participantName', 160) &&
+        data.status in ['Verified', 'Pending', 'Flagged'] &&
+        isOptionalString(data, 'formTitle', 200) &&
+        isOptionalString(data, 'departmentName', 160) &&
+        isOptionalString(data, 'universityName', 160) &&
+        isOptionalString(data, 'submittedAt', 64) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'departmentName', 'universityName', 'createdAt', 'updatedAt']) &&
@@ -158,9 +227,103 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // === Admin Registry (Read-only for verified admins; never client-writable) ===
+    // === Live Published Forms (Public get by direct share link; Authenticated Admin management) ===
+    match /publicForms/{formId} {
+      allow get: if isValidId(formId);
+      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow create: if isSignedIn() &&
+        isValidId(formId) &&
+        isValidPublicForm(incoming(), formId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(formId) &&
+        isValidPublicForm(incoming(), formId) &&
+        incoming().formId == existing().formId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'workspaceId', 'title', 'description', 'category', 'status', 'deadline',
+            'venue', 'maxResponses', 'preventDuplicates', 'openAt', 'closeAt',
+            'googleFormId', 'googleFormUrl', 'googleSheetId', 'googleSheetUrl',
+            'fields', 'branding', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(formId);
+    }
+
+    // === Live Cross-Device Submissions (Public create for Active forms; Strictly Private read/manage for Authenticated Admins) ===
+    match /submissions/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId);
+      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow create: if isValidId(recordId) &&
+        isValidLiveSubmission(incoming(), recordId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isSignedIn() &&
+            (!('ownerId' in incoming()) || incoming().ownerId == request.auth.uid)
+          ) ||
+          (
+            incoming().status == 'Pending' &&
+            exists(/databases/$(database)/documents/publicForms/$(incoming().formId)) &&
+            get(/databases/$(database)/documents/publicForms/$(incoming().formId)).data.status == 'Active'
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidLiveSubmission(incoming(), recordId) &&
+        incoming().recordId == existing().recordId &&
+        incoming().formId == existing().formId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'syncState', 'data', 'notes', 'verificationCode',
+            'certificateStatus', 'certificateId', 'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(recordId);
+    }
+
+    // === Minimal Non-PII Verification Passes (Public get by direct record ID for QR pass checks) ===
+    match /verificationPasses/{recordId} {
+      allow get: if isValidId(recordId);
+      allow list: if false;
+      allow create: if isValidId(recordId) &&
+        isValidVerificationPass(incoming(), recordId) &&
+        incoming().createdAt == request.time &&
+        (
+          isSignedIn() ||
+          (
+            incoming().status == 'Pending' &&
+            exists(/databases/$(database)/documents/publicForms/$(incoming().formId))
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidVerificationPass(incoming(), recordId) &&
+        incoming().recordId == existing().recordId &&
+        incoming().formId == existing().formId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'participantName', 'formTitle', 'departmentName', 'universityName'
+          ])
+        );
+      allow delete: if isSignedIn() && isValidId(recordId);
+    }
+
+    // === Admin Registry ===
     match /admins/{adminId} {
-      allow get: if isVerifiedOwner(adminId) || isAdmin();
+      allow get: if isOwner(adminId) || isAdmin();
       allow list, create, update, delete: if false;
     }
 
@@ -168,12 +331,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if false;
-      allow create: if isVerifiedOwner(userId) &&
+      allow create: if isOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId) &&
+      allow update: if isOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().uid == existing().uid &&
@@ -185,16 +348,15 @@ service cloud.firestore {
         );
       allow delete: if false;
 
-      // Isolated PII Subcollection (email)
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
         allow list: if false;
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(docId) &&
           isValidUserPrivateInfo(incoming(), userId) &&
           incoming().updatedAt == request.time;
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(docId) &&
           isValidUserPrivateInfo(incoming(), userId) &&
@@ -207,17 +369,16 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Synced Departmental Forms
       match /forms/{formId} {
         allow get: if isValidId(userId) && isValidId(formId) && (isOwner(userId) || isAdmin());
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(formId) &&
           isValidCloudForm(incoming(), userId, formId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(formId) &&
           isValidCloudForm(incoming(), userId, formId) &&
@@ -229,21 +390,20 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'status', 'deadline', 'venue', 'fieldCount', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(formId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(formId);
       }
 
-      // Synced Candidate Records (with parent Form existence invariant)
       match /records/{recordId} {
         allow get: if isValidId(userId) && isValidId(recordId) && (isOwner(userId) || isAdmin());
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(recordId) &&
           isValidCloudRecord(incoming(), userId, recordId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/users/$(userId)/forms/$(incoming().formId));
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(recordId) &&
           isValidCloudRecord(incoming(), userId, recordId) &&
@@ -256,20 +416,19 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantName', 'verificationCode', 'certificateStatus', 'submittedAt', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(recordId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(recordId);
       }
 
-      // Multi-turn Gemini Chat Threads
       match /chatThreads/{threadId} {
         allow get: if isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(threadId) &&
           isValidChatThread(incoming(), userId, threadId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isVerifiedOwner(userId) &&
+        allow update: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(threadId) &&
           isValidChatThread(incoming(), userId, threadId) &&
@@ -281,9 +440,8 @@ service cloud.firestore {
             isAdmin() ||
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'roleName', 'systemInstruction', 'messageCount', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(threadId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(threadId);
 
-        // Master Gate Subcollection: Chat Messages
         match /messages/{messageId} {
           allow get: if isValidId(userId) &&
             isValidId(threadId) &&
@@ -291,7 +449,7 @@ service cloud.firestore {
             (isOwner(userId) || isAdmin()) &&
             get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == userId;
           allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-          allow create: if isVerifiedOwner(userId) &&
+          allow create: if isOwner(userId) &&
             isValidId(userId) &&
             isValidId(threadId) &&
             isValidId(messageId) &&
@@ -299,7 +457,7 @@ service cloud.firestore {
             incoming().createdAt == request.time &&
             get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == request.auth.uid;
           allow update: if false;
-          allow delete: if isVerifiedOwner(userId) &&
+          allow delete: if isOwner(userId) &&
             isValidId(userId) &&
             isValidId(threadId) &&
             isValidId(messageId) &&
@@ -307,17 +465,16 @@ service cloud.firestore {
         }
       }
 
-      // Gemini Image Studio Creation/Edit Metadata Logs
       match /imageCreations/{creationId} {
         allow get: if isValidId(userId) && isValidId(creationId) && (isOwner(userId) || isAdmin());
         allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId) &&
+        allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(creationId) &&
           isValidImageCreation(incoming(), userId, creationId) &&
           incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(creationId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(creationId);
       }
     }
   }

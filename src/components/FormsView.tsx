@@ -39,7 +39,6 @@ import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
-import { parseFormPromptLocally } from '../utils/smartFormParser';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
@@ -71,25 +70,6 @@ interface FormsViewProps {
   onOpenRecordsForForm: (formId: string) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
-
-const QUICK_FORM_TEMPLATES: Array<{ label: string; spec: string }> = [
-  {
-    label: 'Event Registration',
-    spec: 'Create an Event Registration form for Department Seminar with Full Name, Reg No, Semester, Section, Email, and WhatsApp Number',
-  },
-  {
-    label: 'FYP Proposal Defense',
-    spec: 'Create a FYP Proposal Defense registration form with Group Leader, Reg No, Email, Supervisor Name, Project Title, and Track',
-  },
-  {
-    label: 'Lab Equipment Requisition',
-    spec: 'Create a Lab Equipment Requisition form for Computing Lab with Student Name, Roll No, Email, Semester, Date Needed, and Hardware Item',
-  },
-  {
-    label: 'Workshop Attendance',
-    spec: 'Create a Workshop Attendance & Certificate form with Full Name, Reg No, Email, Semester, and Department',
-  },
-];
 
 const FIELD_TYPES: Array<{ value: FieldType; label: string }> = [
   { value: 'text', label: 'Short Text' },
@@ -124,7 +104,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
   onToast,
 }) => {
   const readOnly = role === 'Viewer';
-  const [quickSpec, setQuickSpec] = useState('');
   const [launchTab, setLaunchTab] = useState<FormsLaunchTab>(initialLaunchTab || 'preview');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -202,83 +181,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
     } catch {
       onToast('Clipboard permission unavailable.', 'error');
     }
-  };
-
-  const handleQuickBuildForm = (overrideSpec?: string) => {
-    const query = (overrideSpec ?? quickSpec).trim();
-    if (!query) {
-      onToast('Enter a form title or list of fields first, or pick a template below.', 'warning');
-      return;
-    }
-
-    const data = parseFormPromptLocally({
-      prompt: query,
-      deptName: settings.departmentName,
-      universityName: settings.universityName,
-    });
-
-    const rawFields = Array.isArray(data.fields) ? data.fields : [];
-    const mappedFields: FormField[] = rawFields.map(
-      (
-        f: { label?: string; type?: string; required?: boolean; placeholder?: string; options?: string[] },
-        idx: number
-      ) => {
-        const validType = FIELD_TYPES.some((ft) => ft.value === f.type)
-          ? (f.type as FieldType)
-          : 'text';
-        const cleanId =
-          (f.label || `field_${idx + 1}`)
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')
-            .replace(/^_|_$/g, '') || `field_${idx + 1}`;
-        return {
-          id: `${cleanId}_${idx}`,
-          label: f.label || `Field ${idx + 1}`,
-          type: validType,
-          required: Boolean(f.required),
-          placeholder: f.placeholder || '',
-          options: Array.isArray(f.options) && f.options.length > 0 ? f.options : undefined,
-        };
-      }
-    );
-
-    const parsedMax =
-      typeof data.maxResponses === 'number' && Number.isFinite(data.maxResponses) && data.maxResponses > 0
-        ? Math.floor(data.maxResponses)
-        : null;
-
-    const newForm: DeptForm = {
-      id: `form-${Date.now()}`,
-      title: data.title || 'New Departmental Form',
-      description: data.description || '',
-      category: data.category || 'Departmental',
-      status: 'Active',
-      deadline: data.deadline || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-      venue: data.venue || settings.departmentName || 'Main Campus',
-      maxResponses: parsedMax,
-      preventDuplicates: true,
-      createdAt: new Date().toISOString(),
-      fields:
-        mappedFields.length > 0
-          ? mappedFields
-          : [
-              { id: 'fullName', label: 'Full Name', type: 'text', required: true },
-              { id: 'regNo', label: 'Registration No', type: 'text', required: true },
-            ],
-      announcements: {
-        formal: data.announcements?.formal || '',
-        friendly: data.announcements?.friendly || '',
-        urgent: data.announcements?.urgent || '',
-      },
-    };
-
-    onAddForm(newForm);
-    setQuickSpec('');
-    setLaunchTab('preview');
-    onToast(`Created "${newForm.title}" with ${newForm.fields.length} fields.`, 'success');
-    setTimeout(() => {
-      launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 80);
   };
 
   const handleCreateBlankForm = () => {
@@ -384,12 +286,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Departmental Form Studio & Quick Builder */}
+      {/* Departmental Form Studio */}
       <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-5 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-balance">
-              Form Studio &amp; Quick Builder
+              Form Studio
             </h1>
             <p className="text-xs text-slate-600 mt-1">
               Build live Firebase registration forms — every mobile or online submission streams straight into your dashboard in real time.
@@ -417,54 +319,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
               <Plus className="w-4 h-4" />
               Create Blank Form
             </button>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <label htmlFor="quick-form-spec" className="sr-only">
-              Quickly specify form title and fields
-            </label>
-            <input
-              id="quick-form-spec"
-              type="text"
-              disabled={readOnly}
-              value={quickSpec}
-              onChange={(e) => setQuickSpec(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleQuickBuildForm();
-                }
-              }}
-              placeholder='Quick build: e.g., "Seminar Registration with Full Name, Reg No, Email, Semester, Phone"'
-              className="flex-1 min-h-[44px] rounded-xl border border-sky-200/90 bg-white/95 focus:bg-white px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 shadow-2xs focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20 focus:border-[var(--brand-primary)] transition-colors"
-            />
-            <button
-              type="button"
-              onClick={() => handleQuickBuildForm()}
-              disabled={readOnly || !quickSpec.trim()}
-              className="min-h-[44px] px-5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white disabled:opacity-45 text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4 text-[var(--brand-primary)]" />
-              Build Form
-            </button>
-          </div>
-
-          {/* Instant Departmental Templates */}
-          <div className="pt-1 flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold text-slate-600 mr-1">Templates:</span>
-            {QUICK_FORM_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.label}
-                type="button"
-                disabled={readOnly}
-                onClick={() => handleQuickBuildForm(tpl.spec)}
-                className="px-3 py-1.5 rounded-lg bg-white/85 hover:bg-white border border-sky-200/80 hover:border-[var(--brand-primary)] text-xs font-medium text-slate-700 hover:text-slate-950 transition-colors shadow-2xs"
-              >
-                + {tpl.label}
-              </button>
-            ))}
           </div>
         </div>
       </section>
@@ -1459,7 +1313,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
           <p className="text-sm font-semibold text-slate-800">No forms available</p>
           <p className="text-xs text-slate-500 mt-1">
-            Use a departmental template above or click Create Blank Form to publish a live Firebase form.
+            Click Create Blank Form above to build and publish a live Firebase form.
           </p>
         </div>
       )}

@@ -153,13 +153,15 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           {/* Top Institutional Crest Lockup */}
           <div className="relative z-10 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-2xl bg-white/95 border border-white/30 p-2 flex items-center justify-center shadow-md shrink-0">
-                <img
-                  src={universityLogoUrl}
-                  alt={`${settings.universityName} logo`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain"
-                />
+              <div className="login-crest-orbit w-14 h-14 inline-flex shrink-0">
+                <div className="login-crest-orbit-inner w-full h-full p-2 flex items-center justify-center">
+                  <img
+                    src={universityLogoUrl}
+                    alt={`${settings.universityName} emblem`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
               </div>
               <div className="min-w-0">
                 <p className="font-display text-lg font-bold tracking-tight text-white truncate leading-tight">
@@ -175,17 +177,12 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             </span>
           </div>
 
-          {/* Center-Bottom Editorial Headline + Translucent Glass Architecture Showcase */}
+          {/* Center-Bottom Editorial Overview + Translucent Glass Architecture Showcase */}
           <div className="relative z-10 space-y-6">
-            <div className="space-y-3 max-w-lg">
-              <h1 className="font-display text-4xl xl:text-[42px] font-extrabold tracking-[-0.03em] leading-[1.09] text-white [text-wrap:balance]">
-                Precision operations for modern departments.
-              </h1>
-              <p className="text-[14.5px] leading-relaxed text-slate-200/90">
-                A centralized administrative suite built for live event registrations, isolated
-                record tables, and instant verification passes.
-              </p>
-            </div>
+            <p className="max-w-lg text-[16px] xl:text-[17px] font-medium leading-relaxed text-slate-100/95 [text-wrap:balance]">
+              A centralized administrative suite built for live event registrations, isolated
+              record tables, and instant verification passes.
+            </p>
 
             {/* Translucent Frosted Glass Architectural Overview Panel */}
             <div className="rounded-2xl bg-[#071226]/72 backdrop-blur-xl border border-white/15 p-5 shadow-[0_20px_50px_-20px_rgba(2,6,23,0.7)]">
@@ -233,15 +230,17 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             aria-hidden="true"
             className="absolute inset-0 bg-gradient-to-t from-[#050C1D]/95 via-[#07142D]/78 to-[#060F24]/65"
           />
-          <div className="relative z-10 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-white/95 border border-white/30 p-1.5 flex items-center justify-center shadow-sm shrink-0">
-                <img
-                  src={universityLogoUrl}
-                  alt={`${settings.universityName} logo`}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain"
-                />
+          <div className="relative z-10">
+            <div className="flex items-center gap-3.5">
+              <div className="login-crest-orbit w-12 h-12 inline-flex shrink-0">
+                <div className="login-crest-orbit-inner w-full h-full p-1.5 flex items-center justify-center">
+                  <img
+                    src={universityLogoUrl}
+                    alt={`${settings.universityName} emblem`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
               </div>
               <div className="min-w-0">
                 <p className="font-display text-base font-bold tracking-tight text-white truncate leading-tight">
@@ -252,9 +251,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </p>
               </div>
             </div>
-            <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-[-0.025em] leading-tight text-white [text-wrap:balance]">
-              Precision operations for modern departments.
-            </h1>
           </div>
         </div>
 
@@ -268,28 +264,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
           {/* Core Sign-In Composition */}
           <div className="w-full max-w-[388px] mx-auto my-auto py-4 sm:py-6 lg:py-4 space-y-7">
-            {/* Signature Circulating Orbit Crest + Editorial Heading */}
-            <div className="space-y-4">
-              <div className="login-crest-orbit w-14 h-14 inline-flex">
-                <div className="login-crest-orbit-inner w-full h-full p-2 flex items-center justify-center">
-                  <img
-                    src={universityLogoUrl}
-                    alt={`${settings.universityName} emblem`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <h2 className="font-display text-[26px] sm:text-[28px] font-extrabold tracking-[-0.025em] text-slate-950 leading-tight [text-wrap:balance]">
-                  Welcome back
-                </h2>
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  Sign in with your authorized department email and password to access the
-                  workspace.
-                </p>
-              </div>
+            {/* Editorial Heading */}
+            <div>
+              <h1 className="font-display text-[28px] sm:text-[30px] font-extrabold tracking-[-0.025em] text-slate-950 leading-tight [text-wrap:balance]">
+                Welcome back
+              </h1>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-5" noValidate>

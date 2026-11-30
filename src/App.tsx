@@ -20,6 +20,7 @@ import {
   Settings,
   ShieldCheck,
   Upload,
+  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ import type {
   WorkspaceSession,
 } from './types';
 import {
+  createDemoWorkspaceData,
   createEmptyWorkspaceData,
   DEFAULT_SETTINGS,
   isLegacySampleId,
@@ -99,6 +101,7 @@ import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
 import { HomeView } from './components/HomeView';
 import { FormsView, type FormsLaunchTab } from './components/FormsView';
 import { RecordsView } from './components/RecordsView';
+import { AttendanceView } from './components/AttendanceView';
 import { ToolsView, type ToolSubTab } from './components/ToolsView';
 import { SettingsView } from './components/SettingsView';
 import { ExportSheet } from './components/ExportSheet';
@@ -109,10 +112,16 @@ import { OfflineIndicator } from './components/PWAInstallUI';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+const NAV_ITEMS: Array<{
+  id: TabId;
+  label: string;
+  mobileLabel?: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'forms', label: 'Forms', icon: FilePlus2 },
   { id: 'records', label: 'Records', icon: ClipboardList },
+  { id: 'attendance', label: 'Attendance', mobileLabel: 'Attend', icon: UserCheck },
   { id: 'tools', label: 'Tools', icon: Wrench },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -188,6 +197,13 @@ export default function App() {
     signOut: firebaseSignOut,
     clearAuthError: clearFirebaseAuthError,
   } = useFirebase();
+  const isLocalAutostart = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname;
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    if (!isLocalHost) return false;
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  }, []);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
@@ -418,6 +434,68 @@ export default function App() {
 
         // 3. Load clean local workspace (zero dummy data)
         const savedSession = await OrgDB.getActiveSession();
+        if (isLocalAutostart) {
+          const previewWsId = 'ws-local-autostart';
+          const savedPreview = await OrgDB.getWorkspaceData(previewWsId);
+          if (savedPreview && savedPreview.forms.length > 0 && active) {
+            hydrateWorkspace(
+              {
+                userId: 'local-preview',
+                fullName: savedPreview.settings.adminName,
+                email: 'preview@localhost',
+                workspaceId: previewWsId,
+                role: 'Admin',
+                signedInAt: new Date().toISOString(),
+              },
+              savedPreview
+            );
+            return;
+          }
+          const demo = createDemoWorkspaceData();
+          const previewData: WorkspacePersistedData = {
+            ...demo,
+            workspaceId: previewWsId,
+            forms: demo.forms.map((f, idx) => ({
+              ...f,
+              id: f.id.replace('form-demo-', 'form-local-'),
+              isSample: false,
+              googleFormUrl:
+                idx === 0
+                  ? 'https://docs.google.com/forms/d/local-ai-summit/viewform'
+                  : f.googleFormUrl,
+            })),
+            records: demo.records.map((r) => ({
+              ...r,
+              id: r.id.replace('rec-demo-', 'rec-local-'),
+              formId: r.formId.replace('form-demo-', 'form-local-'),
+              isSample: false,
+            })),
+            contacts: demo.contacts.map((c) => ({
+              ...c,
+              id: c.id.replace('cnt-demo-', 'cnt-local-'),
+              isSample: false,
+            })),
+            notes: demo.notes.map((n) => ({
+              ...n,
+              id: n.id.replace('note-demo-', 'note-local-'),
+              isSample: false,
+            })),
+          };
+          if (active) {
+            hydrateWorkspace(
+              {
+                userId: 'local-preview',
+                fullName: previewData.settings.adminName,
+                email: 'preview@localhost',
+                workspaceId: previewWsId,
+                role: 'Admin',
+                signedInAt: new Date().toISOString(),
+              },
+              previewData
+            );
+          }
+          return;
+        }
         if (savedSession) {
           const data = await OrgDB.getWorkspaceData(savedSession.workspaceId);
           if (data && active) {
@@ -453,7 +531,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [hydrateWorkspace, publicParams, verifyParams]);
+  }, [hydrateWorkspace, isLocalAutostart, publicParams, verifyParams]);
 
   // === Persist Active Workspace State to IndexedDB & Publish Shareable Forms to Server ===
   useEffect(() => {
@@ -1064,6 +1142,25 @@ export default function App() {
         departmentName: settings.departmentName,
         universityName: settings.universityName,
       }).catch(reportFirestoreWriteError);
+    }
+  };
+
+  const handleBulkUpdateRecords = (updatedList: FormRecord[]) => {
+    if (updatedList.length === 0) return;
+    const updatedMap = new Map<string, FormRecord>();
+    for (const item of updatedList) {
+      updatedMap.set(item.id, { ...item, syncState: 'Synced' });
+    }
+    setRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+    if (isFirestoreConfigured && firebaseUser) {
+      for (const syncedRec of updatedMap.values()) {
+        const targetForm = formsRef.current.find((f) => f.id === syncedRec.formId);
+        saveAdminSubmissionToFirestore(syncedRec, firebaseUser.uid, {
+          formTitle: targetForm?.title,
+          departmentName: settings.departmentName,
+          universityName: settings.universityName,
+        }).catch(reportFirestoreWriteError);
+      }
     }
   };
 
@@ -2227,7 +2324,7 @@ export default function App() {
   }
 
   // === Protected Admin Login Gate (Email & Password via Firebase Auth; bypassed for public ?form= & ?verify= links) ===
-  if (!firebaseUser) {
+  if (!firebaseUser && !isLocalAutostart) {
     return (
       <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
         <SignInGate
@@ -2611,6 +2708,21 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'attendance' && (
+                <AttendanceView
+                  forms={forms}
+                  records={records}
+                  selectedFormId={selectedFormId}
+                  settings={settings}
+                  isSyncingCloud={isSyncingFirestore}
+                  onSyncCloud={handleSyncFirestoreNow}
+                  onSelectForm={setSelectedFormId}
+                  onUpdateRecord={handleUpdateRecord}
+                  onBulkUpdateRecords={handleBulkUpdateRecords}
+                  onToast={showToast}
+                />
+              )}
+
               {activeTab === 'tools' && (
                 <ToolsView
                   activeSubTab={toolsSubTab}
@@ -2671,7 +2783,7 @@ export default function App() {
           className="mobile-tablet-bottom-nav fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pb-3 pb-safe bg-gradient-to-t from-[#F3F5F9]/95 via-[#F3F5F9]/75 to-transparent pointer-events-none"
         >
           <div className="dock-orbit-frame max-w-md mx-auto pointer-events-auto">
-            <div className="dock-orbit-surface p-1.5 grid grid-cols-5 gap-1.5">
+            <div className="dock-orbit-surface p-1.5 grid grid-cols-6 gap-1">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -2680,15 +2792,18 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigateTab(item.id)}
+                    aria-label={item.label}
                     aria-current={active ? 'page' : undefined}
-                    className={`min-h-[54px] py-1.5 px-1 rounded-[20px] flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95 ${
+                    className={`min-h-[54px] py-1.5 px-0.5 rounded-[18px] flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95 ${
                       active
                         ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
                         : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
                     }`}
                   >
-                    <Icon className="w-[18px] h-[18px]" />
-                    <span className="text-[10px] leading-none tracking-tight">{item.label}</span>
+                    <Icon className="w-[17px] h-[17px] shrink-0" />
+                    <span className="text-[10px] leading-none tracking-tight">
+                      {item.mobileLabel || item.label}
+                    </span>
                   </button>
                 );
               })}

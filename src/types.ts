@@ -1,4 +1,4 @@
-export type TabId = 'home' | 'forms' | 'records' | 'tools' | 'settings';
+export type TabId = 'home' | 'forms' | 'records' | 'attendance' | 'tools' | 'settings';
 
 export type WorkspaceRole = 'Admin' | 'Coordinator' | 'Viewer';
 

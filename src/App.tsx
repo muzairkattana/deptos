@@ -164,7 +164,36 @@ export default function App() {
   const [records, setRecords] = useState<FormRecord[]>([]);
   const [contacts, setContacts] = useState<DeptContact[]>([]);
   const [notes, setNotes] = useState<DeptNote[]>([]);
-  const [settings, setSettings] = useState<DeptSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<DeptSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem('deptos_login_branding_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<
+          Pick<DeptSettings, 'universityName' | 'departmentName' | 'universityShortName'>
+        >;
+        return {
+          ...DEFAULT_SETTINGS,
+          universityName:
+            parsed.universityName?.trim() &&
+            parsed.universityName.trim() !== 'University Operations Portal'
+              ? parsed.universityName.trim()
+              : DEFAULT_SETTINGS.universityName,
+          departmentName:
+            parsed.departmentName?.trim() &&
+            parsed.departmentName.trim() !== 'Department Administration'
+              ? parsed.departmentName.trim()
+              : DEFAULT_SETTINGS.departmentName,
+          universityShortName:
+            parsed.universityShortName !== undefined
+              ? parsed.universityShortName
+              : DEFAULT_SETTINGS.universityShortName,
+        };
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return DEFAULT_SETTINGS;
+  });
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [swipeDir, setSwipeDir] = useState<-1 | 0 | 1>(0);
@@ -534,6 +563,21 @@ export default function App() {
   }, [hydrateWorkspace, isLocalAutostart, publicParams, verifyParams]);
 
   // === Persist Active Workspace State to IndexedDB & Publish Shareable Forms to Server ===
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'deptos_login_branding_v1',
+        JSON.stringify({
+          universityName: settings.universityName,
+          departmentName: settings.departmentName,
+          universityShortName: settings.universityShortName,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [settings.universityName, settings.departmentName, settings.universityShortName]);
+
   useEffect(() => {
     if (!session || hydratedWorkspaceIdRef.current !== session.workspaceId) return;
     const timer = window.setTimeout(() => {

@@ -59,16 +59,16 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
   size = 'desktop',
 }) => {
   const isDesktop = size === 'desktop';
-  const showUniversityEyebrow =
-    Boolean(universityName?.trim()) &&
-    universityName.trim().toLowerCase() !== departmentName.trim().toLowerCase();
+  const cleanUniversityName =
+    universityName?.trim() || 'University of Engineering and Technology Mardan';
+  const cleanDepartmentName = departmentName?.trim() || 'Department of Computer Science';
 
   return (
     <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
       {/* Pure Transparent Institutional Emblem (Zero Background) */}
       <img
         src={logoSrc}
-        alt={`${universityName || appShortName} emblem`}
+        alt={`${cleanUniversityName} emblem`}
         referrerPolicy="no-referrer"
         className={`bg-transparent object-contain shrink-0 select-none drop-shadow-[0_4px_14px_rgba(2,6,23,0.52)] ${
           isDesktop ? 'w-[60px] h-[60px] xl:w-[66px] xl:h-[66px]' : 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
@@ -79,20 +79,22 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
       <div
         aria-hidden="true"
         className={`w-px shrink-0 bg-gradient-to-b from-transparent via-white/45 to-transparent ${
-          isDesktop ? 'h-12' : 'h-10 sm:h-11'
+          isDesktop ? 'h-14' : 'h-11 sm:h-12'
         }`}
       />
 
       {/* Editorial Institutional Wordmark Stack */}
       <div className="min-w-0 flex-1">
-        {showUniversityEyebrow && (
-          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-sky-100/95 truncate leading-none mb-1.5 drop-shadow-[0_1px_4px_rgba(2,6,23,0.65)]">
-            {universityName}
-          </p>
-        )}
         <p
-          className={`font-display font-extrabold tracking-[-0.03em] text-white truncate leading-none drop-shadow-[0_2px_12px_rgba(2,6,23,0.6)] ${
-            isDesktop ? 'text-[26px] xl:text-[29px]' : 'text-[21px] sm:text-[23px]'
+          className={`font-semibold uppercase tracking-[0.13em] text-sky-100/95 leading-[1.25] line-clamp-2 mb-1 drop-shadow-[0_1px_4px_rgba(2,6,23,0.7)] ${
+            isDesktop ? 'text-[10.5px]' : 'text-[9.5px] sm:text-[10px]'
+          }`}
+        >
+          {cleanUniversityName}
+        </p>
+        <p
+          className={`font-display font-extrabold tracking-[-0.03em] text-white truncate leading-none drop-shadow-[0_2px_12px_rgba(2,6,23,0.62)] ${
+            isDesktop ? 'text-[25px] xl:text-[28px]' : 'text-[20px] sm:text-[22px]'
           }`}
         >
           {appShortName}
@@ -103,11 +105,11 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
             className="w-4 h-[1.5px] bg-sky-300 shrink-0 shadow-[0_0_8px_rgba(125,211,252,0.7)]"
           />
           <p
-            className={`font-medium tracking-[0.015em] text-white/92 truncate leading-tight drop-shadow-[0_1px_5px_rgba(2,6,23,0.65)] ${
+            className={`font-medium tracking-[0.015em] text-white/95 truncate leading-tight drop-shadow-[0_1px_5px_rgba(2,6,23,0.68)] ${
               isDesktop ? 'text-[12.5px]' : 'text-[11.5px] sm:text-[12px]'
             }`}
           >
-            {departmentName || 'Department Administration'}
+            {cleanDepartmentName}
           </p>
         </div>
       </div>

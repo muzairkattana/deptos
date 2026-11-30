@@ -32,8 +32,10 @@ export function createDefaultSettings(params?: {
   universityLogoDataUrl?: string;
   logoDataUrl?: string;
 }): DeptSettings {
-  const universityName = params?.universityName?.trim() || 'University Operations Portal';
-  const departmentName = params?.departmentName?.trim() || 'Department Administration';
+  const universityName =
+    params?.universityName?.trim() || 'University of Engineering and Technology Mardan';
+  const departmentName =
+    params?.departmentName?.trim() || 'Department of Computer Science';
   const adminName = params?.adminName?.trim() || 'Administrator';
   const refCode =
     universityName
@@ -137,6 +139,16 @@ export function stripLegacySampleData(data: WorkspacePersistedData): WorkspacePe
   const isLegacyDemoBranding =
     rawSettings.universityName === 'Horizon Institute of Technology' ||
     rawSettings.adminName === 'Amina Farooq';
+  const normalizedUniversityName =
+    !rawSettings.universityName?.trim() ||
+    rawSettings.universityName.trim() === 'University Operations Portal'
+      ? DEFAULT_SETTINGS.universityName
+      : rawSettings.universityName;
+  const normalizedDepartmentName =
+    !rawSettings.departmentName?.trim() ||
+    rawSettings.departmentName.trim() === 'Department Administration'
+      ? DEFAULT_SETTINGS.departmentName
+      : rawSettings.departmentName;
 
   const cleanSettings: DeptSettings = isLegacyDemoBranding
     ? {
@@ -157,6 +169,8 @@ export function stripLegacySampleData(data: WorkspacePersistedData): WorkspacePe
       }
     : {
         ...rawSettings,
+        universityName: normalizedUniversityName,
+        departmentName: normalizedDepartmentName,
         members: (rawSettings.members || []).filter(
           (m) => !m.id.startsWith('mem-demo-') && !m.email.endsWith('@horizon-demo.edu')
         ),

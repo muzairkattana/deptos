@@ -4,11 +4,17 @@ import type { FormRecord } from '../types';
 import {
   buildPaymentWhatsAppNotice,
   computePaymentSummary,
+  encodePaymentConfigMeta,
+  encodePaymentMeta,
+  extractCleanSubmissionDataAndPayment,
+  extractPaymentConfigFromFormDoc,
   formatMoney,
   getEffectivePayment,
   markRecordPaid,
   markRecordRefunded,
   normalizeFormPaymentConfig,
+  PAYMENT_CONFIG_BRANDING_META_KEY,
+  PAYMENT_DATA_META_KEY,
   resetRecordUnpaid,
 } from './paymentLedger';
 
@@ -115,4 +121,74 @@ test('normalizeFormPaymentConfig guards negative numbers and builds WhatsApp ref
   assert.ok(refundUrl.includes('wa.me/923433885835'));
   assert.ok(decodeURIComponent(refundUrl).includes('refunded via EasyPaisa'));
   assert.ok(decodeURIComponent(refundUrl).includes('PKR 1,500'));
+});
+
+test('embedded Firestore payment metadata round-trips cleanly and strips reserved key from form data', () => {
+  const refunded = markRecordRefunded(
+    markRecordPaid(undefined, {
+      amountPaid: 1500,
+      method: 'EasyPaisa',
+      reference: 'EP-101',
+      paidAt: '2026-11-29T09:00:00.000Z',
+    }),
+    {
+      refundAmount: 1500,
+      method: 'JazzCash',
+      reference: 'JC-202',
+      note: 'Returned from university travel grant',
+      refundedAt: '2026-11-30T10:00:00.000Z',
+    }
+  );
+  const encoded = encodePaymentMeta(refunded);
+  assert.ok(encoded && encoded.length < 1000);
+
+  const rawFirestoreData = {
+    fullName: 'Zara Mansoor',
+    regNo: 'CS-2026-042',
+    [PAYMENT_DATA_META_KEY]: encoded,
+  };
+
+  const { data, payment } = extractCleanSubmissionDataAndPayment(rawFirestoreData, undefined);
+  assert.equal(data.fullName, 'Zara Mansoor');
+  assert.equal(data.regNo, 'CS-2026-042');
+  assert.equal(PAYMENT_DATA_META_KEY in data, false);
+  assert.equal(payment?.status, 'Refunded');
+  assert.equal(payment?.amountPaid, 1500);
+  assert.equal(payment?.paymentMethod, 'EasyPaisa');
+  assert.equal(payment?.refundAmount, 1500);
+  assert.equal(payment?.refundMethod, 'JazzCash');
+  assert.equal(payment?.note, 'Returned from university travel grant');
+
+  // Unpaid reset produces undefined meta so Firestore document removes payment cleanly
+  assert.equal(encodePaymentMeta(resetRecordUnpaid()), undefined);
+});
+
+test('embedded Firestore form paymentConfig metadata round-trips cleanly from branding map', () => {
+  const encodedCfg = encodePaymentConfigMeta({
+    enabled: true,
+    amount: 2500,
+    currency: 'PKR',
+    refundable: true,
+    instructions: 'Pay to CR; refunded after university grant.',
+  });
+  assert.ok(encodedCfg);
+
+  const decoded = extractPaymentConfigFromFormDoc(
+    {
+      universityName: 'UET Mardan',
+      [PAYMENT_CONFIG_BRANDING_META_KEY]: encodedCfg,
+    },
+    undefined
+  );
+  assert.equal(decoded?.enabled, true);
+  assert.equal(decoded?.amount, 2500);
+  assert.equal(decoded?.currency, 'PKR');
+  assert.equal(decoded?.refundable, true);
+  assert.equal(decoded?.instructions, 'Pay to CR; refunded after university grant.');
+
+  // Corrupted JSON never throws
+  assert.equal(
+    extractPaymentConfigFromFormDoc({ [PAYMENT_CONFIG_BRANDING_META_KEY]: '{bad json' }, undefined),
+    undefined
+  );
 });

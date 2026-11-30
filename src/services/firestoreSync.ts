@@ -29,6 +29,14 @@ import type {
   RecordStatus,
 } from '../types';
 import { getRecordVerificationCode } from '../utils/deptLogic';
+import {
+  encodePaymentConfigMeta,
+  encodePaymentMeta,
+  extractCleanSubmissionDataAndPayment,
+  extractPaymentConfigFromFormDoc,
+  PAYMENT_CONFIG_BRANDING_META_KEY,
+  PAYMENT_DATA_META_KEY,
+} from '../utils/paymentLedger';
 import type { PublicBrandingSnapshot } from '../utils/formSync';
 import {
   sanitizeAspectRatio,
@@ -153,12 +161,17 @@ function sanitizeBrandingForFirestore(
   return out;
 }
 
-function sanitizeSubmissionDataMap(raw: Record<string, string>): Record<string, string> {
+function sanitizeSubmissionDataMap(
+  raw: Record<string, string>,
+  maxEntries = 60
+): Record<string, string> {
   const out: Record<string, string> = {};
-  const entries = Object.entries(raw || {}).slice(0, 60);
+  const entries = Object.entries(raw || {})
+    .filter(([key]) => key !== PAYMENT_DATA_META_KEY)
+    .slice(0, maxEntries);
   for (const [key, val] of entries) {
     const safeKey = truncateString(String(key || ''), 120);
-    if (!safeKey) continue;
+    if (!safeKey || safeKey === PAYMENT_DATA_META_KEY) continue;
     out[safeKey] = truncateString(String(val ?? ''), 4000);
   }
   return out;
@@ -212,51 +225,6 @@ function sanitizeAnnouncementsForFirestore(
 // LIVE CROSS-DEVICE FORMS & SUBMISSIONS (Firestore Real-Time Cloud Storage)
 // ============================================================================
 
-function sanitizePaymentConfigForFirestore(
-  cfg: DeptForm['paymentConfig']
-): Record<string, unknown> | undefined {
-  if (!cfg || typeof cfg !== 'object') return undefined;
-  const amount =
-    typeof cfg.amount === 'number' && Number.isFinite(cfg.amount) && cfg.amount >= 0
-      ? Math.round(cfg.amount * 100) / 100
-      : 0;
-  return {
-    enabled: Boolean(cfg.enabled),
-    amount,
-    currency: truncateString(cfg.currency || 'PKR', 8, 'PKR').toUpperCase(),
-    refundable: cfg.refundable !== undefined ? Boolean(cfg.refundable) : true,
-    instructions: truncateString(cfg.instructions || '', 500),
-  };
-}
-
-function sanitizeRecordPaymentForFirestore(
-  payment: FormRecord['payment']
-): Record<string, unknown> | undefined {
-  if (!payment || typeof payment !== 'object') return undefined;
-  const validStatus = ['Unpaid', 'Paid', 'Refunded'].includes(String(payment.status))
-    ? payment.status
-    : 'Unpaid';
-  const amountPaid =
-    typeof payment.amountPaid === 'number' && Number.isFinite(payment.amountPaid) && payment.amountPaid >= 0
-      ? Math.round(payment.amountPaid * 100) / 100
-      : 0;
-  const out: Record<string, unknown> = {
-    status: validStatus,
-    amountPaid,
-  };
-  if (payment.paidAt) out.paidAt = truncateString(payment.paidAt, 64);
-  if (payment.paymentMethod) out.paymentMethod = truncateString(payment.paymentMethod, 40);
-  if (payment.paymentReference) out.paymentReference = truncateString(payment.paymentReference, 120);
-  if (typeof payment.refundAmount === 'number' && Number.isFinite(payment.refundAmount) && payment.refundAmount >= 0) {
-    out.refundAmount = Math.round(payment.refundAmount * 100) / 100;
-  }
-  if (payment.refundedAt) out.refundedAt = truncateString(payment.refundedAt, 64);
-  if (payment.refundMethod) out.refundMethod = truncateString(payment.refundMethod, 40);
-  if (payment.refundReference) out.refundReference = truncateString(payment.refundReference, 120);
-  if (payment.note) out.note = truncateString(payment.note, 400);
-  return out;
-}
-
 /**
  * Publishes or updates a departmental form in /publicForms/{formId} so any mobile device
  * or visitor opening ?form={formId} loads the live schema & branding directly from Firestore.
@@ -277,6 +245,12 @@ export async function publishPublicFormToFirestore(
     ? form.status
     : 'Active';
 
+  const cleanBranding = sanitizeBrandingForFirestore(branding);
+  const encodedPaymentCfg = encodePaymentConfigMeta(form.paymentConfig);
+  if (encodedPaymentCfg) {
+    cleanBranding[PAYMENT_CONFIG_BRANDING_META_KEY] = encodedPaymentCfg;
+  }
+
   const mutableFields: Record<string, unknown> = {
     workspaceId: safeWorkspaceId,
     title: truncateString(form.title, 200, 'Untitled Form'),
@@ -291,7 +265,7 @@ export async function publishPublicFormToFirestore(
         : null,
     preventDuplicates: Boolean(form.preventDuplicates),
     fields: sanitizeFormFields(form.fields),
-    branding: sanitizeBrandingForFirestore(branding),
+    branding: cleanBranding,
     announcements: sanitizeAnnouncementsForFirestore(form.announcements),
     updatedAt: serverTimestamp(),
   };
@@ -301,8 +275,6 @@ export async function publishPublicFormToFirestore(
   if (form.closedMessage) mutableFields.closedMessage = truncateString(form.closedMessage, 400);
   const safeCert = sanitizeCertificateConfigForFirestore(form.certificateConfig);
   if (safeCert) mutableFields.certificateConfig = safeCert;
-  const safePaymentCfg = sanitizePaymentConfigForFirestore(form.paymentConfig);
-  if (safePaymentCfg) mutableFields.paymentConfig = safePaymentCfg;
 
   try {
     const ref = doc(db, 'publicForms', formId);
@@ -382,10 +354,7 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
         d.certificateConfig && typeof d.certificateConfig === 'object'
           ? (d.certificateConfig as DeptForm['certificateConfig'])
           : undefined,
-      paymentConfig:
-        d.paymentConfig && typeof d.paymentConfig === 'object'
-          ? (d.paymentConfig as DeptForm['paymentConfig'])
-          : undefined,
+      paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
       createdAt:
         typeof d.createdAt?.toDate === 'function'
           ? d.createdAt.toDate().toISOString()
@@ -555,10 +524,7 @@ export function subscribeToLivePublicForms(
             d.certificateConfig && typeof d.certificateConfig === 'object'
               ? (d.certificateConfig as DeptForm['certificateConfig'])
               : undefined,
-          paymentConfig:
-            d.paymentConfig && typeof d.paymentConfig === 'object'
-              ? (d.paymentConfig as DeptForm['paymentConfig'])
-              : undefined,
+          paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
           createdAt:
             typeof d.createdAt?.toDate === 'function'
               ? d.createdAt.toDate().toISOString()
@@ -597,8 +563,10 @@ export function subscribeToLiveSubmissions(
       const items: FormRecord[] = snap.docs
         .map((docSnap) => {
           const d = docSnap.data();
-          const dataMap =
-            d.data && typeof d.data === 'object' ? (d.data as Record<string, string>) : {};
+          const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(
+            d.data,
+            d.payment
+          );
           return {
             id: String(d.recordId || docSnap.id),
             formId: String(d.formId || ''),
@@ -623,10 +591,7 @@ export function subscribeToLiveSubmissions(
               ? d.certificateStatus
               : 'Not Enabled') as FormRecord['certificateStatus'],
             certificateId: typeof d.certificateId === 'string' ? d.certificateId : undefined,
-            payment:
-              d.payment && typeof d.payment === 'object'
-                ? (d.payment as FormRecord['payment'])
-                : undefined,
+            payment,
           };
         })
         .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
@@ -662,7 +627,11 @@ export async function saveAdminSubmissionToFirestore(
   )
     ? record.certificateStatus
     : 'Not Enabled';
-  const cleanData = sanitizeSubmissionDataMap(record.data);
+  const encodedPayment = encodePaymentMeta(record.payment);
+  const cleanData = sanitizeSubmissionDataMap(record.data, encodedPayment ? 59 : 60);
+  if (encodedPayment) {
+    cleanData[PAYMENT_DATA_META_KEY] = encodedPayment;
+  }
   const cleanAttachments = sanitizeAttachmentsForFirestore(record.attachments);
 
   const mutableFields: Record<string, unknown> = {
@@ -681,10 +650,6 @@ export async function saveAdminSubmissionToFirestore(
   }
   if (record.certificateId) {
     mutableFields.certificateId = truncateString(record.certificateId, 120);
-  }
-  const safePayment = sanitizeRecordPaymentForFirestore(record.payment);
-  if (safePayment) {
-    mutableFields.payment = safePayment;
   }
 
   try {

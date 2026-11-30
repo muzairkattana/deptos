@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
   Award,
   CheckCircle2,
   Download,
@@ -19,6 +21,7 @@ import {
   Table2,
   Trash2,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -27,7 +30,9 @@ import type {
   DeptSettings,
   ExternalRecordFilter,
   FormRecord,
+  PaymentStatus,
   RecordAttachment,
+  RecordPaymentInfo,
   RecordStatus,
   WorkspaceRole,
 } from '../types';
@@ -55,6 +60,17 @@ import {
   type BatchExportDocumentType,
 } from './BatchCertificateExportModal';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import {
+  PaymentActionModal,
+  type PaymentModalInitialMode,
+} from './PaymentActionModal';
+import {
+  computePaymentSummary,
+  formatMoney,
+  getEffectivePayment,
+  normalizeFormPaymentConfig,
+  sanitizeAmount,
+} from '../utils/paymentLedger';
 
 interface RecordsViewProps {
   forms: DeptForm[];
@@ -69,6 +85,7 @@ interface RecordsViewProps {
   focusRecordId?: string | null;
   onConsumeFocusRecord?: () => void;
   onSelectForm: (formId: string) => void;
+  onUpdateForm?: (form: DeptForm) => void;
   onAddRecord: (
     formId: string,
     data: Record<string, string>,
@@ -97,6 +114,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   focusRecordId,
   onConsumeFocusRecord,
   onSelectForm,
+  onUpdateForm,
   onAddRecord,
   onUpdateRecord,
   onDeleteRecords,
@@ -113,17 +131,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [semesterFilter, setSemesterFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [certFilter, setCertFilter] = useState<'All' | CertificateDeliveryStatus>('All');
+  const [paymentFilter, setPaymentFilter] = useState<'All' | PaymentStatus>('All');
   const [duplicatesOnly, setDuplicatesOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'submittedAt' | 'name' | 'status'>('submittedAt');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
 
-  // Selection, Certificate Modal, Shareable QR Modal & CRUD Drawer
+  // Selection, Certificate Modal, Shareable QR Modal, Payment Modal & CRUD Drawer
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
   const [qrModalRecordId, setQrModalRecordId] = useState<string | null>(null);
+  const [paymentModalTarget, setPaymentModalTarget] = useState<{
+    recordId: string;
+    mode: PaymentModalInitialMode;
+  } | null>(null);
+  const [editingFeeInline, setEditingFeeInline] = useState(false);
+  const [inlineFeeInput, setInlineFeeInput] = useState('');
   const [confirmBulkCertOpen, setConfirmBulkCertOpen] = useState(false);
   const [bulkSendingCerts, setBulkSendingCerts] = useState(false);
   const [bulkDownloadingCerts, setBulkDownloadingCerts] = useState(false);
@@ -201,6 +226,16 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     [formRecords, activeForm?.certificateConfig?.enabled]
   );
 
+  const paymentSummary = useMemo(
+    () => computePaymentSummary(formRecords, activeForm?.paymentConfig),
+    [formRecords, activeForm?.paymentConfig]
+  );
+
+  const activePaymentConfig = useMemo(
+    () => normalizeFormPaymentConfig(activeForm?.paymentConfig),
+    [activeForm?.paymentConfig]
+  );
+
   const visibleRecords = useMemo(() => {
     const base = filterAndSortRecords(formRecords, {
       search,
@@ -211,6 +246,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     });
     return base.filter((rec) => {
       if (certFilter !== 'All' && getEffectiveCertStatus(rec) !== certFilter) {
+        return false;
+      }
+      if (paymentFilter !== 'All' && getEffectivePayment(rec).status !== paymentFilter) {
         return false;
       }
       if (duplicatesOnly && !duplicateIdSet.has(rec.id)) {
@@ -224,6 +262,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     semesterFilter,
     statusFilter,
     certFilter,
+    paymentFilter,
     duplicatesOnly,
     duplicateIdSet,
     sortBy,
@@ -240,7 +279,34 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [activeForm?.id, search, semesterFilter, statusFilter, certFilter, duplicatesOnly, pageSize]);
+  }, [activeForm?.id, search, semesterFilter, statusFilter, certFilter, paymentFilter, duplicatesOnly, pageSize]);
+
+  const handleSaveRecordPayment = (rec: FormRecord, nextPayment: RecordPaymentInfo) => {
+    onUpdateRecord({
+      ...rec,
+      payment: nextPayment,
+      syncState: 'Synced',
+    });
+    const who = activeForm ? extractParticipantName(rec, activeForm) : rec.id;
+    const cur = activePaymentConfig.currency;
+    if (nextPayment.status === 'Refunded') {
+      onToast(
+        `Repaid ${who}: ${formatMoney(nextPayment.refundAmount ?? nextPayment.amountPaid, cur)}${
+          nextPayment.refundMethod ? ` via ${nextPayment.refundMethod}` : ''
+        }.`,
+        'success'
+      );
+    } else if (nextPayment.status === 'Paid') {
+      onToast(
+        `Recorded payment for ${who}: ${formatMoney(nextPayment.amountPaid, cur)}${
+          nextPayment.paymentMethod ? ` via ${nextPayment.paymentMethod}` : ''
+        }.`,
+        'success'
+      );
+    } else {
+      onToast(`Marked ${who} as Unpaid.`, 'info');
+    }
+  };
 
   const executeBulkSendPendingCerts = async () => {
     setConfirmBulkCertOpen(false);
@@ -631,6 +697,19 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </select>
 
             <select
+              aria-label="Filter by payment status"
+              data-testid="records-payment-filter"
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value as 'All' | PaymentStatus)}
+              className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+            >
+              <option value="All">All Payments</option>
+              <option value="Unpaid">Unpaid ({paymentSummary.unpaidCount})</option>
+              <option value="Paid">Paid ({paymentSummary.paidCount})</option>
+              <option value="Refunded">Repaid / Refunded ({paymentSummary.refundedCount})</option>
+            </select>
+
+            <select
               aria-label="Filter by certificate status"
               value={certFilter}
               onChange={(e) => setCertFilter(e.target.value as 'All' | CertificateDeliveryStatus)}
@@ -643,7 +722,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               <option value="Not Enabled">Cert: Not Enabled</option>
             </select>
 
-            <div className="grid grid-cols-2 sm:inline-flex p-0.5 rounded-xl bg-slate-100 shrink-0 w-full sm:w-auto">
+            <div className="col-span-2 sm:col-span-1 grid grid-cols-2 sm:inline-flex p-0.5 rounded-xl bg-slate-100 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setViewMode('cards')}
@@ -670,21 +749,199 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         </div>
 
+        {/* Participant Payment & University Refund (Pay / Repay) Overview Strip */}
+        {activeForm && (
+          <div
+            data-testid="records-payment-summary-strip"
+            className="rounded-2xl border border-slate-200/90 bg-slate-50/75 p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <Wallet className="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" />
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-xs font-bold text-slate-900">
+                    Payments &amp; University Refunds
+                  </span>
+                  {activePaymentConfig.amount > 0 && (
+                    <span className="text-[11px] font-mono-tabular font-semibold text-slate-600 whitespace-nowrap">
+                      Fee: {formatMoney(activePaymentConfig.amount, activePaymentConfig.currency)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {!readOnly && onUpdateForm && (
+                editingFeeInline ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={inlineFeeInput}
+                      onChange={(e) => setInlineFeeInput(e.target.value)}
+                      placeholder={`Fee (${activePaymentConfig.currency})`}
+                      aria-label="Standard event fee amount"
+                      className="w-28 min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono-tabular font-semibold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAmount = sanitizeAmount(inlineFeeInput);
+                        onUpdateForm({
+                          ...activeForm,
+                          paymentConfig: {
+                            ...activePaymentConfig,
+                            enabled: true,
+                            amount: nextAmount,
+                          },
+                        });
+                        setEditingFeeInline(false);
+                        onToast(
+                          `Updated event fee to ${formatMoney(nextAmount, activePaymentConfig.currency)}.`,
+                          'success'
+                        );
+                      }}
+                      className="min-h-[34px] px-2.5 rounded-lg bg-[var(--brand-primary)] text-white text-[11px] font-semibold"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingFeeInline(false)}
+                      className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-600"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineFeeInput(
+                        activePaymentConfig.amount > 0 ? String(activePaymentConfig.amount) : ''
+                      );
+                      setEditingFeeInline(true);
+                    }}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-[11px] font-semibold text-slate-700 transition-colors"
+                  >
+                    {activePaymentConfig.amount > 0 ? 'Edit Fee' : '+ Set Event Fee'}
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <button
+                type="button"
+                data-testid="payment-stat-unpaid"
+                onClick={() => setPaymentFilter((prev) => (prev === 'Unpaid' ? 'All' : 'Unpaid'))}
+                className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                  paymentFilter === 'Unpaid'
+                    ? 'bg-rose-50 border-rose-400 ring-1 ring-rose-200'
+                    : 'bg-white border-slate-200/90 hover:border-rose-300'
+                }`}
+              >
+                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-rose-600">
+                  Unpaid
+                </p>
+                <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
+                  {paymentSummary.unpaidCount}
+                </p>
+                <p className="text-[10.5px] text-slate-500 font-mono-tabular truncate">
+                  {activePaymentConfig.amount > 0
+                    ? `Due ${formatMoney(paymentSummary.outstandingToCollect, paymentSummary.currency)}`
+                    : 'Not paid yet'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="payment-stat-paid"
+                onClick={() => setPaymentFilter((prev) => (prev === 'Paid' ? 'All' : 'Paid'))}
+                className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                  paymentFilter === 'Paid'
+                    ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-200'
+                    : 'bg-white border-slate-200/90 hover:border-emerald-300'
+                }`}
+              >
+                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-emerald-700">
+                  Paid (To Repay)
+                </p>
+                <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
+                  {paymentSummary.paidCount}
+                </p>
+                <p className="text-[10.5px] text-emerald-700 font-mono-tabular font-semibold truncate">
+                  {formatMoney(paymentSummary.pendingRefundAmount, paymentSummary.currency)} held
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="payment-stat-refunded"
+                onClick={() =>
+                  setPaymentFilter((prev) => (prev === 'Refunded' ? 'All' : 'Refunded'))
+                }
+                className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                  paymentFilter === 'Refunded'
+                    ? 'bg-sky-50 border-sky-400 ring-1 ring-sky-200'
+                    : 'bg-white border-slate-200/90 hover:border-sky-300'
+                }`}
+              >
+                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-sky-700">
+                  Repaid / Refunded
+                </p>
+                <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
+                  {paymentSummary.refundedCount}
+                </p>
+                <p className="text-[10.5px] text-sky-700 font-mono-tabular font-semibold truncate">
+                  {formatMoney(paymentSummary.totalRefunded, paymentSummary.currency)} sent
+                </p>
+              </button>
+
+              <button
+                type="button"
+                data-testid="payment-stat-total"
+                onClick={() => setPaymentFilter('All')}
+                className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                  paymentFilter === 'All'
+                    ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-border)]'
+                    : 'bg-white border-slate-200/90 hover:border-slate-300'
+                }`}
+              >
+                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-[var(--brand-text-on-soft)]">
+                  Total Collected
+                </p>
+                <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5 truncate">
+                  {formatMoney(paymentSummary.totalCollected, paymentSummary.currency)}
+                </p>
+                <p className="text-[10.5px] text-slate-500 font-mono-tabular truncate">
+                  {paymentSummary.everPaidCount} / {paymentSummary.totalParticipants} paid
+                </p>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Active Filter & Local Duplicate Strip */}
-        {(externalFilter || duplicatesOnly || certFilter !== 'All' || duplicateGroups.length > 0) && (
+        {(externalFilter || duplicatesOnly || certFilter !== 'All' || paymentFilter !== 'All' || duplicateGroups.length > 0) && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              {(externalFilter?.explanation || duplicatesOnly || certFilter !== 'All') && (
+              {(externalFilter?.explanation || duplicatesOnly || certFilter !== 'All' || paymentFilter !== 'All') && (
                 <div className="flex items-center gap-2 text-[var(--brand-text-on-soft)] bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] rounded-lg px-3 py-1.5">
                   <Award className="w-3.5 h-3.5" />
                   <span>
                     {externalFilter?.explanation ||
-                      (duplicatesOnly ? 'Showing duplicate records only' : `Certificate filter: ${certFilter}`)}
+                      (paymentFilter !== 'All'
+                        ? `Payment filter: ${paymentFilter === 'Refunded' ? 'Repaid / Refunded' : paymentFilter}`
+                        : duplicatesOnly
+                          ? 'Showing duplicate records only'
+                          : `Certificate filter: ${certFilter}`)}
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       setCertFilter('All');
+                      setPaymentFilter('All');
                       setDuplicatesOnly(false);
                       onClearExternalFilter?.();
                     }}
@@ -801,7 +1058,13 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       className="w-4 h-4 accent-[var(--dept-accent)]"
                     />
                   </th>
-                  {activeForm.fields.map((f) => (
+                  {activeForm.fields.slice(0, 1).map((f) => (
+                    <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
+                      {f.label}
+                    </th>
+                  ))}
+                  <th className="px-2.5 py-3 whitespace-nowrap">Payment &amp; Refund</th>
+                  {activeForm.fields.slice(1).map((f) => (
                     <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
                       {f.label}
                     </th>
@@ -844,7 +1107,88 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           className="w-4 h-4 accent-[var(--brand-primary)]"
                         />
                       </td>
-                      {activeForm.fields.map((f) => {
+                      {activeForm.fields.slice(0, 1).map((f) => {
+                        const rawVal = rec.data[f.id] || '';
+                        const val = rawVal || '—';
+                        const isMono =
+                          f.id.toLowerCase().includes('reg') ||
+                          f.type === 'number' ||
+                          f.type === 'phone' ||
+                          f.id.toLowerCase().includes('id');
+                        return (
+                          <td
+                            key={f.id}
+                            title={val}
+                            className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
+                              isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
+                            }`}
+                          >
+                            <ParticipantFieldValue field={f} value={rawVal} />
+                          </td>
+                        );
+                      })}
+                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                        {(() => {
+                          const effPay = getEffectivePayment(rec);
+                          const payCur = activePaymentConfig.currency;
+                          return (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={readOnly}
+                                onClick={() =>
+                                  setPaymentModalTarget({
+                                    recordId: rec.id,
+                                    mode: effPay.status === 'Paid' ? 'repay' : 'pay',
+                                  })
+                                }
+                                data-testid={`table-payment-badge-${rec.id}`}
+                                title="Click to manage payment or university refund"
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold font-mono-tabular inline-flex items-center gap-1 transition-colors ${
+                                  effPay.status === 'Refunded'
+                                    ? 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                                    : effPay.status === 'Paid'
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                      : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                                }`}
+                              >
+                                {effPay.status === 'Refunded'
+                                  ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
+                                  : effPay.status === 'Paid'
+                                    ? `Paid · ${formatMoney(effPay.amountPaid, payCur)}`
+                                    : 'Unpaid'}
+                              </button>
+                              {!readOnly && effPay.status === 'Unpaid' && (
+                                <button
+                                  type="button"
+                                  data-testid={`table-pay-btn-${rec.id}`}
+                                  onClick={() =>
+                                    setPaymentModalTarget({ recordId: rec.id, mode: 'pay' })
+                                  }
+                                  className="min-h-[28px] px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors"
+                                >
+                                  <ArrowDownLeft className="w-3 h-3" />
+                                  Pay
+                                </button>
+                              )}
+                              {!readOnly && effPay.status === 'Paid' && (
+                                <button
+                                  type="button"
+                                  data-testid={`table-repay-btn-${rec.id}`}
+                                  onClick={() =>
+                                    setPaymentModalTarget({ recordId: rec.id, mode: 'repay' })
+                                  }
+                                  className="min-h-[28px] px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors"
+                                >
+                                  <ArrowUpRight className="w-3 h-3" />
+                                  Repay
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
+                      {activeForm.fields.slice(1).map((f) => {
                         const rawVal = rec.data[f.id] || '';
                         const val = rawVal || '—';
                         const isMono =
@@ -1104,6 +1448,120 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                     </dl>
                   )}
                 </div>
+
+                {/* Participant Payment & University Refund (Pay / Repay) Strip */}
+                {(() => {
+                  const effPay = getEffectivePayment(rec);
+                  const payCur = activePaymentConfig.currency;
+                  const metaText =
+                    effPay.status === 'Refunded'
+                      ? [
+                          effPay.refundMethod ? `via ${effPay.refundMethod}` : null,
+                          effPay.refundedAt
+                            ? new Date(effPay.refundedAt).toLocaleDateString()
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : effPay.status === 'Paid'
+                        ? [
+                            effPay.paymentMethod ? `via ${effPay.paymentMethod}` : null,
+                            effPay.paidAt
+                              ? new Date(effPay.paidAt).toLocaleDateString()
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : activePaymentConfig.amount > 0
+                          ? `Fee: ${formatMoney(activePaymentConfig.amount, payCur)}`
+                          : 'No payment recorded';
+
+                  return (
+                    <div
+                      data-testid={`card-payment-row-${rec.id}`}
+                      className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 ${
+                        effPay.status === 'Refunded'
+                          ? 'bg-sky-50/75 border-sky-200/90'
+                          : effPay.status === 'Paid'
+                            ? 'bg-emerald-50/75 border-emerald-200/90'
+                            : 'bg-rose-50/55 border-rose-200/80'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Wallet
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              effPay.status === 'Refunded'
+                                ? 'text-sky-700'
+                                : effPay.status === 'Paid'
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-600'
+                            }`}
+                          />
+                          <span
+                            className={`text-xs font-bold font-mono-tabular truncate ${
+                              effPay.status === 'Refunded'
+                                ? 'text-sky-900'
+                                : effPay.status === 'Paid'
+                                  ? 'text-emerald-900'
+                                  : 'text-rose-800'
+                            }`}
+                          >
+                            {effPay.status === 'Refunded'
+                              ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
+                              : effPay.status === 'Paid'
+                                ? `Paid · ${formatMoney(effPay.amountPaid, payCur)}`
+                                : 'Unpaid'}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-600 truncate mt-0.5">{metaText}</p>
+                      </div>
+
+                      {!readOnly && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {effPay.status === 'Unpaid' && (
+                            <button
+                              type="button"
+                              data-testid={`card-pay-btn-${rec.id}`}
+                              onClick={() =>
+                                setPaymentModalTarget({ recordId: rec.id, mode: 'pay' })
+                              }
+                              className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-2xs active:scale-[0.98] transition-all whitespace-nowrap"
+                            >
+                              <ArrowDownLeft className="w-3.5 h-3.5" />
+                              Pay
+                            </button>
+                          )}
+                          {effPay.status === 'Paid' && (
+                            <button
+                              type="button"
+                              data-testid={`card-repay-btn-${rec.id}`}
+                              onClick={() =>
+                                setPaymentModalTarget({ recordId: rec.id, mode: 'repay' })
+                              }
+                              className="min-h-[36px] px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-2xs active:scale-[0.98] transition-all whitespace-nowrap"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              Repay
+                            </button>
+                          )}
+                          {effPay.status === 'Refunded' && (
+                            <button
+                              type="button"
+                              data-testid={`card-edit-payment-btn-${rec.id}`}
+                              onClick={() =>
+                                setPaymentModalTarget({ recordId: rec.id, mode: 'repay' })
+                              }
+                              className="min-h-[36px] px-2.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 text-sky-800 text-xs font-semibold transition-colors whitespace-nowrap"
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Dedicated Full-Width Action Bar & Subtle Footer */}
                 <div className="space-y-2.5 pt-3 border-t border-slate-100">
@@ -1512,6 +1970,21 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         confirmLabel="Generate & Send All"
         onConfirm={executeBulkSendPendingCerts}
         onCancel={() => setConfirmBulkCertOpen(false)}
+      />
+
+      {/* Participant Payment & University Refund Modal (Pay / Repay) */}
+      <PaymentActionModal
+        open={paymentModalTarget !== null}
+        form={activeForm}
+        record={
+          paymentModalTarget
+            ? records.find((r) => r.id === paymentModalTarget.recordId) || null
+            : null
+        }
+        settings={settings}
+        initialMode={paymentModalTarget?.mode || 'pay'}
+        onClose={() => setPaymentModalTarget(null)}
+        onSavePayment={handleSaveRecordPayment}
       />
 
       <ConfirmDialog

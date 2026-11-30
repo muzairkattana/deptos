@@ -1228,8 +1228,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onToast={onToast}
       />
 
-      {/* Studio Attribution & Direct WhatsApp Support */}
-      <StudioCreditBadge variant="card" context="system" />
+      {/* Subtle Website Footer */}
+      <footer className="pt-4 pb-2 border-t border-slate-200/80">
+        <StudioCreditBadge context="system" align="center" />
+      </footer>
     </div>
   );
 };

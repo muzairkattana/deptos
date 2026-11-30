@@ -71,6 +71,36 @@ export interface CertificateConfig {
   fields: CertificateFieldLayout[];
 }
 
+export type PaymentStatus = 'Unpaid' | 'Paid' | 'Refunded';
+
+export type PaymentMethod =
+  | 'Cash'
+  | 'EasyPaisa'
+  | 'JazzCash'
+  | 'Bank Transfer'
+  | 'Online / Other';
+
+export interface FormPaymentConfig {
+  enabled: boolean;
+  amount: number;
+  currency: string;
+  refundable: boolean;
+  instructions?: string;
+}
+
+export interface RecordPaymentInfo {
+  status: PaymentStatus;
+  amountPaid: number;
+  paidAt?: string;
+  paymentMethod?: PaymentMethod;
+  paymentReference?: string;
+  refundAmount?: number;
+  refundedAt?: string;
+  refundMethod?: PaymentMethod;
+  refundReference?: string;
+  note?: string;
+}
+
 export interface DeptForm {
   id: string;
   title: string;
@@ -90,6 +120,7 @@ export interface DeptForm {
   fields: FormField[];
   announcements: Record<AnnouncementTone, string>;
   certificateConfig?: CertificateConfig;
+  paymentConfig?: FormPaymentConfig;
   googleFormUrl?: string;
   googleSheetUrl?: string;
   googleFormId?: string;
@@ -125,6 +156,7 @@ export interface FormRecord {
   certificateId?: string;
   certificateSentAt?: string;
   certificateError?: string;
+  payment?: RecordPaymentInfo;
   externalResponseId?: string;
   source?: 'local' | 'public-link' | 'google-form' | 'scanner';
   isSample?: boolean;

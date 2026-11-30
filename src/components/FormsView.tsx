@@ -24,6 +24,7 @@ import {
   Trash2,
   Upload,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -48,6 +49,13 @@ import {
   FIELD_TYPE_OPTIONS,
   isOptionBasedFieldType,
 } from '../utils/formFieldValidation';
+import {
+  PAYMENT_CURRENCIES,
+  formatMoney,
+  getEffectivePayment,
+  normalizeFormPaymentConfig,
+  sanitizeAmount,
+} from '../utils/paymentLedger';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
@@ -559,8 +567,36 @@ export const FormsView: React.FC<FormsViewProps> = ({
             <div className="p-5 sm:p-6 space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <form onSubmit={handlePreviewSubmit} className="lg:col-span-8 space-y-4">
-                  <div className="pb-2 border-b border-slate-100">
+                  <div className="pb-2 border-b border-slate-100 space-y-2.5">
                     <p className="text-sm text-slate-600 leading-relaxed">{activeForm.description}</p>
+                    {activeForm.paymentConfig?.enabled && (
+                      <div className="rounded-xl border border-emerald-200/90 bg-emerald-50/70 px-3.5 py-2.5 flex flex-wrap items-start justify-between gap-2 text-xs">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <Wallet className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="font-bold text-emerald-950">
+                              Event Fee:{' '}
+                              {activeForm.paymentConfig.amount > 0
+                                ? formatMoney(
+                                    activeForm.paymentConfig.amount,
+                                    activeForm.paymentConfig.currency
+                                  )
+                                : 'Variable / Coordinator Confirmed'}
+                              {activeForm.paymentConfig.refundable && (
+                                <span className="ml-2 font-semibold text-sky-800">
+                                  · Refundable via University Fund
+                                </span>
+                              )}
+                            </p>
+                            {activeForm.paymentConfig.instructions && (
+                              <p className="text-[11px] text-emerald-900/85 mt-0.5 leading-relaxed">
+                                {activeForm.paymentConfig.instructions}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -918,12 +954,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
                           </th>
                         ))}
                         <th className="px-3 py-3 font-semibold whitespace-nowrap">Status</th>
+                        <th className="px-3 py-3 font-semibold whitespace-nowrap">Payment</th>
                         <th className="px-3 py-3 font-semibold whitespace-nowrap">Submitted</th>
                         <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {activeFormRecords.map((rec, idx) => (
+                      {activeFormRecords.map((rec, idx) => {
+                        const recPay = getEffectivePayment(rec);
+                        const payCurrency = activeForm.paymentConfig?.currency || 'PKR';
+                        return (
                         <tr key={rec.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="px-4 py-3 font-mono-tabular text-slate-500">{idx + 1}</td>
                           {activeForm.fields.map((f, colIdx) => (
@@ -947,6 +987,23 @@ export const FormsView: React.FC<FormsViewProps> = ({
                               }`}
                             >
                               {rec.status}
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                recPay.status === 'Refunded'
+                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                  : recPay.status === 'Paid'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}
+                            >
+                              {recPay.status === 'Refunded'
+                                ? `Repaid · ${formatMoney(recPay.refundAmount ?? recPay.amountPaid, payCurrency)}`
+                                : recPay.status === 'Paid'
+                                  ? `Paid · ${formatMoney(recPay.amountPaid, payCurrency)}`
+                                  : 'Unpaid'}
                             </span>
                           </td>
                           <td className="px-3 py-3 font-mono-tabular text-slate-500 whitespace-nowrap">
@@ -973,7 +1030,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1171,6 +1229,143 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </label>
                 </div>
               </div>
+
+              {/* Event Fee, Payment & University Refund (Pay / Repay) Settings */}
+              {(() => {
+                const payCfg = normalizeFormPaymentConfig(activeForm.paymentConfig);
+                const updatePaymentConfig = (patch: Partial<typeof payCfg>) => {
+                  onUpdateForm({
+                    ...activeForm,
+                    paymentConfig: {
+                      ...payCfg,
+                      ...patch,
+                    },
+                  });
+                };
+                return (
+                  <div
+                    data-testid="form-payment-config-card"
+                    className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                          <Wallet className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            Participant Payments &amp; University Refunds (Pay / Repay)
+                          </h3>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Track who paid for trips or external university events, and repay participants one by one when university funding arrives.
+                          </p>
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 cursor-pointer shrink-0 self-start sm:self-center">
+                        <input
+                          type="checkbox"
+                          data-testid="form-payment-enabled-toggle"
+                          disabled={readOnly}
+                          checked={payCfg.enabled}
+                          onChange={(e) => updatePaymentConfig({ enabled: e.target.checked })}
+                          className="w-4 h-4 accent-emerald-600"
+                        />
+                        <span className="text-xs font-semibold text-slate-800 whitespace-nowrap">
+                          {payCfg.enabled ? 'Tracking Active' : 'Enable Fee Tracking'}
+                        </span>
+                      </label>
+                    </div>
+
+                    {payCfg.enabled && (
+                      <div className="space-y-3.5 pt-2 border-t border-slate-200/70">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label
+                              htmlFor="form-fee-amount"
+                              className="block text-xs font-semibold text-slate-700 mb-1"
+                            >
+                              Standard Fee per Participant
+                            </label>
+                            <input
+                              id="form-fee-amount"
+                              data-testid="form-fee-amount-input"
+                              type="number"
+                              min={0}
+                              step="any"
+                              disabled={readOnly}
+                              value={payCfg.amount || ''}
+                              onChange={(e) =>
+                                updatePaymentConfig({ amount: sanitizeAmount(e.target.value) })
+                              }
+                              placeholder="e.g., 1500"
+                              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono-tabular font-semibold text-slate-900"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="form-fee-currency"
+                              className="block text-xs font-semibold text-slate-700 mb-1"
+                            >
+                              Currency
+                            </label>
+                            <select
+                              id="form-fee-currency"
+                              disabled={readOnly}
+                              value={payCfg.currency}
+                              onChange={(e) => updatePaymentConfig({ currency: e.target.value })}
+                              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-900"
+                            >
+                              {PAYMENT_CURRENCIES.map((cur) => (
+                                <option key={cur} value={cur}>
+                                  {cur}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <label className="flex items-center justify-between gap-2.5 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3 py-2 cursor-pointer sm:mt-5">
+                            <div className="min-w-0">
+                              <span className="block text-xs font-semibold text-sky-950">
+                                Refundable via University Fund
+                              </span>
+                              <span className="block text-[10.5px] text-sky-800/90">
+                                Show Repay tracker in Records
+                              </span>
+                            </div>
+                            <input
+                              type="checkbox"
+                              disabled={readOnly}
+                              checked={payCfg.refundable}
+                              onChange={(e) => updatePaymentConfig({ refundable: e.target.checked })}
+                              className="w-4 h-4 accent-sky-600 shrink-0"
+                            />
+                          </label>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="form-fee-instructions"
+                            className="block text-xs font-semibold text-slate-700 mb-1"
+                          >
+                            Payment &amp; Refund Instructions Shown on Registration Form (Optional)
+                          </label>
+                          <input
+                            id="form-fee-instructions"
+                            type="text"
+                            disabled={readOnly}
+                            value={payCfg.instructions || ''}
+                            onChange={(e) => updatePaymentConfig({ instructions: e.target.value })}
+                            placeholder="e.g., Pay to Event Coordinator (Cash / EasyPaisa / JazzCash). Refunded once university grant arrives."
+                            className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">

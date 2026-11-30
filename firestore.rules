@@ -47,7 +47,7 @@ service cloud.firestore {
           'formId', 'ownerId', 'workspaceId', 'title', 'description', 'category',
           'status', 'deadline', 'venue', 'maxResponses', 'preventDuplicates',
           'openAt', 'closeAt', 'closedMessage', 'fields', 'branding',
-          'announcements', 'certificateConfig', 'createdAt', 'updatedAt'
+          'announcements', 'certificateConfig', 'paymentConfig', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.formId) &&
         data.formId == formId &&
@@ -69,6 +69,7 @@ service cloud.firestore {
         (!('branding' in data) || data.branding is map) &&
         (!('announcements' in data) || data.announcements is map) &&
         (!('certificateConfig' in data) || data.certificateConfig is map) &&
+        (!('paymentConfig' in data) || data.paymentConfig is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -78,7 +79,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'recordId', 'formId', 'ownerId', 'submittedAt', 'status', 'syncState',
           'source', 'data', 'attachments', 'notes', 'verificationCode',
-          'certificateStatus', 'certificateId', 'createdAt', 'updatedAt'
+          'certificateStatus', 'certificateId', 'payment', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.recordId) &&
         data.recordId == recordId &&
@@ -94,6 +95,7 @@ service cloud.firestore {
         isOptionalString(data, 'verificationCode', 80) &&
         (!('certificateStatus' in data) || data.certificateStatus in ['Sent', 'Pending', 'Failed', 'Not Enabled']) &&
         isOptionalString(data, 'certificateId', 120) &&
+        (!('payment' in data) || data.payment is map) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -298,7 +300,7 @@ service cloud.firestore {
             'workspaceId', 'title', 'description', 'category', 'status', 'deadline',
             'venue', 'maxResponses', 'preventDuplicates', 'openAt', 'closeAt',
             'closedMessage', 'fields', 'branding', 'announcements',
-            'certificateConfig', 'updatedAt'
+            'certificateConfig', 'paymentConfig', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn() && isValidId(formId);
@@ -334,7 +336,7 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'syncState', 'data', 'attachments', 'notes',
-            'verificationCode', 'certificateStatus', 'certificateId', 'updatedAt'
+            'verificationCode', 'certificateStatus', 'certificateId', 'payment', 'updatedAt'
           ])
         );
       allow delete: if isSignedIn() && isValidId(recordId);

@@ -479,13 +479,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             </form>
           </div>
 
-          {/* Quiet Institutional Footer + UZAIR AI STUDIO Contact */}
-          <footer className="pt-3 border-t border-slate-200/70 space-y-2 text-[11.5px] text-slate-400 shrink-0">
+          {/* Quiet Institutional Footer */}
+          <footer className="pt-3 border-t border-slate-200/70 space-y-1.5 text-[11px] text-slate-400 shrink-0">
             <div className="flex items-center justify-between gap-3">
               <span className="whitespace-nowrap">Authorized personnel only</span>
               <span className="truncate text-right">{settings.universityName}</span>
             </div>
-            <StudioCreditBadge variant="inline" context="system" />
+            <StudioCreditBadge context="system" align="center" className="pt-1 border-t border-slate-100" />
           </footer>
         </main>
       </div>

@@ -10,6 +10,12 @@ import {
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
+import {
+  computePaymentSummary,
+  formatMoney,
+  getEffectivePayment,
+  hasAnyPaymentActivity,
+} from '../utils/paymentLedger';
 
 function slugifyFileName(text: string): string {
   return text
@@ -30,14 +36,37 @@ export function exportRecordsToExcel(
   settings: DeptSettings
 ): string {
   const wb = XLSX.utils.book_new();
+  const includePayments = hasAnyPaymentActivity(records, form.paymentConfig);
+  const paymentSummary = computePaymentSummary(records, form.paymentConfig);
 
-  const headers = ['S.No', ...form.fields.map((f) => f.label), 'Status', 'Submitted At'];
-  const rows = records.map((rec, idx) => [
-    idx + 1,
-    ...form.fields.map((f) => rec.data[f.id] ?? ''),
-    rec.status,
-    new Date(rec.submittedAt).toLocaleString(),
-  ]);
+  const headers = [
+    'S.No',
+    ...form.fields.map((f) => f.label),
+    'Status',
+    ...(includePayments
+      ? ['Payment Status', `Amount Paid (${paymentSummary.currency})`, 'Payment Method', `Refunded (${paymentSummary.currency})`, 'Refund Method', 'Payment / Refund Note']
+      : []),
+    'Submitted At',
+  ];
+  const rows = records.map((rec, idx) => {
+    const p = getEffectivePayment(rec);
+    return [
+      idx + 1,
+      ...form.fields.map((f) => rec.data[f.id] ?? ''),
+      rec.status,
+      ...(includePayments
+        ? [
+            p.status,
+            p.amountPaid || 0,
+            p.paymentMethod || '',
+            p.status === 'Refunded' ? (p.refundAmount ?? p.amountPaid) : 0,
+            p.refundMethod || '',
+            p.note || '',
+          ]
+        : []),
+      new Date(rec.submittedAt).toLocaleString(),
+    ];
+  });
 
   const dataSheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
   dataSheet['!cols'] = headers.map((h, colIdx) => {
@@ -54,7 +83,7 @@ export function exportRecordsToExcel(
   const flaggedCount = records.filter((r) => r.status === 'Flagged').length;
   const duplicates = detectDuplicateRecords(records).length;
 
-  const summaryRows = [
+  const summaryRows: (string | number)[][] = [
     ['Organization / University', settings.universityName],
     ['Department / Unit', settings.departmentName],
     ['Tagline', settings.tagline || ''],
@@ -64,15 +93,29 @@ export function exportRecordsToExcel(
     ['Generated On', new Date().toLocaleString()],
     ['Prepared By', `${settings.adminName} (${settings.adminTitle})`],
     [],
-    ['Summary Metric', 'Count'],
+    ['Summary Metric', 'Count / Amount'],
     ['Total Submissions', records.length],
     ['Verified Records', verifiedCount],
     ['Pending Review', pendingCount],
     ['Flagged Records', flaggedCount],
     ['Detected Duplicate Groups', duplicates],
   ];
+
+  if (includePayments) {
+    summaryRows.push(
+      [],
+      ['Payment & Refund Ledger', 'Value'],
+      ['Unpaid Participants', paymentSummary.unpaidCount],
+      ['Paid (Not Yet Refunded)', paymentSummary.paidCount],
+      ['Refunded / Repaid Participants', paymentSummary.refundedCount],
+      ['Total Collected', formatMoney(paymentSummary.totalCollected, paymentSummary.currency)],
+      ['Total Refunded (Repaid)', formatMoney(paymentSummary.totalRefunded, paymentSummary.currency)],
+      ['Pending to Refund (Balance Held)', formatMoney(paymentSummary.pendingRefundAmount, paymentSummary.currency)]
+    );
+  }
+
   const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
-  summarySheet['!cols'] = [{ wch: 28 }, { wch: 48 }];
+  summarySheet['!cols'] = [{ wch: 30 }, { wch: 48 }];
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Executive Summary');
 
   const fileName = `${slugifyFileName(form.title)}_${getDateStamp()}.xlsx`;
@@ -89,19 +132,40 @@ export function exportRecordsToCsv(form: DeptForm, records: FormRecord[]): strin
     return str;
   };
 
-  const headers = ['S.No', ...form.fields.map((f) => f.label), 'Status', 'Submitted At'];
+  const includePayments = hasAnyPaymentActivity(records, form.paymentConfig);
+  const currency = form.paymentConfig?.currency || 'PKR';
+
+  const headers = [
+    'S.No',
+    ...form.fields.map((f) => f.label),
+    'Status',
+    ...(includePayments
+      ? ['Payment Status', `Amount Paid (${currency})`, 'Payment Method', `Refunded (${currency})`, 'Refund Method']
+      : []),
+    'Submitted At',
+  ];
   const lines = [
     headers.map(escapeCell).join(','),
-    ...records.map((rec, idx) =>
-      [
+    ...records.map((rec, idx) => {
+      const p = getEffectivePayment(rec);
+      return [
         String(idx + 1),
         ...form.fields.map((f) => rec.data[f.id] ?? ''),
         rec.status,
+        ...(includePayments
+          ? [
+              p.status,
+              String(p.amountPaid || 0),
+              p.paymentMethod || '',
+              String(p.status === 'Refunded' ? (p.refundAmount ?? p.amountPaid) : 0),
+              p.refundMethod || '',
+            ]
+          : []),
         new Date(rec.submittedAt).toISOString(),
       ]
         .map(escapeCell)
-        .join(',')
-    ),
+        .join(',');
+    }),
   ];
 
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -702,8 +766,15 @@ export async function buildEntryVerificationPdf(
 
   // Page footer on every page
   const totalPages = doc.getNumberOfPages();
+  const studioFooterText = 'Powered by UZAIR AI STUDIO  ·  +92 343 3885835';
+  const studioWaUrl =
+    'https://wa.me/923433885835?text=' +
+    encodeURIComponent(
+      'Assalam-o-Alaikum! I am contacting UZAIR AI STUDIO regarding a verification badge.'
+    );
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
     doc.text(
@@ -712,6 +783,11 @@ export async function buildEntryVerificationPdf(
       pageHeight - 15,
       { align: 'center' }
     );
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(studioFooterText, pageWidth / 2, pageHeight - 10, { align: 'center' });
+    const textW = doc.getTextWidth(studioFooterText);
+    doc.link((pageWidth - textW) / 2, pageHeight - 13, textW, 5, { url: studioWaUrl });
   }
 
   const fileName = `${slugifyFileName(participantName)}_${slugifyFileName(regNo)}_verification_pass.pdf`;
@@ -1081,8 +1157,8 @@ export async function buildEntryVerificationPng(
   ctx.strokeStyle = '#E2E8F0';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(pad + 54, height - pad - 92);
-  ctx.lineTo(width - pad - 54, height - pad - 92);
+  ctx.moveTo(pad + 54, height - pad - 96);
+  ctx.lineTo(width - pad - 54, height - pad - 96);
   ctx.stroke();
 
   ctx.fillStyle = '#64748B';
@@ -1090,14 +1166,24 @@ export async function buildEntryVerificationPng(
   ctx.fillText(
     `${settings.departmentName} · ${settings.universityName}`,
     pad + 54,
-    height - pad - 44
+    height - pad - 56
   );
   ctx.textAlign = 'right';
   ctx.font = '600 20px "JetBrains Mono", monospace';
   ctx.fillText(
     `Submitted ${new Date(record.submittedAt).toLocaleDateString()}`,
     width - pad - 54,
-    height - pad - 44
+    height - pad - 56
+  );
+
+  // Subtle bottom credit line
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '500 16px "Plus Jakarta Sans", Arial, sans-serif';
+  ctx.fillText(
+    'Powered by UZAIR AI STUDIO  ·  +92 343 3885835',
+    width / 2,
+    height - pad - 22
   );
   ctx.textAlign = 'left';
 

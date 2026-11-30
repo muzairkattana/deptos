@@ -1612,6 +1612,9 @@ export default function App() {
                   </p>
                 </div>
               )}
+              <footer className="pt-3 border-t border-slate-100">
+                <StudioCreditBadge context="badge" align="center" />
+              </footer>
             </div>
           </div>
         </div>
@@ -1893,6 +1896,33 @@ export default function App() {
                           </React.Fragment>
                         ))}
                       </p>
+                    )}
+                    {publicForm.paymentConfig?.enabled && (
+                      <div
+                        data-testid="public-form-fee-banner"
+                        className="mt-2 rounded-2xl border border-emerald-200/90 bg-emerald-50/75 px-4 py-3 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-emerald-950">
+                            Event Participation Fee:{' '}
+                            <span className="font-mono-tabular">
+                              {publicForm.paymentConfig.amount > 0
+                                ? `${publicForm.paymentConfig.currency || 'PKR'} ${publicForm.paymentConfig.amount.toLocaleString('en-US')}`
+                                : 'Confirmed by Coordinator'}
+                            </span>
+                          </span>
+                          {publicForm.paymentConfig.refundable && (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-100 text-sky-900 font-semibold text-[11px]">
+                              Refundable via University Fund
+                            </span>
+                          )}
+                        </div>
+                        {publicForm.paymentConfig.instructions && (
+                          <p className="text-[11.5px] text-emerald-900/90 leading-relaxed">
+                            {publicForm.paymentConfig.instructions}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </header>
 
@@ -2248,9 +2278,12 @@ export default function App() {
                   )}
                 </>
               )}
-              <div className="pt-4 border-t border-slate-100">
-                <StudioCreditBadge variant="card" context="form" />
-              </div>
+              <footer className="pt-3 border-t border-slate-100">
+                <StudioCreditBadge
+                  context={publicSubmitOutcome ? 'badge' : 'form'}
+                  align="center"
+                />
+              </footer>
             </div>
           </div>
         </div>
@@ -2409,7 +2442,6 @@ export default function App() {
                     Set PIN / Fingerprint
                   </button>
                 )}
-                <StudioCreditBadge variant="compact" context="system" />
               </div>
             </div>
           </div>
@@ -2682,6 +2714,7 @@ export default function App() {
                   focusRecordId={focusedRecordId}
                   onConsumeFocusRecord={() => setFocusedRecordId(null)}
                   onSelectForm={setSelectedFormId}
+                  onUpdateForm={handleUpdateForm}
                   onAddRecord={handleAddRecord}
                   onUpdateRecord={handleUpdateRecord}
                   onDeleteRecords={handleDeleteRecords}

@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   Camera,
   Check,
   CheckCircle2,
@@ -16,6 +18,7 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { DeptForm, DeptSettings, FormRecord, RecordAttachment } from '../types';
@@ -29,7 +32,17 @@ import {
 } from '../utils/deptLogic';
 import { downloadEntryVerificationPdf } from '../services/exports';
 import { readAndCompressImage } from '../utils/imageUpload';
+import {
+  buildPaymentWhatsAppNotice,
+  formatMoney,
+  getEffectivePayment,
+  normalizeFormPaymentConfig,
+} from '../utils/paymentLedger';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import {
+  PaymentActionModal,
+  type PaymentModalInitialMode,
+} from './PaymentActionModal';
 
 interface RecordDetailModalProps {
   open: boolean;
@@ -65,6 +78,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   const [uploadKind, setUploadKind] = useState<RecordAttachment['kind']>('screenshot');
   const [uploadingImage, setUploadingImage] = useState(false);
   const [previewImage, setPreviewImage] = useState<RecordAttachment | null>(null);
+  const [paymentModalMode, setPaymentModalMode] = useState<PaymentModalInitialMode | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const verificationCode = useMemo(
@@ -425,6 +439,151 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
             </div>
           </section>
 
+          {/* 1B. Participant Payment & University Refund (Pay / Repay) Ledger */}
+          {(() => {
+            const effPay = getEffectivePayment(record);
+            const payCfg = normalizeFormPaymentConfig(form.paymentConfig);
+            const payCurrency = payCfg.currency;
+            const waPayNoticeUrl = participantPhone
+              ? buildPaymentWhatsAppNotice({
+                  phone: participantPhone,
+                  participantName,
+                  formTitle: form.title,
+                  departmentName: settings.departmentName,
+                  payment: effPay,
+                  feeAmount: payCfg.amount,
+                  currency: payCurrency,
+                })
+              : null;
+
+            return (
+              <section
+                data-testid="detail-payment-ledger-card"
+                className="rounded-[24px] bg-white border border-slate-200/90 p-5 space-y-3.5 shadow-xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                        effPay.status === 'Refunded'
+                          ? 'bg-sky-50 border-sky-200 text-sky-700'
+                          : effPay.status === 'Paid'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                      }`}
+                    >
+                      <Wallet className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Payment &amp; University Refund Status
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {effPay.status === 'Refunded'
+                          ? `Repaid ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCurrency)} back to participant`
+                          : effPay.status === 'Paid'
+                            ? `Paid ${formatMoney(effPay.amountPaid, payCurrency)} — ready for university refund when funds arrive`
+                            : payCfg.amount > 0
+                              ? `Not paid yet · Standard event fee: ${formatMoney(payCfg.amount, payCurrency)}`
+                              : 'No payment recorded yet for this participant'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span
+                    className={`inline-flex items-center justify-center px-3 py-1 rounded-xl text-xs font-bold border self-start sm:self-center shrink-0 ${
+                      effPay.status === 'Refunded'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                        : effPay.status === 'Paid'
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}
+                  >
+                    {effPay.status === 'Refunded'
+                      ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCurrency)}`
+                      : effPay.status === 'Paid'
+                        ? `Paid · ${formatMoney(effPay.amountPaid, payCurrency)}`
+                        : 'Unpaid'}
+                  </span>
+                </div>
+
+                {(effPay.status === 'Paid' || effPay.status === 'Refunded') && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/70 px-3.5 py-2.5">
+                      <p className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-800">
+                        Student Payment
+                      </p>
+                      <p className="font-bold text-slate-900 font-mono-tabular mt-0.5">
+                        {formatMoney(effPay.amountPaid, payCurrency)}
+                        {effPay.paymentMethod ? ` · ${effPay.paymentMethod}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {effPay.paidAt ? new Date(effPay.paidAt).toLocaleString() : 'Recorded'}
+                        {effPay.paymentReference ? ` · Ref: ${effPay.paymentReference}` : ''}
+                      </p>
+                    </div>
+
+                    {effPay.status === 'Refunded' && (
+                      <div className="rounded-xl bg-sky-50/70 border border-sky-200/80 px-3.5 py-2.5">
+                        <p className="text-[10.5px] font-bold uppercase tracking-wide text-sky-800">
+                          University Refund (Repaid)
+                        </p>
+                        <p className="font-bold text-slate-900 font-mono-tabular mt-0.5">
+                          {formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCurrency)}
+                          {effPay.refundMethod ? ` · ${effPay.refundMethod}` : ''}
+                        </p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {effPay.refundedAt ? new Date(effPay.refundedAt).toLocaleString() : 'Refunded'}
+                          {effPay.refundReference ? ` · Ref: ${effPay.refundReference}` : ''}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {effPay.note && (
+                  <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2">
+                    <strong className="text-slate-800">Note:</strong> {effPay.note}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentModalMode('pay')}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                    {effPay.status === 'Unpaid' ? 'Mark Paid' : 'Edit Payment'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentModalMode('repay')}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                    {effPay.status === 'Refunded' ? 'Edit Refund' : 'Repay / Refund'}
+                  </button>
+                  {waPayNoticeUrl && (
+                    <a
+                      href={waPayNoticeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="col-span-2 sm:col-span-1 min-h-[40px] px-3.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                      {effPay.status === 'Refunded'
+                        ? 'Send Refund Notice'
+                        : effPay.status === 'Paid'
+                          ? 'Send Paid Receipt'
+                          : 'Send Fee Reminder'}
+                    </a>
+                  )}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* 2. Complete Organized Entry Details */}
           <section className="rounded-[24px] bg-white border border-slate-200/90 p-5 space-y-3.5 shadow-xs">
             <div className="flex items-center justify-between gap-2">
@@ -672,6 +831,36 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
           </div>
         </div>
       )}
+
+      <PaymentActionModal
+        open={paymentModalMode !== null}
+        form={form}
+        record={record}
+        settings={settings}
+        initialMode={paymentModalMode || 'pay'}
+        onClose={() => setPaymentModalMode(null)}
+        onSavePayment={(rec, nextPayment) => {
+          onUpdateRecord({
+            ...rec,
+            payment: nextPayment,
+            syncState: 'Synced',
+          });
+          const cur = form.paymentConfig?.currency || 'PKR';
+          if (nextPayment.status === 'Refunded') {
+            onToast(
+              `Marked ${participantName} as Repaid (${formatMoney(nextPayment.refundAmount ?? nextPayment.amountPaid, cur)}).`,
+              'success'
+            );
+          } else if (nextPayment.status === 'Paid') {
+            onToast(
+              `Marked ${participantName} as Paid (${formatMoney(nextPayment.amountPaid, cur)}).`,
+              'success'
+            );
+          } else {
+            onToast(`Marked ${participantName} as Unpaid.`, 'info');
+          }
+        }}
+      />
     </div>,
     document.body
   );

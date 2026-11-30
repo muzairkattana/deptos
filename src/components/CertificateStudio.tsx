@@ -23,6 +23,8 @@ import type {
   FormRecord,
 } from '../types';
 import {
+  BUILT_IN_CERTIFICATE_THEMES,
+  CERTIFICATE_SUBTITLE_PRESETS,
   DEFAULT_CERT_PRIMARY_TEXT_COLOR,
   createDefaultCertificateConfig,
   createDefaultCertificateFields,
@@ -47,7 +49,9 @@ interface CertificateStudioProps {
 }
 
 const FONT_OPTIONS: Array<{ value: CertificateFieldLayout['fontFamily']; label: string }> = [
-  { value: 'Georgia, serif', label: 'Ceremonial Serif (Georgia)' },
+  { value: '"Cormorant Garamond", Georgia, serif', label: 'Aristocratic Diploma (Cormorant)' },
+  { value: '"Cinzel", Georgia, serif', label: 'Engraved Capitals (Cinzel)' },
+  { value: 'Georgia, serif', label: 'Classic Serif (Georgia)' },
   { value: '"Plus Jakarta Sans", sans-serif', label: 'Modern Geometric (Jakarta)' },
   { value: '"DM Sans", sans-serif', label: 'Clean Sans (DM Sans)' },
   { value: '"JetBrains Mono", monospace', label: 'Monospace ID (JetBrains)' },
@@ -447,6 +451,94 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
             )}
           </div>
         </div>
+
+        {/* Built-in Ceremonial Diploma Style & Title Selector */}
+        {!config.templateDataUrl && (
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                Built-in Ceremonial Certificate Design
+              </span>
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="cert-subtitle-select"
+                  className="text-[11px] font-semibold text-slate-500"
+                >
+                  Title:
+                </label>
+                <select
+                  id="cert-subtitle-select"
+                  data-testid="cert-subtitle-select"
+                  disabled={readOnly}
+                  value={config.certificateSubtitle || 'OF PARTICIPATION'}
+                  onChange={(e) =>
+                    onUpdateConfig({ ...config, certificateSubtitle: e.target.value })
+                  }
+                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800"
+                >
+                  {CERTIFICATE_SUBTITLE_PRESETS.map((preset) => (
+                    <option key={preset} value={preset}>
+                      Certificate {preset.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {BUILT_IN_CERTIFICATE_THEMES.map((theme) => {
+                const isSelected = (config.builtInTheme || 'royal-academic') === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    data-testid={`cert-theme-${theme.id}`}
+                    disabled={readOnly}
+                    onClick={() =>
+                      onUpdateConfig({
+                        ...config,
+                        builtInTheme: theme.id,
+                        detectedPrimaryTextColor: theme.primaryHex,
+                        fields: config.fields.map((f) =>
+                          f.key === 'participantName' ? { ...f, color: theme.primaryHex } : f
+                        ),
+                      })
+                    }
+                    className={`min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-3 transition-all ${
+                      isSelected
+                        ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]/70 ring-1 ring-[var(--brand-primary)]/20'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <span
+                      className="w-8 h-8 rounded-lg border shrink-0 flex items-center justify-center shadow-2xs"
+                      style={{
+                        backgroundColor: theme.paperHex,
+                        borderColor: theme.goldHex,
+                      }}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-sm border"
+                        style={{
+                          backgroundColor: theme.primaryHex,
+                          borderColor: theme.goldHex,
+                        }}
+                      />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-slate-900 truncate">
+                        {theme.name}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 truncate">
+                        {theme.subtitle}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
           <div>

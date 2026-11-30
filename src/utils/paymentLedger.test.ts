@@ -4,18 +4,22 @@ import type { FormRecord } from '../types';
 import {
   buildPaymentWhatsAppNotice,
   computePaymentSummary,
+  detectPaymentFromRecordData,
   encodePaymentConfigMeta,
   encodePaymentMeta,
   extractCleanSubmissionDataAndPayment,
   extractPaymentConfigFromFormDoc,
   formatMoney,
   getEffectivePayment,
+  hasAnyPaymentActivity,
+  inferSuggestedFeeAmount,
   markRecordPaid,
   markRecordRefunded,
   normalizeFormPaymentConfig,
   PAYMENT_CONFIG_BRANDING_META_KEY,
   PAYMENT_DATA_META_KEY,
   resetRecordUnpaid,
+  resolveQuickPayParams,
 } from './paymentLedger';
 
 function makeRecord(id: string, payment?: FormRecord['payment']): FormRecord {
@@ -192,3 +196,102 @@ test('embedded Firestore form paymentConfig metadata round-trips cleanly from br
     undefined
   );
 });
+
+test('detectPaymentFromRecordData extracts amount, method, TID, and proof from custom form columns even when paymentConfig is disabled', () => {
+  const form = {
+    fields: [
+      { id: 'fullName', label: 'Full Name', type: 'text' },
+      { id: 'regNo', label: 'Reg No', type: 'text' },
+      { id: 'whatsapp', label: 'WhatsApp Number', type: 'phone' },
+      { id: 'f_fee', label: 'Event Fee Paid', type: 'text' },
+      { id: 'f_tid', label: 'EasyPaisa TID', type: 'text' },
+      { id: 'f_slip', label: 'Payment Slip', type: 'file' },
+    ],
+    paymentConfig: { enabled: false, amount: 0, currency: 'PKR', refundable: true },
+  };
+
+  const recPaid: FormRecord = {
+    ...makeRecord('p1'),
+    data: {
+      fullName: 'Muhammad Uzair',
+      regNo: '23mdbcs462',
+      whatsapp: '03433885835',
+      f_fee: 'Rs. 1,500 via EasyPaisa',
+      f_tid: 'EP-99421',
+      f_slip: 'data:image/png;base64,iVBORw0KGgo=',
+    },
+  };
+
+  const det = detectPaymentFromRecordData(recPaid, form);
+  assert.equal(det.detected, true);
+  assert.equal(det.amount, 1500);
+  assert.equal(det.currency, 'PKR');
+  assert.equal(det.method, 'EasyPaisa');
+  assert.equal(det.reference, 'EP-99421');
+  assert.equal(det.hasProofAttachment, true);
+  assert.equal(det.suggestedStatus, 'Paid');
+
+  // Unpaid student must NOT falsely detect phone number or roll number as a payment!
+  const recUnpaid: FormRecord = {
+    ...makeRecord('p2'),
+    data: {
+      fullName: 'Sara Ali',
+      regNo: '23mdbcs499',
+      whatsapp: '03001234567',
+      f_fee: 'Unpaid',
+      f_tid: 'N/A',
+      f_slip: '',
+    },
+  };
+  const detUnpaid = detectPaymentFromRecordData(recUnpaid, form);
+  assert.equal(detUnpaid.detected, false);
+  assert.equal(detUnpaid.amount, 0);
+  assert.equal(detUnpaid.suggestedStatus, 'Unpaid');
+
+  // Form activity & fee inference work automatically
+  assert.equal(hasAnyPaymentActivity([recPaid, recUnpaid], form.paymentConfig, form), true);
+  assert.equal(inferSuggestedFeeAmount([recPaid, recUnpaid], form), 1500);
+
+  // resolveQuickPayParams picks extracted amount/method/ref cleanly
+  const quick = resolveQuickPayParams(recPaid, form, 0, 'Cash');
+  assert.equal(quick.amountPaid, 1500);
+  assert.equal(quick.method, 'EasyPaisa');
+  assert.equal(quick.reference, 'EP-99421');
+});
+
+test('detectPaymentFromRecordData handles bare numeric payment columns and JazzCash/Bank Transfer strings without confusing phones or dates', () => {
+  const form = {
+    fields: [
+      { id: 'fullName', label: 'Name', type: 'text' },
+      { id: 'payCol', label: 'Payment', type: 'text' },
+      { id: 'methodCol', label: 'Payment Channel', type: 'text' },
+    ],
+  };
+
+  const rec: FormRecord = {
+    ...makeRecord('p3'),
+    data: {
+      fullName: 'Hamza Khan',
+      payCol: '2000',
+      methodCol: 'JazzCash (TID: JC-77412)',
+    },
+  };
+
+  const det = detectPaymentFromRecordData(rec, form);
+  assert.equal(det.detected, true);
+  assert.equal(det.amount, 2000);
+  assert.equal(det.method, 'JazzCash');
+  assert.equal(det.reference, 'JC-77412');
+
+  // Phone-like 11-digit number inside a payment column should not be parsed as an amount
+  const recPhoneOnly: FormRecord = {
+    ...makeRecord('p4'),
+    data: {
+      fullName: 'Bilal',
+      payCol: '03433885835',
+    },
+  };
+  const detPhone = detectPaymentFromRecordData(recPhoneOnly, form);
+  assert.equal(detPhone.amount, 0);
+});
+

@@ -39,6 +39,11 @@ export type CertificateFieldKey =
   | 'dateIssued'
   | 'certificateId';
 
+export type BuiltInCertificateTheme =
+  | 'royal-academic'
+  | 'emerald-prestige'
+  | 'modern-executive';
+
 export interface CertificateFieldLayout {
   key: CertificateFieldKey;
   label: string;
@@ -51,7 +56,13 @@ export interface CertificateFieldLayout {
   maxWidth: number;
   /** Base font size in px on 1600px reference canvas */
   fontSize: number;
-  fontFamily: 'Georgia, serif' | '"Plus Jakarta Sans", sans-serif' | '"DM Sans", sans-serif' | '"JetBrains Mono", monospace';
+  fontFamily:
+    | '"Cormorant Garamond", Georgia, serif'
+    | '"Cinzel", Georgia, serif'
+    | 'Georgia, serif'
+    | '"Plus Jakarta Sans", sans-serif'
+    | '"DM Sans", sans-serif'
+    | '"JetBrains Mono", monospace';
   fontWeight: '400' | '600' | '700' | '800';
   color: string;
   align: 'left' | 'center' | 'right';
@@ -61,6 +72,8 @@ export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
   templateDataUrl: string;
+  builtInTheme?: BuiltInCertificateTheme;
+  certificateSubtitle?: string;
   autoMatchTextColor?: boolean;
   detectedPrimaryTextColor?: string;
   nameFieldId: string;

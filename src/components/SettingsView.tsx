@@ -1,11 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Check,
   CheckCircle2,
   Cloud,
-  Copy,
   Download,
-  ExternalLink,
   Fingerprint,
   KeyRound,
   Lock,
@@ -27,7 +24,6 @@ import {
   DEFAULT_UNIVERSITY_LOGO_PATH,
 } from '../data/seedData';
 import { FIREBASE_PROJECT_ID } from '../firebase';
-import firestoreRulesRaw from '../../firestore.rules?raw';
 import { useBranding } from '../context/BrandingContext';
 import {
   checkBiometricSupport,
@@ -41,7 +37,6 @@ import {
   type BiometricSupportInfo,
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
-import { AppDeviceInstallCard } from './PWAInstallUI';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface SettingsViewProps {
@@ -91,7 +86,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const readOnly = false;
 
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
-  const [rulesCopied, setRulesCopied] = useState(false);
 
   // Self-configured PIN & Biometric Lock state
   const [newPin, setNewPin] = useState('');
@@ -809,45 +803,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
-
-        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-900">
-              Cloud Access Rules (Required for Live Mobile Submissions)
-            </p>
-            <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-              If your live cloud storage is in restricted default mode, copy these access rules and publish them in your Cloud Console.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(firestoreRulesRaw);
-                  setRulesCopied(true);
-                  onToast('Copied access rules! Paste into Cloud Console → Rules and click Publish.', 'success');
-                  setTimeout(() => setRulesCopied(false), 2500);
-                } catch {
-                  onToast('Clipboard unavailable — open the rules file in your project.', 'warning');
-                }
-              }}
-              className="min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              {rulesCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              {rulesCopied ? 'Rules Copied' : 'Copy Rules'}
-            </button>
-            <a
-              href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Open Console
-            </a>
-          </div>
-        </div>
       </section>
 
       {/* 3. App Lock — Self-Configured PIN & Fingerprint Biometric Security */}
@@ -1218,15 +1173,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
-
-      {/* 7. Install Mobile App & Offline Readiness */}
-      <AppDeviceInstallCard
-        appShortName={appShortName}
-        universityName={settings.universityName}
-        departmentName={settings.departmentName}
-        logoUrl={universityLogoUrl || DEFAULT_UNIVERSITY_LOGO_PATH}
-        onToast={onToast}
-      />
 
       {/* Subtle Website Footer */}
       <footer className="pt-4 pb-2 border-t border-slate-200/80">

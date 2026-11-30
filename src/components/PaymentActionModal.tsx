@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   MessageSquare,
   RotateCcw,
+  Sparkles,
   Wallet,
   X,
 } from 'lucide-react';
@@ -21,6 +24,7 @@ import {
   DEFAULT_PAYMENT_CURRENCY,
   PAYMENT_METHODS,
   buildPaymentWhatsAppNotice,
+  detectPaymentFromRecordData,
   formatMoney,
   getEffectivePayment,
   markRecordPaid,
@@ -37,6 +41,7 @@ interface PaymentActionModalProps {
   form: DeptForm | null;
   record: FormRecord | null;
   settings: DeptSettings;
+  suggestedFeeAmount?: number;
   initialMode?: PaymentModalInitialMode;
   onClose: () => void;
   onSavePayment: (record: FormRecord, nextPayment: RecordPaymentInfo) => void;
@@ -47,6 +52,7 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   form,
   record,
   settings,
+  suggestedFeeAmount = 0,
   initialMode = 'pay',
   onClose,
   onSavePayment,
@@ -56,36 +62,60 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+  const [showOptionalDetails, setShowOptionalDetails] = useState(false);
 
   const paymentConfig = normalizeFormPaymentConfig(form?.paymentConfig);
-  const currency = paymentConfig.currency || DEFAULT_PAYMENT_CURRENCY;
-  const currentPayment = record ? getEffectivePayment(record) : { status: 'Unpaid' as const, amountPaid: 0 };
+  const detected = useMemo(
+    () => (record ? detectPaymentFromRecordData(record, form) : null),
+    [record, form]
+  );
+  const currency = detected?.currency || paymentConfig.currency || DEFAULT_PAYMENT_CURRENCY;
+  const currentPayment = record
+    ? getEffectivePayment(record)
+    : { status: 'Unpaid' as const, amountPaid: 0 };
+
+  const bestSuggestedAmount = useMemo(() => {
+    if (detected?.amount && detected.amount > 0) return detected.amount;
+    if (paymentConfig.amount > 0) return paymentConfig.amount;
+    if (suggestedFeeAmount > 0) return suggestedFeeAmount;
+    return 0;
+  }, [detected?.amount, paymentConfig.amount, suggestedFeeAmount]);
 
   useEffect(() => {
     if (!open || !record) return;
     const eff = getEffectivePayment(record);
-    const defaultFee = paymentConfig.amount > 0 ? paymentConfig.amount : eff.amountPaid;
+    const det = detectPaymentFromRecordData(record, form);
+    const fallbackFee =
+      det.amount > 0
+        ? det.amount
+        : paymentConfig.amount > 0
+          ? paymentConfig.amount
+          : suggestedFeeAmount > 0
+            ? suggestedFeeAmount
+            : eff.amountPaid;
 
-    if (initialMode === 'repay') {
+    if (initialMode === 'repay' || eff.status === 'Refunded') {
       setMode('repay');
-      setAmountInput(String(eff.refundAmount ?? (eff.amountPaid > 0 ? eff.amountPaid : defaultFee) ?? ''));
-      setMethod(eff.refundMethod || eff.paymentMethod || 'EasyPaisa');
-      setReference(eff.refundReference || '');
-      setNote(eff.note || '');
-    } else if (eff.status === 'Refunded') {
-      setMode('repay');
-      setAmountInput(String(eff.refundAmount ?? eff.amountPaid ?? defaultFee ?? ''));
-      setMethod(eff.refundMethod || 'EasyPaisa');
-      setReference(eff.refundReference || '');
-      setNote(eff.note || '');
+      const refundVal = eff.refundAmount ?? (eff.amountPaid > 0 ? eff.amountPaid : fallbackFee);
+      setAmountInput(refundVal > 0 ? String(refundVal) : '');
+      setMethod(eff.refundMethod || eff.paymentMethod || det.method || 'EasyPaisa');
+      const refVal = eff.refundReference || '';
+      const noteVal = eff.note || '';
+      setReference(refVal);
+      setNote(noteVal);
+      setShowOptionalDetails(Boolean(refVal || noteVal));
     } else {
       setMode('pay');
-      setAmountInput(String(eff.amountPaid > 0 ? eff.amountPaid : defaultFee || ''));
-      setMethod(eff.paymentMethod || 'Cash');
-      setReference(eff.paymentReference || '');
-      setNote(eff.note || '');
+      const payVal = eff.amountPaid > 0 ? eff.amountPaid : fallbackFee;
+      setAmountInput(payVal > 0 ? String(payVal) : '');
+      setMethod(eff.paymentMethod || det.method || 'Cash');
+      const refVal = eff.paymentReference || det.reference || '';
+      const noteVal = eff.note || '';
+      setReference(refVal);
+      setNote(noteVal);
+      setShowOptionalDetails(Boolean(refVal || noteVal));
     }
-  }, [open, record?.id, initialMode, paymentConfig.amount]);
+  }, [open, record?.id, initialMode, paymentConfig.amount, suggestedFeeAmount, form]);
 
   useEffect(() => {
     if (!open) return;
@@ -102,28 +132,33 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const participantPhone = extractRecordPhone(record, form);
   const regNo = record.data.regNo || record.id;
 
+  const quickPresets = Array.from(
+    new Set(
+      [
+        detected?.amount && detected.amount > 0 ? detected.amount : null,
+        paymentConfig.amount > 0 ? paymentConfig.amount : null,
+        suggestedFeeAmount > 0 ? suggestedFeeAmount : null,
+        500,
+        1000,
+        1500,
+        2000,
+      ].filter((v): v is number => typeof v === 'number' && v > 0)
+    )
+  ).slice(0, 5);
+
   const handleModeSwitch = (nextMode: 'pay' | 'repay' | 'unpaid') => {
     setMode(nextMode);
     if (nextMode === 'pay') {
-      const val =
-        currentPayment.amountPaid > 0
-          ? currentPayment.amountPaid
-          : paymentConfig.amount > 0
-            ? paymentConfig.amount
-            : '';
-      setAmountInput(String(val));
-      setMethod(currentPayment.paymentMethod || 'Cash');
-      setReference(currentPayment.paymentReference || '');
+      const val = currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount;
+      setAmountInput(val > 0 ? String(val) : '');
+      setMethod(currentPayment.paymentMethod || detected?.method || 'Cash');
+      setReference(currentPayment.paymentReference || detected?.reference || '');
     } else if (nextMode === 'repay') {
       const val =
         currentPayment.refundAmount ??
-        (currentPayment.amountPaid > 0
-          ? currentPayment.amountPaid
-          : paymentConfig.amount > 0
-            ? paymentConfig.amount
-            : '');
-      setAmountInput(String(val));
-      setMethod(currentPayment.refundMethod || currentPayment.paymentMethod || 'EasyPaisa');
+        (currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount);
+      setAmountInput(val > 0 ? String(val) : '');
+      setMethod(currentPayment.refundMethod || currentPayment.paymentMethod || detected?.method || 'EasyPaisa');
       setReference(currentPayment.refundReference || '');
     }
   };
@@ -181,14 +216,14 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                   note,
                 })
               : resetRecordUnpaid(),
-        feeAmount: paymentConfig.amount,
+        feeAmount: bestSuggestedAmount,
         currency,
       })
     : null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
@@ -197,21 +232,25 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full sm:max-w-md max-h-[92dvh] flex flex-col rounded-t-[28px] sm:rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden pb-safe">
-        <div className="sm:hidden w-10 h-1.5 bg-slate-200 rounded-full mx-auto mt-3 shrink-0" />
+      <div className="w-full sm:max-w-md max-h-[88dvh] flex flex-col rounded-t-[26px] sm:rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+        {/* Mobile grab handle */}
+        <div className="sm:hidden w-10 h-1 bg-slate-200 rounded-full mx-auto mt-2.5 shrink-0" />
 
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
-              <Wallet className="w-5 h-5" />
+        {/* Pinned Header */}
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-slate-100 flex items-center justify-between gap-2.5 shrink-0 bg-white">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 id="payment-modal-title" className="text-sm sm:text-base font-bold text-slate-900 truncate">
+              <h2
+                id="payment-modal-title"
+                className="text-sm sm:text-[15px] font-bold text-slate-900 truncate leading-tight"
+              >
                 {participantName}
               </h2>
-              <p className="text-[11px] text-slate-500 font-mono-tabular truncate">
-                {regNo} · Currently{' '}
+              <p className="text-[11px] text-slate-500 font-mono-tabular truncate mt-0.5">
+                {regNo} ·{' '}
                 <strong
                   className={
                     currentPayment.status === 'Refunded'
@@ -221,7 +260,7 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                         : 'text-rose-600'
                   }
                 >
-                  {currentPayment.status}
+                  {currentPayment.status === 'Refunded' ? 'Repaid' : currentPayment.status}
                 </strong>
               </p>
             </div>
@@ -230,205 +269,283 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close payment modal"
-            className="min-h-[38px] min-w-[38px] rounded-xl text-slate-400 hover:bg-slate-100 flex items-center justify-center shrink-0"
+            className="min-h-[38px] min-w-[38px] rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 flex items-center justify-center shrink-0 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Body */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-4">
-          {/* Mode Switcher: Pay / Repay (Refund) / Unpaid */}
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100">
-            <button
-              type="button"
-              data-testid="payment-mode-pay"
-              onClick={() => handleModeSwitch('pay')}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all ${
-                mode === 'pay'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-              Pay
-            </button>
-            <button
-              type="button"
-              data-testid="payment-mode-repay"
-              onClick={() => handleModeSwitch('repay')}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all ${
-                mode === 'repay'
-                  ? 'bg-sky-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-              Repay
-            </button>
-            <button
-              type="button"
-              data-testid="payment-mode-unpaid"
-              onClick={() => handleModeSwitch('unpaid')}
-              className={`min-h-[40px] rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1 transition-all ${
-                mode === 'unpaid'
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              Unpaid
-            </button>
+        {/* Form wraps pinned switcher, scrollable middle body, and pinned footer */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          {/* Pinned Mode Switcher */}
+          <div className="px-4 sm:px-5 pt-3 pb-2 bg-white shrink-0">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100">
+              <button
+                type="button"
+                data-testid="payment-mode-pay"
+                onClick={() => handleModeSwitch('pay')}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
+                  mode === 'pay'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                Pay
+              </button>
+              <button
+                type="button"
+                data-testid="payment-mode-repay"
+                onClick={() => handleModeSwitch('repay')}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
+                  mode === 'repay'
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                Repay
+              </button>
+              <button
+                type="button"
+                data-testid="payment-mode-unpaid"
+                onClick={() => handleModeSwitch('unpaid')}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-all ${
+                  mode === 'unpaid'
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                Unpaid
+              </button>
+            </div>
           </div>
 
-          {mode === 'unpaid' ? (
-            <div className="rounded-2xl bg-rose-50/80 border border-rose-200 p-4 text-xs text-rose-900 space-y-1">
-              <p className="font-bold">Mark Participant as Unpaid</p>
-              <p className="text-rose-700 leading-relaxed">
-                Resets this participant&apos;s payment status back to <strong>Unpaid</strong> (clears recorded payment and refund amounts).
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Context summary strip for Repay */}
-              {mode === 'repay' && (
-                <div className="rounded-2xl bg-sky-50/85 border border-sky-200 p-3.5 text-xs text-sky-950 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="font-bold">University Fund Refund (Repay Student)</p>
-                    <p className="text-[11px] text-sky-800 mt-0.5">
-                      {currentPayment.amountPaid > 0
-                        ? `Student originally paid ${formatMoney(currentPayment.amountPaid, currency)}${
-                            currentPayment.paymentMethod ? ` via ${currentPayment.paymentMethod}` : ''
-                          }.`
-                        : 'Record the amount being reimbursed back to this participant.'}
+          {/* Scrollable Content Area (never clips under header or footer) */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-2.5 space-y-3.5">
+            {/* Auto-Detected Form Payment Strip */}
+            {detected?.detected && mode !== 'unpaid' && (
+              <div
+                data-testid="modal-detected-payment-banner"
+                className="rounded-xl bg-amber-50/90 border border-amber-200 px-3 py-2.5 text-xs text-amber-950 flex items-start justify-between gap-2"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-bold text-amber-950 leading-snug">
+                      Detected from submission
+                      {detected.amount > 0 ? `: ${formatMoney(detected.amount, detected.currency)}` : ''}
+                    </p>
+                    <p className="text-[11px] text-amber-800 truncate mt-0.5">
+                      {[
+                        detected.method,
+                        detected.reference ? `Ref: ${detected.reference}` : null,
+                        detected.hasProofAttachment ? 'Slip attached' : null,
+                        !detected.method && !detected.reference && detected.rawSnippet
+                          ? detected.rawSnippet
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || 'Payment entry found in form data'}
                     </p>
                   </div>
                 </div>
-              )}
-
-              {/* Amount Input */}
-              <div>
-                <label
-                  htmlFor="payment-amount-input"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  {mode === 'repay' ? `Refund Amount (${currency})` : `Amount Paid (${currency})`}
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 font-mono-tabular">
-                    {currency}
-                  </span>
-                  <input
-                    id="payment-amount-input"
-                    data-testid="payment-amount-input"
-                    type="number"
-                    min={0}
-                    step="any"
-                    required
-                    value={amountInput}
-                    onChange={(e) => setAmountInput(e.target.value)}
-                    placeholder={paymentConfig.amount > 0 ? String(paymentConfig.amount) : '0'}
-                    className="w-full min-h-[46px] pl-14 pr-3.5 rounded-xl border border-slate-200 bg-white text-base font-bold font-mono-tabular text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
-                  />
-                </div>
               </div>
+            )}
 
-              {/* Payment / Refund Method Chips */}
-              <div>
-                <p className="text-xs font-semibold text-slate-700 mb-1.5">
-                  {mode === 'repay' ? 'Refund Sent Via' : 'Payment Received Via'}
+            {mode === 'unpaid' ? (
+              <div className="rounded-xl bg-rose-50/80 border border-rose-200 p-3.5 text-xs text-rose-900 space-y-1">
+                <p className="font-bold">Reset to Unpaid</p>
+                <p className="text-rose-700 leading-relaxed">
+                  Clears recorded payment and refund amounts for this participant.
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {PAYMENT_METHODS.map((m) => {
-                    const active = method === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setMethod(m)}
-                        className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-all ${
-                          active
-                            ? mode === 'repay'
-                              ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-200'
-                              : 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-1 ring-emerald-200'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
+            ) : (
+              <>
+                {mode === 'repay' && (
+                  <div className="rounded-xl bg-sky-50/85 border border-sky-200 px-3 py-2.5 text-xs text-sky-950">
+                    <p className="font-bold">University Refund (Repay Student)</p>
+                    <p className="text-[11px] text-sky-800 mt-0.5">
+                      {currentPayment.amountPaid > 0
+                        ? `Paid ${formatMoney(currentPayment.amountPaid, currency)}${
+                            currentPayment.paymentMethod ? ` via ${currentPayment.paymentMethod}` : ''
+                          }. Confirm amount sent back.`
+                        : 'Enter the amount reimbursed back to this participant.'}
+                    </p>
+                  </div>
+                )}
 
-              {/* Optional Reference & Note */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+                {/* Amount Input + Quick Tap Presets */}
+                <div className="space-y-2">
                   <label
-                    htmlFor="payment-ref-input"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    htmlFor="payment-amount-input"
+                    className="block text-xs font-semibold text-slate-700"
                   >
-                    Receipt / Txn ID (Optional)
+                    {mode === 'repay' ? `Refund Amount (${currency})` : `Amount Paid (${currency})`}
                   </label>
-                  <input
-                    id="payment-ref-input"
-                    type="text"
-                    value={reference}
-                    onChange={(e) => setReference(e.target.value)}
-                    placeholder="e.g., EP-40921"
-                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
-                  />
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 font-mono-tabular">
+                      {currency}
+                    </span>
+                    <input
+                      id="payment-amount-input"
+                      data-testid="payment-amount-input"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="any"
+                      required
+                      value={amountInput}
+                      onChange={(e) => setAmountInput(e.target.value)}
+                      placeholder={bestSuggestedAmount > 0 ? String(bestSuggestedAmount) : '0'}
+                      className="w-full min-h-[44px] pl-14 pr-3.5 rounded-xl border border-slate-200 bg-white text-base font-bold font-mono-tabular text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                    />
+                  </div>
+                  {/* 1-Tap Quick Amount Chips */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {quickPresets.map((preset) => {
+                      const active = sanitizeAmount(amountInput) === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setAmountInput(String(preset))}
+                          className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-mono-tabular font-semibold transition-colors whitespace-nowrap ${
+                            active
+                              ? mode === 'repay'
+                                ? 'bg-sky-50 border-sky-400 text-sky-900'
+                                : 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {preset.toLocaleString('en-US')}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {/* Compact Payment / Refund Method Selector */}
                 <div>
-                  <label
-                    htmlFor="payment-note-input"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Coordinator Note (Optional)
-                  </label>
-                  <input
-                    id="payment-note-input"
-                    type="text"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder={mode === 'repay' ? 'e.g., Returned from uni grant' : 'e.g., Bus seat confirmed'}
-                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
-                  />
+                  <p className="text-xs font-semibold text-slate-700 mb-1.5">
+                    {mode === 'repay' ? 'Refund Sent Via' : 'Payment Received Via'}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PAYMENT_METHODS.map((m) => {
+                      const active = method === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setMethod(m)}
+                          className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold transition-all whitespace-nowrap ${
+                            active
+                              ? mode === 'repay'
+                                ? 'bg-sky-50 border-sky-500 text-sky-900 ring-1 ring-sky-200'
+                                : 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-1 ring-emerald-200'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            </>
-          )}
 
-          {/* Direct WhatsApp Notification Helper */}
-          {whatsappPreviewUrl && (
-            <a
-              href={whatsappPreviewUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[40px] px-3.5 rounded-xl border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-            >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              {mode === 'repay'
-                ? 'Notify Student of Refund on WhatsApp'
-                : mode === 'pay'
-                  ? 'Send Payment Receipt on WhatsApp'
-                  : 'Send Fee Reminder on WhatsApp'}
-            </a>
-          )}
+                {/* Collapsible Optional Receipt / Note so mobile fits effortlessly */}
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalDetails((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 py-1"
+                  >
+                    {showOptionalDetails ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {showOptionalDetails
+                        ? 'Hide Receipt ID & Note'
+                        : 'Add Receipt / Txn ID or Note (Optional)'}
+                    </span>
+                  </button>
 
-          {/* Action Buttons */}
-          <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2.5">
+                  {showOptionalDetails && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-2">
+                      <div>
+                        <label
+                          htmlFor="payment-ref-input"
+                          className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        >
+                          Receipt / Txn ID
+                        </label>
+                        <input
+                          id="payment-ref-input"
+                          type="text"
+                          value={reference}
+                          onChange={(e) => setReference(e.target.value)}
+                          placeholder="e.g., EP-40921"
+                          className="w-full min-h-[40px] rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="payment-note-input"
+                          className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        >
+                          Coordinator Note
+                        </label>
+                        <input
+                          id="payment-note-input"
+                          type="text"
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          placeholder={mode === 'repay' ? 'Returned from uni grant' : 'Bus seat confirmed'}
+                          className="w-full min-h-[40px] rounded-xl border border-slate-200 px-3 text-xs text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Direct WhatsApp Notification Helper */}
+            {whatsappPreviewUrl && (
+              <a
+                href={whatsappPreviewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {mode === 'repay'
+                    ? 'Notify Refund on WhatsApp'
+                    : mode === 'pay'
+                      ? 'Send Receipt on WhatsApp'
+                      : 'Send Fee Reminder on WhatsApp'}
+                </span>
+              </a>
+            )}
+          </div>
+
+          {/* Pinned Bottom Action Footer — always visible on mobile & single-line buttons */}
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-100 bg-white grid grid-cols-2 gap-2.5 shrink-0 pb-safe">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              className="min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
             >
               Cancel
             </button>
             <button
               type="submit"
               data-testid="payment-save-btn"
-              className={`min-h-[44px] rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors ${
+              className={`min-h-[44px] px-3 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors whitespace-nowrap ${
                 mode === 'repay'
                   ? 'bg-sky-600 hover:bg-sky-700'
                   : mode === 'unpaid'
@@ -437,11 +554,13 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
               }`}
             >
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              {mode === 'repay'
-                ? 'Confirm Refund (Repaid)'
-                : mode === 'unpaid'
-                  ? 'Set Unpaid'
-                  : 'Confirm Payment (Paid)'}
+              <span>
+                {mode === 'repay'
+                  ? 'Confirm Repaid'
+                  : mode === 'unpaid'
+                    ? 'Mark Unpaid'
+                    : 'Confirm Paid'}
+              </span>
             </button>
           </div>
         </form>

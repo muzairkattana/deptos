@@ -34,9 +34,12 @@ import { downloadEntryVerificationPdf } from '../services/exports';
 import { readAndCompressImage } from '../utils/imageUpload';
 import {
   buildPaymentWhatsAppNotice,
+  detectPaymentFromRecordData,
   formatMoney,
   getEffectivePayment,
+  markRecordPaid,
   normalizeFormPaymentConfig,
+  resolveQuickPayParams,
 } from '../utils/paymentLedger';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
 import {
@@ -442,8 +445,10 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
           {/* 1B. Participant Payment & University Refund (Pay / Repay) Ledger */}
           {(() => {
             const effPay = getEffectivePayment(record);
+            const detPay = detectPaymentFromRecordData(record, form);
             const payCfg = normalizeFormPaymentConfig(form.paymentConfig);
-            const payCurrency = payCfg.currency;
+            const payCurrency = detPay.currency || payCfg.currency;
+            const hasDetectedUnconfirmed = effPay.status === 'Unpaid' && detPay.detected;
             const waPayNoticeUrl = participantPhone
               ? buildPaymentWhatsAppNotice({
                   phone: participantPhone,
@@ -451,7 +456,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                   formTitle: form.title,
                   departmentName: settings.departmentName,
                   payment: effPay,
-                  feeAmount: payCfg.amount,
+                  feeAmount: detPay.amount > 0 ? detPay.amount : payCfg.amount,
                   currency: payCurrency,
                 })
               : null;
@@ -459,7 +464,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
             return (
               <section
                 data-testid="detail-payment-ledger-card"
-                className="rounded-[24px] bg-white border border-slate-200/90 p-5 space-y-3.5 shadow-xs"
+                className="rounded-[24px] bg-white border border-slate-200/90 p-4 sm:p-5 space-y-3.5 shadow-xs"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -469,7 +474,9 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                           ? 'bg-sky-50 border-sky-200 text-sky-700'
                           : effPay.status === 'Paid'
                             ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                            : hasDetectedUnconfirmed
+                              ? 'bg-amber-50 border-amber-300 text-amber-700'
+                              : 'bg-rose-50 border-rose-200 text-rose-700'
                       }`}
                     >
                       <Wallet className="w-4 h-4" />
@@ -483,9 +490,11 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                           ? `Repaid ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCurrency)} back to participant`
                           : effPay.status === 'Paid'
                             ? `Paid ${formatMoney(effPay.amountPaid, payCurrency)} — ready for university refund when funds arrive`
-                            : payCfg.amount > 0
-                              ? `Not paid yet · Standard event fee: ${formatMoney(payCfg.amount, payCurrency)}`
-                              : 'No payment recorded yet for this participant'}
+                            : hasDetectedUnconfirmed
+                              ? `Auto-detected ${detPay.amount > 0 ? formatMoney(detPay.amount, payCurrency) : 'payment proof'}${detPay.method ? ` via ${detPay.method}` : ''}${detPay.reference ? ` · Ref: ${detPay.reference}` : ''}`
+                              : payCfg.amount > 0
+                                ? `Not paid yet · Standard event fee: ${formatMoney(payCfg.amount, payCurrency)}`
+                                : 'No payment recorded yet for this participant'}
                       </p>
                     </div>
                   </div>
@@ -496,16 +505,52 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                         ? 'bg-sky-50 text-sky-800 border-sky-200'
                         : effPay.status === 'Paid'
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                          : hasDetectedUnconfirmed
+                            ? 'bg-amber-50 text-amber-900 border-amber-300'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
                     }`}
                   >
                     {effPay.status === 'Refunded'
                       ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCurrency)}`
                       : effPay.status === 'Paid'
                         ? `Paid · ${formatMoney(effPay.amountPaid, payCurrency)}`
-                        : 'Unpaid'}
+                        : hasDetectedUnconfirmed
+                          ? detPay.amount > 0
+                            ? `Detected · ${formatMoney(detPay.amount, payCurrency)}`
+                            : 'Detected Proof'
+                          : 'Unpaid'}
                   </span>
                 </div>
+
+                {hasDetectedUnconfirmed && (
+                  <div className="rounded-xl bg-amber-50/90 border border-amber-200 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0 text-amber-950">
+                      <p className="font-bold">Payment detected in participant&apos;s form column</p>
+                      <p className="text-[11px] text-amber-800 truncate">
+                        {detPay.rawSnippet || detPay.sourceLabel || 'Submitted payment details ready to confirm'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const resolved = resolveQuickPayParams(record, form, payCfg.amount, 'Cash');
+                        const nextPay = markRecordPaid(record.payment, {
+                          amountPaid: resolved.amountPaid,
+                          method: resolved.method,
+                          reference: resolved.reference,
+                        });
+                        onUpdateRecord({ ...record, payment: nextPay, syncState: 'Synced' });
+                        onToast(
+                          `Confirmed payment for ${participantName}: ${formatMoney(nextPay.amountPaid, payCurrency)}.`,
+                          'success'
+                        );
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                    >
+                      Confirm {detPay.amount > 0 ? formatMoney(detPay.amount, payCurrency) : 'Paid'}
+                    </button>
+                  </div>
+                )}
 
                 {(effPay.status === 'Paid' || effPay.status === 'Refunded') && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">

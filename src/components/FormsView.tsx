@@ -51,9 +51,14 @@ import {
 } from '../utils/formFieldValidation';
 import {
   PAYMENT_CURRENCIES,
+  detectPaymentFromRecordData,
   formatMoney,
   getEffectivePayment,
+  inferSuggestedFeeAmount,
+  markRecordPaid,
+  markRecordRefunded,
   normalizeFormPaymentConfig,
+  resolveQuickPayParams,
   sanitizeAmount,
 } from '../utils/paymentLedger';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -983,7 +988,11 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {activeFormRecords.map((rec, idx) => {
                         const recPay = getEffectivePayment(rec);
-                        const payCurrency = activeForm.paymentConfig?.currency || 'PKR';
+                        const detPay = detectPaymentFromRecordData(rec, activeForm);
+                        const payCurrency = detPay.currency || activeForm.paymentConfig?.currency || 'PKR';
+                        const hasDetectedUnconfirmed =
+                          recPay.status === 'Unpaid' && detPay.detected;
+                        const suggestedFee = inferSuggestedFeeAmount(activeFormRecords, activeForm);
                         return (
                         <tr key={rec.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="px-4 py-3 font-mono-tabular text-slate-500">{idx + 1}</td>
@@ -1011,21 +1020,69 @@ export const FormsView: React.FC<FormsViewProps> = ({
                             </span>
                           </td>
                           <td className="px-3 py-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                                recPay.status === 'Refunded'
-                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold font-mono-tabular ${
+                                  recPay.status === 'Refunded'
+                                    ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                    : recPay.status === 'Paid'
+                                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                      : hasDetectedUnconfirmed
+                                        ? 'bg-amber-50 text-amber-900 border border-amber-300'
+                                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}
+                              >
+                                {recPay.status === 'Refunded'
+                                  ? `Repaid · ${formatMoney(recPay.refundAmount ?? recPay.amountPaid, payCurrency)}`
                                   : recPay.status === 'Paid'
-                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
-                              }`}
-                            >
-                              {recPay.status === 'Refunded'
-                                ? `Repaid · ${formatMoney(recPay.refundAmount ?? recPay.amountPaid, payCurrency)}`
-                                : recPay.status === 'Paid'
-                                  ? `Paid · ${formatMoney(recPay.amountPaid, payCurrency)}`
-                                  : 'Unpaid'}
-                            </span>
+                                    ? `Paid · ${formatMoney(recPay.amountPaid, payCurrency)}`
+                                    : hasDetectedUnconfirmed
+                                      ? detPay.amount > 0
+                                        ? `Detected · ${formatMoney(detPay.amount, payCurrency)}`
+                                        : 'Detected Proof'
+                                      : 'Unpaid'}
+                              </span>
+                              {!readOnly && recPay.status === 'Unpaid' && (hasDetectedUnconfirmed || suggestedFee > 0) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const resolved = resolveQuickPayParams(rec, activeForm, suggestedFee, 'Cash');
+                                    const nextPay = markRecordPaid(rec.payment, {
+                                      amountPaid: resolved.amountPaid,
+                                      method: resolved.method,
+                                      reference: resolved.reference,
+                                    });
+                                    onUpdateRecord({ ...rec, payment: nextPay, syncState: 'Synced' });
+                                    onToast(
+                                      `Confirmed payment: ${formatMoney(nextPay.amountPaid, payCurrency)}.`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="min-h-[26px] px-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold whitespace-nowrap"
+                                >
+                                  {hasDetectedUnconfirmed ? 'Confirm' : 'Pay'}
+                                </button>
+                              )}
+                              {!readOnly && recPay.status === 'Paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextPay = markRecordRefunded(rec.payment, {
+                                      refundAmount: recPay.amountPaid,
+                                      method: recPay.paymentMethod || 'EasyPaisa',
+                                    });
+                                    onUpdateRecord({ ...rec, payment: nextPay, syncState: 'Synced' });
+                                    onToast(
+                                      `Marked repaid: ${formatMoney(nextPay.refundAmount ?? nextPay.amountPaid, payCurrency)}.`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="min-h-[26px] px-2 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold whitespace-nowrap"
+                                >
+                                  Repay
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-3 font-mono-tabular text-slate-500 whitespace-nowrap">
                             {new Date(rec.submittedAt).toLocaleString()}

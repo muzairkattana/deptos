@@ -134,7 +134,7 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/too-many-requests':
       return 'Too many failed login attempts. Please wait a few minutes and try again.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled yet in Firebase Authentication Console.';
+      return 'Email/Password sign-in is not enabled yet for this workspace.';
     case 'auth/network-request-failed':
       return 'Network error. Please check your internet connection and try again.';
     default:

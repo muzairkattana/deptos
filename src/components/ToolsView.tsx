@@ -157,7 +157,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     }
     if (editingContact) {
       onUpdateContact({ ...editingContact, ...contactDraft });
-      onToast(`Updated ${contactDraft.name} live in Firebase.`, 'success');
+      onToast(`Updated ${contactDraft.name} in live directory.`, 'success');
     } else {
       onAddContact({ id: `cnt-${Date.now()}`, ...contactDraft });
       onToast(`Added ${contactDraft.name} to directory.`, 'success');
@@ -179,7 +179,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     try {
       await navigator.clipboard.writeText(selectedShareUrl);
       setCopiedLink(true);
-      onToast('Copied live Firebase form link.', 'success');
+      onToast('Copied live form link.', 'success');
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
       onToast('Unable to access clipboard.', 'error');
@@ -222,30 +222,30 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setNoteContent('');
     setNoteCheckDraft('');
     setNoteDueDate('');
-    onToast('Saved departmental note live to Firebase.', 'success');
+    onToast('Saved departmental note live.', 'success');
   };
 
   return (
     <div className="space-y-6">
       {/* Sub-navigation Hub */}
-      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-5 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
-        <div className="flex flex-col gap-4">
+      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
+        <div className="flex flex-col gap-3.5 sm:gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and Firebase-synced admin notes
+              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
             </p>
           </div>
           <div
             role="tablist"
             aria-label="Departmental tools"
-            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/85 backdrop-blur-sm border border-sky-200/85 shadow-2xs self-start"
+            className="grid grid-cols-2 sm:inline-flex items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
           >
             {[
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
-              { id: 'page-scanner', label: 'Page Data Scanner', icon: ScanText },
+              { id: 'page-scanner', label: 'Page Scanner', icon: ScanText },
               { id: 'contacts', label: 'Contacts & Share', icon: Users },
               { id: 'notes', label: 'Quick Notes', icon: StickyNote },
             ].map((item) => {
@@ -258,10 +258,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   data-testid={`tools-tab-${item.id}`}
                   aria-selected={activeSubTab === item.id}
                   onClick={() => onChangeSubTab(item.id as ToolSubTab)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     activeSubTab === item.id
                       ? 'bg-[var(--brand-primary)] text-white shadow-xs'
-                      : 'text-slate-700 hover:text-slate-950 hover:bg-white/90'
+                      : 'text-slate-700 hover:text-slate-950 hover:bg-slate-50'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -498,7 +498,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             <div>
               <h2 className="text-base font-bold text-slate-900">Quick Form Broadcast</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Share the selected live Firebase form link to student groups so responses appear directly in your dashboard.
+                Share the selected live online form link to student groups so responses appear directly in your dashboard.
               </p>
             </div>
 
@@ -669,7 +669,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </button>
 
             <p className="text-[11px] text-slate-500 text-center">
-              Notes sync automatically to your live Firebase database.
+              Notes sync automatically to your live cloud workspace.
             </p>
           </form>
 

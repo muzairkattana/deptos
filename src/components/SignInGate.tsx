@@ -473,7 +473,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               {/* Quiet Security Assurance Line */}
               <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                <span>Protected by Firebase Authentication</span>
+                <span>Protected by Encrypted Cloud Security</span>
               </div>
             </form>
           </div>

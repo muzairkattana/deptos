@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
@@ -99,18 +99,37 @@ import {
 } from './services/exports';
 import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
 import { HomeView } from './components/HomeView';
-import { FormsView, type FormsLaunchTab } from './components/FormsView';
-import { RecordsView } from './components/RecordsView';
-import { AttendanceView } from './components/AttendanceView';
-import { ToolsView, type ToolSubTab } from './components/ToolsView';
-import { SettingsView } from './components/SettingsView';
-import { ExportSheet } from './components/ExportSheet';
-import { FileDataImporterModal } from './components/FileDataImporterModal';
+import type { FormsLaunchTab } from './components/FormsView';
+import type { ToolSubTab } from './components/ToolsView';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
+
+const loadFormsView = () => import('./components/FormsView').then((m) => ({ default: m.FormsView }));
+const loadRecordsView = () => import('./components/RecordsView').then((m) => ({ default: m.RecordsView }));
+const loadAttendanceView = () => import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }));
+const loadToolsView = () => import('./components/ToolsView').then((m) => ({ default: m.ToolsView }));
+const loadSettingsView = () => import('./components/SettingsView').then((m) => ({ default: m.SettingsView }));
+const loadExportSheet = () => import('./components/ExportSheet').then((m) => ({ default: m.ExportSheet }));
+const loadFileDataImporterModal = () =>
+  import('./components/FileDataImporterModal').then((m) => ({ default: m.FileDataImporterModal }));
+
+const FormsView = lazy(loadFormsView);
+const RecordsView = lazy(loadRecordsView);
+const AttendanceView = lazy(loadAttendanceView);
+const ToolsView = lazy(loadToolsView);
+const SettingsView = lazy(loadSettingsView);
+const ExportSheet = lazy(loadExportSheet);
+const FileDataImporterModal = lazy(loadFileDataImporterModal);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="rounded-2xl bg-white border border-slate-200 p-8 flex items-center justify-center gap-3 text-slate-600">
+    <Loader2 className="w-5 h-5 text-[var(--brand-primary)] animate-spin" />
+    <span className="text-sm font-semibold">Loading section…</span>
+  </div>
+);
 
 const NAV_ITEMS: Array<{
   id: TabId;
@@ -621,7 +640,7 @@ export default function App() {
           const msg = err instanceof Error ? err.message : String(err);
           if (/permission|insufficient/i.test(msg)) {
             setFirestorePermissionError(
-              `Firestore rules in project "${FIREBASE_PROJECT_ID}" are blocking live reads/writes. Publish firestore.rules in Firebase Console → Firestore Database → Rules.`
+              `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are blocking live reads/writes. Publish the access rules in your Cloud Console.`
             );
           }
         });
@@ -664,7 +683,7 @@ export default function App() {
       console.warn(`Firestore live ${label} listener warning:`, err.message);
       if (/permission|insufficient/i.test(err.message)) {
         setFirestorePermissionError(
-          `Firestore rules in project "${FIREBASE_PROJECT_ID}" are currently blocking access. Paste firestore.rules into Firebase Console → Firestore Database → Rules and click Publish.`
+          `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are currently blocking access. Paste the access rules into your Cloud Console and click Publish.`
         );
       }
     };
@@ -826,14 +845,41 @@ export default function App() {
     };
   }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, showToast]);
 
+  // Gently warm up lazy-loaded tab chunks during browser idle time so switching tabs is instantaneous
+  useEffect(() => {
+    if (booting || publicParams || verifyParams) return;
+    const warmUp = () => {
+      void loadFormsView();
+      void loadRecordsView();
+      void loadAttendanceView();
+      void loadToolsView();
+      void loadSettingsView();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(warmUp, { timeout: 1800 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(warmUp, 700);
+    return () => window.clearTimeout(timer);
+  }, [booting, publicParams, verifyParams]);
+
   // === Navigation & Swipe Transitions ===
   const navigateTab = useCallback(
     (nextTab: TabId) => {
       if (nextTab === activeTab) return;
       const prevIdx = TAB_ORDER.indexOf(activeTab);
       const nextIdx = TAB_ORDER.indexOf(nextTab);
-      setSwipeDir(nextIdx > prevIdx ? 1 : -1);
-      setActiveTab(nextTab);
+      startTransition(() => {
+        setSwipeDir(nextIdx > prevIdx ? 1 : -1);
+        setActiveTab(nextTab);
+      });
+      if (window.scrollY > 40) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
     },
     [activeTab]
   );
@@ -939,17 +985,17 @@ export default function App() {
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setLastFirestoreSyncLabel(timeLabel);
       showToast(
-        `Synced ${result.formsSynced} form(s), ${result.recordsSynced} record(s), ${result.contactsSynced} contact(s), and ${result.notesSynced} note(s) to Firebase.`,
+        `Synced ${result.formsSynced} form(s), ${result.recordsSynced} record(s), ${result.contactsSynced} contact(s), and ${result.notesSynced} note(s) to cloud.`,
         'success'
       );
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : 'Firebase sync failed. Check Firestore rules and connection.';
+          : 'Cloud sync failed. Check access rules and connection.';
       if (/permission|insufficient/i.test(msg)) {
         setFirestorePermissionError(
-          `Firestore rules in project "${FIREBASE_PROJECT_ID}" blocked the sync. Publish firestore.rules in Firebase Console → Firestore Database → Rules.`
+          `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" blocked the sync. Publish your access rules in Cloud Console.`
         );
       }
       showToast(msg, 'warning');
@@ -993,7 +1039,7 @@ export default function App() {
             const msg = err instanceof Error ? err.message : '';
             if (/permission|insufficient/i.test(msg)) {
               setFirestorePermissionError(
-                `Firestore rules in project "${FIREBASE_PROJECT_ID}" are blocking access. Paste firestore.rules into Firebase Console → Firestore Database → Rules and click Publish.`
+                `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are blocking access. Paste the access rules into Cloud Console and click Publish.`
               );
             }
           }
@@ -1040,7 +1086,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : String(err || '');
       if (/permission|insufficient/i.test(msg)) {
         setFirestorePermissionError(
-          `Firestore rules in project "${FIREBASE_PROJECT_ID}" are blocking writes. Click "Copy Firestore Rules" below, paste into Firebase Console → Firestore Database → Rules, and click Publish.`
+          `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are blocking writes. Click "Copy Access Rules" below, paste into Cloud Console → Rules, and click Publish.`
         );
       }
     },
@@ -1622,18 +1668,18 @@ export default function App() {
           } catch (err) {
             const rawMsg = err instanceof Error ? err.message : '';
             firestoreSubmitError = /permission|insufficient/i.test(rawMsg)
-              ? 'This form cannot accept live submissions until the admin publishes the Firestore rules in Firebase Console.'
-              : rawMsg || 'Unable to save submission to live Firebase database.';
+              ? 'This form cannot accept live submissions until the admin publishes the cloud access rules.'
+              : rawMsg || 'Unable to save submission to live cloud storage.';
           }
         } else {
-          firestoreSubmitError = 'Firebase Firestore is not configured for live submissions.';
+          firestoreSubmitError = 'Live cloud storage is not configured for submissions.';
         }
 
         // Never silently fake a local-only save when live cloud submission failed
         if (!createdRecord) {
           setPublicDuplicateError(
             firestoreSubmitError ||
-              'Could not submit your response live to the department Firebase database. Please check your internet connection and try again.'
+              'Could not submit your response live to the department cloud workspace. Please check your internet connection and try again.'
           );
           return;
         }
@@ -2564,7 +2610,7 @@ export default function App() {
             id="main-workspace"
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            className="flex-1 w-full max-w-[1360px] mx-auto px-5 sm:px-8 lg:px-10 py-6 sm:py-8 lg:py-10 main-workspace-pad touch-pan-y"
+            className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
           >
             {firestorePermissionError && (
               <div
@@ -2575,14 +2621,14 @@ export default function App() {
                   <div className="flex items-start gap-2.5 min-w-0">
                     <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <p className="leading-relaxed">
-                      <strong className="font-semibold">Firebase Rules Action Needed:</strong>{' '}
+                      <strong className="font-semibold">Cloud Access Rules Needed:</strong>{' '}
                       {firestorePermissionError}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setFirestorePermissionError(null)}
-                    aria-label="Dismiss Firebase rules warning"
+                    aria-label="Dismiss cloud access rules warning"
                     className="w-7 h-7 rounded-lg text-amber-700 hover:bg-amber-100 flex items-center justify-center shrink-0"
                   >
                     <X className="w-4 h-4" />
@@ -2596,12 +2642,12 @@ export default function App() {
                         await navigator.clipboard.writeText(firestoreRulesRaw);
                         setRulesCopiedFromBanner(true);
                         showToast(
-                          'Copied firestore.rules! Paste into Firebase Console → Rules and click Publish.',
+                          'Copied access rules! Paste into Cloud Console → Rules and click Publish.',
                           'success'
                         );
                         setTimeout(() => setRulesCopiedFromBanner(false), 2500);
                       } catch {
-                        showToast('Clipboard unavailable — open firestore.rules in the project.', 'warning');
+                        showToast('Clipboard unavailable — open the rules file in the project.', 'warning');
                       }
                     }}
                     className="min-h-[34px] px-3 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 text-amber-950 text-[11px] font-semibold inline-flex items-center gap-1.5"
@@ -2611,7 +2657,7 @@ export default function App() {
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    {rulesCopiedFromBanner ? 'Rules Copied' : 'Copy Firestore Rules'}
+                    {rulesCopiedFromBanner ? 'Rules Copied' : 'Copy Access Rules'}
                   </button>
                   <a
                     href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
@@ -2620,7 +2666,7 @@ export default function App() {
                     className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-semibold inline-flex items-center gap-1.5"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    Open Firebase Console Rules
+                    Open Cloud Console Rules
                   </a>
                 </div>
               </div>
@@ -2636,6 +2682,7 @@ export default function App() {
                     : ''
               }
             >
+              <Suspense fallback={<ViewLoadingFallback />}>
               {activeTab === 'home' && (
                 <HomeView
                   forms={forms}
@@ -2815,6 +2862,7 @@ export default function App() {
                   onToast={showToast}
                 />
               )}
+              </Suspense>
             </div>
           </main>
         </div>
@@ -2974,26 +3022,34 @@ export default function App() {
           </div>
         )}
 
-        {/* Export Bottom Sheet */}
-        <ExportSheet
-          open={exportForm !== null}
-          form={exportForm}
-          records={exportFormRecords}
-          settings={settings}
-          onClose={() => setExportFormId(null)}
-          onToast={showToast}
-        />
+        {/* Export Bottom Sheet (lazy-mounted only when opened) */}
+        {exportForm !== null && (
+          <Suspense fallback={null}>
+            <ExportSheet
+              open
+              form={exportForm}
+              records={exportFormRecords}
+              settings={settings}
+              onClose={() => setExportFormId(null)}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
 
-        {/* Enterprise Universal File Importer (CSV, Excel, PDF, Word, Images → Separate Table) */}
-        <FileDataImporterModal
-          open={fileImporterOpen}
-          forms={forms}
-          settings={settings}
-          onClose={() => setFileImporterOpen(false)}
-          onCommitNewTable={handleCommitNewTable}
-          onAppendToExistingForm={handleAppendToExistingForm}
-          onToast={showToast}
-        />
+        {/* Enterprise Universal File Importer (lazy-mounted only when opened) */}
+        {fileImporterOpen && (
+          <Suspense fallback={null}>
+            <FileDataImporterModal
+              open
+              forms={forms}
+              settings={settings}
+              onClose={() => setFileImporterOpen(false)}
+              onCommitNewTable={handleCommitNewTable}
+              onAppendToExistingForm={handleAppendToExistingForm}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
 
         {/* Toast Notifications (with Undo support) */}
         <div

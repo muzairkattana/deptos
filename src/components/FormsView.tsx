@@ -309,26 +309,36 @@ export const FormsView: React.FC<FormsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Departmental Form Studio */}
-      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-5 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+      <section className="rounded-[22px] sm:rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-balance">
               Form Studio
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Build live Firebase registration forms — every mobile or online submission streams straight into your dashboard in real time.
+              Build live online registration forms — every mobile submission streams straight into your dashboard in real time.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+            <button
+              type="button"
+              data-testid="create-manual-form-btn"
+              disabled={readOnly}
+              onClick={handleCreateBlankForm}
+              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              Create Blank Form
+            </button>
             {onOpenFileImporter && (
               <button
                 type="button"
                 disabled={readOnly}
                 onClick={onOpenFileImporter}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
+                className="min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
               >
-                <Upload className="w-4 h-4 text-[var(--brand-primary)]" />
-                Import File → Table
+                <Upload className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+                Import File
               </button>
             )}
             {onOpenPageScanner && (
@@ -336,10 +346,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 type="button"
                 disabled={readOnly}
                 onClick={onOpenPageScanner}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
+                className="min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-40"
               >
-                <ScanText className="w-4 h-4 text-[var(--brand-primary)]" />
-                Live Page Scanner
+                <ScanText className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+                Page Scanner
               </button>
             )}
             {onSyncCloud && (
@@ -347,22 +357,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 type="button"
                 disabled={isSyncingCloud}
                 onClick={onSyncCloud}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+                className="col-span-2 sm:col-span-1 min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200/90 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
               >
-                <RefreshCw className={`w-4 h-4 text-[var(--brand-primary)] ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
+                <RefreshCw className={`w-4 h-4 text-[var(--brand-primary)] shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                {isSyncingCloud ? 'Syncing…' : 'Sync Cloud'}
               </button>
             )}
-            <button
-              type="button"
-              data-testid="create-manual-form-btn"
-              disabled={readOnly}
-              onClick={handleCreateBlankForm}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold shadow-sm disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              Create Blank Form
-            </button>
           </div>
         </div>
       </section>
@@ -458,12 +458,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 shrink-0 w-full lg:w-auto">
                 {/* Instant Live Status Switch */}
                 <div
                   role="group"
                   aria-label="Form live status switch"
-                  className="inline-flex p-0.5 rounded-xl bg-slate-100 border border-slate-200/80"
+                  className="grid grid-cols-3 sm:inline-flex p-0.5 rounded-xl bg-slate-100 border border-slate-200/80 w-full sm:w-auto"
                 >
                   {(
                     [
@@ -487,7 +487,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                           onUpdateForm({ ...activeForm, status: item.status });
                           onToast(`"${activeForm.title}" is now ${item.status}.`, 'info');
                         }}
-                        className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                        className={`min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-40 ${
                           selected
                             ? item.status === 'Active'
                               ? 'bg-emerald-600 text-white shadow-2xs'
@@ -497,43 +497,46 @@ export const FormsView: React.FC<FormsViewProps> = ({
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        <Icon className="w-3.5 h-3.5" />
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
                         {item.label}
                       </button>
                     );
                   })}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleCopy(shareUrl, 'link', 'live form link')}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600" /> : <Link2 className="w-4 h-4" />}
-                  Copy Live Link
-                </button>
-                <a
-                  href={shareUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  Open Candidate Form
-                </a>
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(shareUrl, 'link', 'live form link')}
+                    className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <Link2 className="w-4 h-4 shrink-0" />}
+                    <span className="truncate">Copy Link</span>
+                  </button>
+                  <a
+                    href={shareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                    <span className="truncate sm:hidden">Open Form</span>
+                    <span className="hidden sm:inline">Open Candidate Form</span>
+                  </a>
+                </div>
               </div>
             </div>
 
             <div
               role="tablist"
               aria-label="Form Launch Card views"
-              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100"
+              className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 w-full sm:w-auto"
             >
               {[
-                { id: 'preview', label: 'Live Preview & Entry' },
-                { id: 'responses', label: `Candidate Records (${activeFormRecords.length})` },
-                { id: 'editor', label: 'Schema & Limits' },
-                { id: 'certificates', label: 'Certificates' },
+                { id: 'preview', label: 'Preview & Entry', desktopLabel: 'Live Preview & Entry' },
+                { id: 'responses', label: `Records (${activeFormRecords.length})`, desktopLabel: `Candidate Records (${activeFormRecords.length})` },
+                { id: 'editor', label: 'Schema & Limits', desktopLabel: 'Schema & Limits' },
+                { id: 'certificates', label: 'Certificates', desktopLabel: 'Certificates' },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -541,15 +544,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   role="tab"
                   aria-selected={launchTab === t.id}
                   onClick={() => setLaunchTab(t.id as FormsLaunchTab)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     launchTab === t.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {t.id === 'certificates' && <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />}
-                  {t.id === 'responses' && <Users className="w-3.5 h-3.5 text-[var(--brand-primary)]" />}
-                  {t.label}
+                  {t.id === 'certificates' && <Award className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />}
+                  {t.id === 'responses' && <Users className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />}
+                  <span className="truncate sm:hidden">{t.label}</span>
+                  <span className="hidden sm:inline">{t.desktopLabel}</span>
                 </button>
               ))}
             </div>
@@ -751,7 +755,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                     <QrCode className="w-4 h-4 text-[var(--dept-accent)]" />
-                    Live Firebase Form QR Code
+                    Live Form QR Code
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
                     Share this link or QR code — submissions from any phone or browser appear live below automatically.
@@ -801,28 +805,30 @@ export const FormsView: React.FC<FormsViewProps> = ({
                       <span className="font-mono-tabular">{activeFormRecords.length}</span>)
                     </h3>
                     <p className="text-xs text-slate-600">
-                      Connected to Firebase Firestore — mobile and online submissions stream here live.
+                      Connected to Live Cloud Sync — mobile and online submissions stream here automatically.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                     {onSyncCloud && (
                       <button
                         type="button"
                         onClick={onSyncCloud}
                         disabled={isSyncingCloud}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[40px] sm:min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                        {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
+                        <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                        <span className="truncate">{isSyncingCloud ? 'Syncing…' : 'Sync Cloud'}</span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => onOpenRecordsForForm(activeForm.id)}
-                      className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className={`${
+                        !onSyncCloud ? 'col-span-2 sm:col-span-1' : ''
+                      } min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap`}
                     >
-                      <ClipboardList className="w-3.5 h-3.5" />
-                      Open Full Sheet
+                      <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Open Full Sheet</span>
                     </button>
                   </div>
                 </div>
@@ -1425,7 +1431,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
         <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center">
           <p className="text-sm font-semibold text-slate-800">No forms available</p>
           <p className="text-xs text-slate-500 mt-1">
-            Click Create Blank Form above to build and publish a live Firebase form.
+            Click Create Blank Form above to build and publish a live online form.
           </p>
         </div>
       )}
@@ -1433,7 +1439,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
       <ConfirmDialog
         open={confirmDeleteOpen}
         title="Delete Departmental Form?"
-        description={`Deleting "${activeForm?.title ?? ''}" will permanently remove this form and its submissions from your live Firebase database.`}
+        description={`Deleting "${activeForm?.title ?? ''}" will permanently remove this form and its submissions from your live workspace.`}
         confirmLabel="Delete Form"
         destructive
         onConfirm={() => {

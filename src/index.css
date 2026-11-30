@@ -26,44 +26,32 @@ html,
 body {
   font-family: var(--font-sans);
   background-color: var(--dept-bg);
-  background-image:
-    radial-gradient(920px 380px at 96% -4%, rgba(var(--brand-primary-rgb), 0.065), transparent 62%),
-    linear-gradient(180deg, #F6F8FB 0%, #F1F4F9 100%);
-  background-attachment: fixed;
+  background-image: linear-gradient(180deg, #F6F8FB 0%, #F1F4F9 100%);
   color: var(--dept-text);
   overflow-x: clip;
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Luminous Glacial Sky & Sea-Glass Mist architectural banner */
+/* Luminous Glacial Sky & Sea-Glass Mist architectural banner (zero scroll-jank) */
 .bg-luminous-banner {
-  background-color: #EEF7FC;
+  background-color: #EEF6FC;
   background-image:
-    radial-gradient(rgba(15, 23, 42, 0.065) 1px, transparent 1px),
-    radial-gradient(640px 290px at 94% -16%, rgba(var(--brand-primary-rgb), 0.15), transparent 70%),
-    radial-gradient(520px 260px at 4% 116%, rgba(14, 165, 233, 0.15), transparent 68%),
-    radial-gradient(420px 220px at 52% 115%, rgba(20, 184, 166, 0.13), transparent 70%),
-    linear-gradient(125deg, #EBF5FF 0%, #EAF8F5 52%, #F3F6FF 100%);
-  background-size: 20px 20px, auto, auto, auto, auto;
+    radial-gradient(560px 240px at 96% -12%, rgba(var(--brand-primary-rgb), 0.12), transparent 68%),
+    linear-gradient(135deg, #EEF6FF 0%, #EFF9F6 55%, #F5F7FF 100%);
 }
 
-/* Brand-tinted translucent sticky top header banner (adapts to dynamic --brand-* tokens) */
+/* Crisp lightweight sticky top header banner (zero expensive backdrop-filter repaint during scroll) */
 .bg-brand-header-banner {
-  background-color: rgba(244, 248, 255, 0.88);
-  background-image:
-    radial-gradient(520px 180px at 4% -20%, rgba(var(--brand-primary-rgb), 0.14), transparent 70%),
-    radial-gradient(460px 160px at 96% 120%, rgba(14, 165, 233, 0.1), transparent 72%),
-    linear-gradient(
-      95deg,
-      rgba(var(--brand-primary-rgb), 0.085) 0%,
-      rgba(255, 255, 255, 0.88) 46%,
-      rgba(var(--brand-primary-rgb), 0.055) 100%
-    );
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background-color: rgba(248, 251, 255, 0.97);
+  background-image: linear-gradient(
+    95deg,
+    rgba(var(--brand-primary-rgb), 0.065) 0%,
+    rgba(255, 255, 255, 0.96) 48%,
+    rgba(var(--brand-primary-rgb), 0.04) 100%
+  );
   border-bottom: 1px solid rgba(var(--brand-primary-rgb), 0.14);
-  box-shadow: 0 6px 22px -18px rgba(var(--brand-primary-rgb), 0.38);
+  box-shadow: 0 2px 12px -8px rgba(15, 23, 42, 0.16);
 }
 
 /* Studio canvas mat for Certificate Studio preview */
@@ -222,11 +210,11 @@ h4,
   background: #94a3b8;
 }
 
-/* Directional page swipe & tab transition (compositor-only, releases transform on finish) */
+/* Snappy lightweight tab transition (compositor-only, fast 110ms) */
 @keyframes page-slide-next {
   from {
-    opacity: 0.72;
-    transform: translate3d(24px, 0, 0);
+    opacity: 0.85;
+    transform: translate3d(10px, 0, 0);
   }
   to {
     opacity: 1;
@@ -236,8 +224,8 @@ h4,
 
 @keyframes page-slide-prev {
   from {
-    opacity: 0.72;
-    transform: translate3d(-24px, 0, 0);
+    opacity: 0.85;
+    transform: translate3d(-10px, 0, 0);
   }
   to {
     opacity: 1;
@@ -246,14 +234,14 @@ h4,
 }
 
 .animate-page-slide-next {
-  animation: page-slide-next 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: page-slide-next 110ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .animate-page-slide-prev {
-  animation: page-slide-prev 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: page-slide-prev 110ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Sleek circulating light-line border around Desktop Left Side Menu Bar & Mobile/Tablet Bottom Menu Bar */
+/* Lightweight precision border around Desktop Left Side Menu Bar & Mobile/Tablet Bottom Menu Bar (zero continuous GPU spin) */
 @keyframes dock-border-orbit {
   0% {
     transform: translate(-50%, -50%) rotate(0deg);
@@ -265,57 +253,23 @@ h4,
 
 .dock-orbit-frame {
   position: relative;
-  border-radius: 30px;
-  padding: 2.5px;
-  overflow: hidden;
-  isolation: isolate;
-  background: rgba(191, 219, 254, 0.78);
-  box-shadow:
-    0 18px 40px -12px rgba(15, 23, 42, 0.2),
-    0 4px 14px -2px rgba(var(--brand-primary-rgb), 0.16);
-}
-
-.dock-orbit-frame::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 160%;
-  min-width: 760px;
-  aspect-ratio: 1 / 1;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg,
-    transparent 55deg,
-    rgba(56, 189, 248, 0.42) 95deg,
-    rgba(14, 165, 233, 0.88) 128deg,
-    rgba(20, 184, 166, 0.72) 152deg,
-    transparent 178deg,
-    transparent 225deg,
-    rgba(56, 189, 248, 0.48) 265deg,
-    rgba(var(--brand-primary-rgb), 0.98) 308deg,
-    rgba(20, 184, 166, 0.9) 340deg,
-    transparent 360deg
+  border-radius: 26px;
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(var(--brand-primary-rgb), 0.36) 0%,
+    rgba(56, 189, 248, 0.34) 48%,
+    rgba(var(--brand-primary-rgb), 0.24) 100%
   );
-  animation: dock-border-orbit 5.2s linear infinite;
-  will-change: transform;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.dock-orbit-frame-sidebar::before {
-  width: 1120px;
-  min-width: 1120px;
-  height: 1120px;
+  box-shadow:
+    0 12px 28px -12px rgba(15, 23, 42, 0.18),
+    0 2px 8px -2px rgba(var(--brand-primary-rgb), 0.12);
 }
 
 .dock-orbit-surface {
   position: relative;
-  z-index: 1;
-  border-radius: 27.5px;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  border-radius: 24.5px;
+  background: rgba(255, 255, 255, 0.985);
 }
 
 /* Mutually exclusive navigation layout:

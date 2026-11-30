@@ -205,7 +205,7 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
               Import Any File &amp; Auto-Create Table
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Upload CSV, Excel (.xlsx/.xls), PDF, Word (.docx), or Image — extracts rows automatically into a dedicated Firebase table.
+              Upload CSV, Excel (.xlsx/.xls), PDF, Word (.docx), or Image — extracts rows automatically into a dedicated live table.
             </p>
           </div>
           <button
@@ -279,7 +279,7 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
                         Drop any document here or click to browse
                       </p>
                       <p className="text-xs text-slate-500 mt-1">
-                        Maximum 12 MB · Creates an isolated, searchable, exportable table synced live to Firebase
+                        Maximum 12 MB · Creates an isolated, searchable, exportable table synced live to cloud storage
                       </p>
                     </div>
                     <div className="pt-2 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-600">

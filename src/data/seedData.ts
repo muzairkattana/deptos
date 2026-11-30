@@ -272,7 +272,7 @@ export function createBlankWorkspaceData(
         checklist: [
           { id: 'ck-init-1', text: 'Upload organization logo & signature in Settings', done: false },
           { id: 'ck-init-2', text: 'Configure certificate template in Forms -> Certificates', done: false },
-          { id: 'ck-init-3', text: 'Share your live Firebase form link or QR code for instant submissions', done: false },
+          { id: 'ck-init-3', text: 'Share your live form link or QR code for instant submissions', done: false },
         ],
       },
     ],

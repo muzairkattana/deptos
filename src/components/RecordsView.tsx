@@ -353,10 +353,10 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         attachments: draftAttachments,
         syncState: 'Synced',
       });
-      onToast('Record updated live in Firebase.', 'success');
+      onToast('Record updated live.', 'success');
     } else {
       onAddRecord(activeForm.id, draftData, draftStatus, draftNotes, draftAttachments);
-      onToast('New record saved live to Firebase.', 'success');
+      onToast('New record saved live.', 'success');
     }
     setDrawerOpen(false);
   };
@@ -383,40 +383,42 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       <section className="rounded-[24px] bg-white border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_10px_28px_-20px_rgba(15,23,42,0.12)] overflow-hidden">
         <div className="bg-luminous-banner px-5 sm:px-6 py-5 text-slate-900 border-b border-sky-200/75 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="shrink-0">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight whitespace-nowrap">
-                Records &amp; Tables Manager
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+                Records &amp; Tables
               </h1>
               <p className="text-xs text-slate-600 mt-1">
-                Separate Live Table per Form / Dataset ·{' '}
+                Separate table per form ·{' '}
                 <span className="font-mono-tabular font-semibold text-slate-900">{forms.length}</span> tables ·{' '}
-                <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> rows in active table
+                <span className="font-mono-tabular font-semibold text-slate-900">{formRecords.length}</span> rows
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {onOpenFileImporter && (
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  onClick={onOpenFileImporter}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                  Import File → New Table
-                </button>
-              )}
-              {onOpenPageScanner && (
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  onClick={onOpenPageScanner}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white/95 hover:bg-white text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40"
-                >
-                  <ScanText className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                  Scan Page → Table
-                </button>
-              )}
-            </div>
+            {(onOpenFileImporter || onOpenPageScanner) && (
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
+                {onOpenFileImporter && (
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={onOpenFileImporter}
+                    className="min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                    Import File
+                  </button>
+                )}
+                {onOpenPageScanner && (
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={onOpenPageScanner}
+                    className="min-h-[42px] px-3 sm:px-3.5 py-2 rounded-xl border border-sky-200/95 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+                  >
+                    <ScanText className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                    Scan Page
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {forms.length > 0 && (
@@ -453,23 +455,19 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </div>
           )}
         </div>
-        <div className="p-5 space-y-4">
+        <div className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-col gap-3">
-
-          <div className="flex flex-wrap items-center gap-2">
-            {activeForm?.certificateConfig?.enabled && (
-              <button
-                type="button"
-                onClick={() => setConfirmBulkCertOpen(true)}
-                disabled={readOnly || bulkSendingCerts || pendingCertRecords.length === 0}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Send className="w-3.5 h-3.5" />
-                {bulkSendingCerts
-                  ? 'Sending Certs…'
-                  : `Bulk Send Pending (${pendingCertRecords.length})`}
-              </button>
-            )}
+          {/* Organized Responsive Action Toolbar: Symmetrical 2-column grid on mobile, crisp inline toolbar on desktop */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateDrawer}
+              disabled={readOnly || !activeForm}
+              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              Add Record
+            </button>
 
             <button
               type="button"
@@ -504,12 +502,12 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 }
               }}
               disabled={!activeForm || formRecords.length === 0 || bulkDownloadingCerts}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Award className="w-4 h-4 text-[var(--brand-primary)]" />
-              {bulkDownloadingCerts
-                ? 'Exporting Certs…'
-                : `Download All Certs (${formRecords.length})`}
+              <Award className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              <span className="truncate">
+                {bulkDownloadingCerts ? 'Exporting…' : `All Certs (${formRecords.length})`}
+              </span>
             </button>
 
             <button
@@ -521,10 +519,12 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               }}
               disabled={!activeForm}
               title="Generate a single ZIP file containing individual PDF certificates for selected participants"
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50/85 hover:bg-sky-100/80 disabled:opacity-45 text-sky-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3 py-2 rounded-xl border border-sky-200 bg-sky-50/85 hover:bg-sky-100/80 disabled:opacity-45 text-sky-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <FileArchive className="w-4 h-4 text-[var(--brand-primary)]" />
-              Certs ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              <FileArchive className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              <span className="truncate">
+                Certs ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              </span>
             </button>
 
             <button
@@ -536,20 +536,22 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               }}
               disabled={!activeForm || formRecords.length === 0}
               title="Generate a single ZIP file containing official QR Verification Badges (PNG & PDF) for selected participants"
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50/85 hover:bg-emerald-100/80 disabled:opacity-45 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/85 hover:bg-emerald-100/80 disabled:opacity-45 text-emerald-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <ShieldCheck className="w-4 h-4 text-emerald-700" />
-              Badges ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span className="truncate">
+                Badges ZIP{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => activeForm && onOpenExport(activeForm.id)}
               disabled={!activeForm}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Download className="w-4 h-4" />
-              Export &amp; Report
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="truncate">Export Report</span>
             </button>
 
             {onSyncCloud && (
@@ -558,28 +560,38 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 data-testid="sync-live-db-btn"
                 onClick={onSyncCloud}
                 disabled={isSyncingCloud}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                className={`${
+                  !activeForm?.certificateConfig?.enabled ? 'col-span-2 sm:col-span-1' : ''
+                } min-h-[42px] px-3 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors`}
               >
-                <RefreshCw className={`w-4 h-4 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
+                <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                <span className="truncate">{isSyncingCloud ? 'Syncing…' : 'Sync Cloud'}</span>
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={openCreateDrawer}
-              disabled={readOnly || !activeForm}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              Add Record
-            </button>
+            {activeForm?.certificateConfig?.enabled && (
+              <button
+                type="button"
+                onClick={() => setConfirmBulkCertOpen(true)}
+                disabled={readOnly || bulkSendingCerts || pendingCertRecords.length === 0}
+                className={`${
+                  !onSyncCloud ? 'col-span-2 sm:col-span-1' : ''
+                } min-h-[42px] px-3 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors`}
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {bulkSendingCerts
+                    ? 'Sending…'
+                    : `Send Pending (${pendingCertRecords.length})`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Search & Filter Controls */}
-        <div className="flex flex-wrap xl:flex-nowrap items-center gap-2.5 pt-2 border-t border-slate-100">
-          <div className="relative flex-1 min-w-[220px]">
+        <div className="flex flex-col xl:flex-row xl:items-center gap-2.5 pt-2 border-t border-slate-100">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -591,12 +603,12 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             />
           </div>
 
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 justify-between sm:justify-end w-full xl:w-auto shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 w-full xl:w-auto shrink-0">
             <select
               aria-label="Filter by semester"
               value={semesterFilter}
               onChange={(e) => setSemesterFilter(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+              className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
             >
               <option value="All">All Semesters</option>
               {['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th'].map((s) => (
@@ -610,7 +622,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               aria-label="Filter by status"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+              className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
             >
               <option value="All">All Status</option>
               <option value="Verified">Verified</option>
@@ -622,7 +634,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               aria-label="Filter by certificate status"
               value={certFilter}
               onChange={(e) => setCertFilter(e.target.value as 'All' | CertificateDeliveryStatus)}
-              className="min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+              className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
             >
               <option value="All">All Certs</option>
               <option value="Sent">Cert: Sent</option>
@@ -631,7 +643,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               <option value="Not Enabled">Cert: Not Enabled</option>
             </select>
 
-            <div className="inline-flex p-0.5 rounded-xl bg-slate-100 shrink-0">
+            <div className="grid grid-cols-2 sm:inline-flex p-0.5 rounded-xl bg-slate-100 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setViewMode('cards')}

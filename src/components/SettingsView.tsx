@@ -749,20 +749,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* 2. Firebase Live Database & Admin Session */}
+      {/* 2. Live Cloud Workspace & Admin Session */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
         <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Cloud className="w-4 h-4 text-[var(--brand-primary)]" />
-              2. Firebase Live Database &amp; Admin Session
+              2. Live Cloud Workspace &amp; Admin Session
             </h2>
             <p className="text-xs text-slate-500">
-              All forms, live mobile submissions, contacts, notes, and department branding sync directly with Firebase Firestore.
+              All forms, live mobile submissions, contacts, notes, and department branding sync directly in real time.
             </p>
           </div>
           <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-mono-tabular font-bold text-emerald-700">
-            Project: {FIREBASE_PROJECT_ID}
+            Workspace: {FIREBASE_PROJECT_ID}
           </span>
         </div>
 
@@ -775,12 +775,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
               <p className="text-xs text-slate-600">
                 {lastCloudSyncLabel
-                  ? `Real-time Firestore active · Last synced ${lastCloudSyncLabel}`
-                  : 'Real-time Firestore listeners active across all devices'}
+                  ? `Real-time cloud sync active · Last synced ${lastCloudSyncLabel}`
+                  : 'Real-time cloud sync active across all devices'}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               disabled={readOnly || syncingSnapshot}
@@ -792,15 +792,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   setSyncingSnapshot(false);
                 }
               }}
-              className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              className="min-h-[42px] sm:min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingSnapshot ? 'animate-spin' : ''}`} />
-              {syncingSnapshot ? 'Syncing to Firebase…' : 'Sync All to Firebase'}
+              {syncingSnapshot ? 'Syncing…' : 'Sync Cloud'}
             </button>
             <button
               type="button"
               onClick={onSignOut}
-              className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              className="min-h-[42px] sm:min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5"
             >
               <LogOut className="w-3.5 h-3.5" />
               Sign Out
@@ -811,38 +811,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-bold text-slate-900">
-              Firestore Rules (Required for Live Mobile Submissions)
+              Cloud Access Rules (Required for Live Mobile Submissions)
             </p>
             <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-              If your Firebase database is still in Production Mode default-deny, copy these rules and publish them in Firebase Console → Firestore Database → Rules.
+              If your live cloud storage is in restricted default mode, copy these access rules and publish them in your Cloud Console.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(firestoreRulesRaw);
                   setRulesCopied(true);
-                  onToast('Copied firestore.rules! Paste into Firebase Console → Rules and click Publish.', 'success');
+                  onToast('Copied access rules! Paste into Cloud Console → Rules and click Publish.', 'success');
                   setTimeout(() => setRulesCopied(false), 2500);
                 } catch {
-                  onToast('Clipboard unavailable — open firestore.rules in your repository.', 'warning');
+                  onToast('Clipboard unavailable — open the rules file in your project.', 'warning');
                 }
               }}
-              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {rulesCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              {rulesCopied ? 'Rules Copied' : 'Copy Firestore Rules'}
+              {rulesCopied ? 'Rules Copied' : 'Copy Rules'}
             </button>
             <a
               href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/rules`}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Open Firebase Rules
+              Open Console
             </a>
           </div>
         </div>
@@ -860,7 +860,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               3. App Lock — PIN &amp; Fingerprint Biometric Security
             </h2>
             <p className="text-xs text-slate-500">
-              Optionally add an extra device-local PIN or Fingerprint / Face ID screen lock on top of your Firebase admin session.
+              Optionally add an extra device-local PIN or Fingerprint / Face ID screen lock on top of your admin session.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1120,7 +1120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900"
           />
           <p className="text-[11px] text-slate-500 mt-1">
-            Automatically appended to WhatsApp and Email announcements generated for your live Firebase forms.
+            Automatically appended to WhatsApp and Email announcements generated for your live online forms.
           </p>
         </div>
       </section>

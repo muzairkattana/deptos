@@ -271,7 +271,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
   };
 
   // Schema editor actions — never auto-fill Field 1 / Field 2 text into user inputs
-  const handleAddField = () => {
+  const handleAddField = (insertAfterIndex?: number) => {
     if (!activeForm) return;
     const newField: FormField = {
       id: `field_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
@@ -280,7 +280,28 @@ export const FormsView: React.FC<FormsViewProps> = ({
       required: false,
       placeholder: '',
     };
-    onUpdateForm({ ...activeForm, fields: [...activeForm.fields, newField] });
+    const nextFields = [...activeForm.fields];
+    if (
+      typeof insertAfterIndex === 'number' &&
+      insertAfterIndex >= 0 &&
+      insertAfterIndex < nextFields.length
+    ) {
+      nextFields.splice(insertAfterIndex + 1, 0, newField);
+    } else {
+      nextFields.push(newField);
+    }
+    onUpdateForm({ ...activeForm, fields: nextFields });
+
+    // Smoothly bring the newly added field into view and focus its label input
+    window.setTimeout(() => {
+      const input = document.querySelector<HTMLInputElement>(
+        `[data-field-label-id="${newField.id}"]`
+      );
+      if (input) {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input.focus();
+      }
+    }, 60);
   };
 
   const handleUpdateField = (fieldId: string, patch: Partial<FormField>) => {
@@ -1375,7 +1396,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   <button
                     type="button"
                     disabled={readOnly}
-                    onClick={handleAddField}
+                    onClick={() => handleAddField()}
                     className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs active:scale-[0.98] transition-all"
                   >
                     <Plus className="w-4 h-4" />
@@ -1433,6 +1454,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                         <div className="sm:col-span-5">
                           <input
                             type="text"
+                            data-field-label-id={field.id}
                             value={field.label}
                             disabled={readOnly}
                             placeholder="Enter field label (e.g., Full Name, WhatsApp)…"
@@ -1637,9 +1659,35 @@ export const FormsView: React.FC<FormsViewProps> = ({
                           </button>
                         </div>
                       )}
+                      {!readOnly && (
+                        <div className="pt-2 border-t border-slate-200/70 flex justify-end">
+                          <button
+                            type="button"
+                            data-testid={`insert-field-after-${index}`}
+                            onClick={() => handleAddField(index)}
+                            aria-label={`Add new field below ${field.label || `Field ${index + 1}`}`}
+                            className="w-full sm:w-auto min-h-[38px] px-3.5 rounded-xl border border-dashed border-[var(--brand-border)] bg-white hover:bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+                          >
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>Add Field Below</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
+
+                {!readOnly && (
+                  <button
+                    type="button"
+                    data-testid="add-field-bottom-btn"
+                    onClick={() => handleAddField()}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs active:scale-[0.99] transition-all"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>Add New Field</span>
+                  </button>
+                )}
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex justify-end">

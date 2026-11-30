@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import jsQR from 'jsqr';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Camera,
   CameraOff,
   Check,
@@ -9,8 +10,11 @@ import {
   Clock,
   Download,
   FileSpreadsheet,
+  FileText,
   ImageUp,
   Keyboard,
+  Loader2,
+  MapPin,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -48,6 +52,10 @@ import {
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
+import {
+  downloadAttendanceExcelSheet,
+  downloadAttendancePdfSheet,
+} from '../services/attendanceExport';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
 
 interface AttendanceViewProps {
@@ -70,6 +78,9 @@ interface RecentScanEntry {
   subtitle: string;
   timeLabel: string;
 }
+
+type RosterSortMode = 'default' | 'name' | 'absent-first' | 'present-first';
+type MobileSectionTab = 'scanner' | 'roster';
 
 function formatTimeShort(iso?: string): string {
   if (!iso) return '';
@@ -112,10 +123,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const stats = useMemo(() => computeAttendanceStats(formRecords), [formRecords]);
 
-  // Search & filter state for manual attendance roster
+  const methodBreakdown = useMemo(() => {
+    let qr = 0;
+    let manual = 0;
+    for (const rec of formRecords) {
+      const att = getRecordAttendance(rec);
+      if (att.status === 'Present') {
+        if (att.method === 'qr') qr += 1;
+        else manual += 1;
+      }
+    }
+    return { qr, manual };
+  }, [formRecords]);
+
+  // Search, filter, sort & mobile panel state
   const [searchQuery, setSearchQuery] = useState('');
   const [attendanceFilter, setAttendanceFilter] = useState<AttendanceFilter>('all');
+  const [sortMode, setSortMode] = useState<RosterSortMode>('default');
+  const [mobileSection, setMobileSection] = useState<MobileSectionTab>('scanner');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  // Export busy indicators
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   // Audio mute preference
   const [soundMuted, setSoundMuted] = useState(false);
@@ -292,7 +322,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         return;
       }
 
-      // Stop any previous stream before switching cameras
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -331,7 +360,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         const scanFrame = (timestamp: number) => {
           if (!streamRef.current || !videoRef.current) return;
 
-          // Throttle QR decoding to ~7 fps so mobile devices remain fast and cool
           if (timestamp - lastDecodeTickRef.current >= 140) {
             lastDecodeTickRef.current = timestamp;
             const v = videoRef.current;
@@ -480,8 +508,34 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onToast(`Reset attendance for ${toReset.length} participant(s).`, 'info');
   };
 
+  const handleExportPdf = async () => {
+    if (!activeForm || formRecords.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const fileName = await downloadAttendancePdfSheet(activeForm, formRecords, settings);
+      onToast(`Attendance PDF downloaded (${fileName}).`, 'success');
+    } catch {
+      onToast('Could not generate the attendance PDF. Please try again.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!activeForm || formRecords.length === 0 || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const fileName = await downloadAttendanceExcelSheet(activeForm, formRecords, settings);
+      onToast(`Attendance Excel sheet downloaded (${fileName}).`, 'success');
+    } catch {
+      onToast('Could not generate the Excel workbook. Please try again.', 'error');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const handleExportCsv = async () => {
-    if (!activeForm) return;
+    if (!activeForm || formRecords.length === 0) return;
     const csv = buildAttendanceCsv(activeForm, formRecords, settings.refPrefix);
     const slug = activeForm.title
       .toLowerCase()
@@ -491,7 +545,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     const fileName = `${slug || 'event'}_attendance_${new Date().toISOString().slice(0, 10)}.csv`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     await saveOrShareBlob(blob, fileName);
-    onToast(`Exported attendance sheet (${formRecords.length} rows).`, 'success');
+    onToast(`Exported attendance CSV (${formRecords.length} rows).`, 'success');
   };
 
   const filteredRecords = useMemo(() => {
@@ -500,7 +554,32 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       filter: attendanceFilter,
       refPrefix: settings.refPrefix,
     });
-    // Sort most recently checked-in Present rows first when filtering by Present, otherwise preserve newest registration order
+
+    if (sortMode === 'name') {
+      return [...list].sort((a, b) =>
+        extractParticipantName(a, activeForm).localeCompare(extractParticipantName(b, activeForm))
+      );
+    }
+    if (sortMode === 'present-first') {
+      return [...list].sort((a, b) => {
+        const aP = getRecordAttendance(a).status === 'Present' ? 0 : 1;
+        const bP = getRecordAttendance(b).status === 'Present' ? 0 : 1;
+        if (aP !== bP) return aP - bP;
+        const atA = getRecordAttendance(a).checkedInAt || '';
+        const atB = getRecordAttendance(b).checkedInAt || '';
+        return atB.localeCompare(atA);
+      });
+    }
+    if (sortMode === 'absent-first') {
+      return [...list].sort((a, b) => {
+        const aA = getRecordAttendance(a).status === 'Absent' ? 0 : 1;
+        const bA = getRecordAttendance(b).status === 'Absent' ? 0 : 1;
+        if (aA !== bA) return aA - bA;
+        return extractParticipantName(a, activeForm).localeCompare(
+          extractParticipantName(b, activeForm)
+        );
+      });
+    }
     if (attendanceFilter === 'present') {
       return [...list].sort((a, b) => {
         const atA = getRecordAttendance(a).checkedInAt || '';
@@ -509,7 +588,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     return list;
-  }, [formRecords, activeForm, searchQuery, attendanceFilter, settings.refPrefix]);
+  }, [formRecords, activeForm, searchQuery, attendanceFilter, sortMode, settings.refPrefix]);
 
   const countByFormId = useMemo(() => {
     const map = new Map<string, { total: number; present: number }>();
@@ -523,91 +602,137 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   }, [records]);
 
   const activeFormIsGoogle = activeForm ? isLinkedGoogleForm(activeForm) : false;
+  const exportDisabled = !activeForm || formRecords.length === 0;
 
   return (
-    <div className="space-y-5" data-testid="attendance-page">
-      {/* Top Banner + Form Selector */}
-      <section className="bg-luminous-banner rounded-2xl border border-[var(--brand-border)]/80 p-4 sm:p-6 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--brand-primary)]">
-              <UserCheck className="w-4 h-4 shrink-0" />
-              <span>Attendance Check-In Desk</span>
+    <div className="space-y-4 sm:space-y-5" data-testid="attendance-page">
+      {/* Top Executive Banner + Form Selector + PDF/Excel Download Actions */}
+      <section className="bg-luminous-banner rounded-2xl border border-[var(--brand-border)]/80 p-4 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.07em] text-[var(--brand-primary)]">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Attendance Check-In Desk</span>
+              </span>
               {activeFormIsGoogle && (
-                <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold normal-case tracking-normal ml-1">
-                  · Google Form Linked
+                <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold normal-case tracking-normal whitespace-nowrap">
+                  <span aria-hidden="true">·</span>
+                  <span>Google Form Linked</span>
                 </span>
               )}
             </div>
-            <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900 leading-tight">
+            <h1 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-slate-900 leading-tight">
               Live Event Attendance
             </h1>
-            <p className="text-sm text-slate-600 max-w-2xl">
-              Select a form to run hands-free continuous QR badge scanning with instant audio confirmation or toggle participants manually.
+            <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
+              Scan badges continuously hands-free, toggle participants manually, and download official attendance sheets as PDF or Excel.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !soundMuted;
-                setSoundMuted(next);
-                if (!next) {
-                  unlockAttendanceAudio();
-                  playAttendanceSound('success', false);
-                }
-              }}
-              aria-label={soundMuted ? 'Unmute scan sound' : 'Mute scan sound'}
-              aria-pressed={!soundMuted}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] ${
-                soundMuted
-                  ? 'bg-white/85 border-slate-300 text-slate-600 hover:bg-white'
-                  : 'bg-white border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:bg-[var(--brand-soft-bg)]'
-              }`}
-            >
-              {soundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              <span>{soundMuted ? 'Sound Muted' : 'Sound On'}</span>
-            </button>
-
-            {onSyncCloud && (
+          {/* Primary Export & Utility Actions */}
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
-                onClick={onSyncCloud}
-                disabled={isSyncingCloud}
-                aria-label="Sync attendance with live cloud database"
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60"
+                onClick={() => void handleExportPdf()}
+                disabled={exportDisabled || exportingPdf}
+                aria-label="Download attendance sheet as PDF"
+                data-testid="download-attendance-pdf-btn"
+                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <RefreshCw className={`w-4 h-4 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">{isSyncingCloud ? 'Syncing…' : 'Sync'}</span>
+                {exportingPdf ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <FileText className="w-4 h-4 shrink-0" />
+                )}
+                <span>{exportingPdf ? 'Building PDF…' : 'Download PDF'}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => void handleExportCsv()}
-              disabled={!activeForm || formRecords.length === 0}
-              aria-label="Export attendance CSV"
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Download className="w-4 h-4" />
-              <span>Export CSV</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void handleExportExcel()}
+                disabled={exportDisabled || exportingExcel}
+                aria-label="Download attendance sheet as Excel workbook"
+                data-testid="download-attendance-excel-btn"
+                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {exportingExcel ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                )}
+                <span>{exportingExcel ? 'Exporting…' : 'Download Excel'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !soundMuted;
+                  setSoundMuted(next);
+                  if (!next) {
+                    unlockAttendanceAudio();
+                    playAttendanceSound('success', false);
+                  }
+                }}
+                aria-label={soundMuted ? 'Unmute scan sound' : 'Mute scan sound'}
+                aria-pressed={!soundMuted}
+                className={`flex-1 sm:flex-none min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] ${
+                  soundMuted
+                    ? 'bg-white/85 border-slate-300 text-slate-600 hover:bg-white'
+                    : 'bg-white border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:bg-[var(--brand-soft-bg)]'
+                }`}
+              >
+                {soundMuted ? (
+                  <VolumeX className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Volume2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{soundMuted ? 'Muted' : 'Sound On'}</span>
+              </button>
+
+              {onSyncCloud && (
+                <button
+                  type="button"
+                  onClick={onSyncCloud}
+                  disabled={isSyncingCloud}
+                  aria-label="Sync attendance with live cloud database"
+                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingCloud ? 'Syncing…' : 'Sync'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleExportCsv()}
+                disabled={exportDisabled}
+                aria-label="Download raw CSV"
+                title="Download raw CSV file"
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-white/90 border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>CSV</span>
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Form Selector Row */}
-        <div className="mt-4 pt-4 border-t border-slate-200/75 flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="pt-3.5 border-t border-slate-200/75 flex flex-col md:flex-row md:items-center gap-2.5 sm:gap-3">
           <label
             htmlFor="attendance-form-selector"
             className="text-xs font-semibold text-slate-700 shrink-0 flex items-center gap-1.5"
           >
-            <FileSpreadsheet className="w-4 h-4 text-[var(--brand-primary)]" />
-            <span>Active Google Form / Event:</span>
+            <FileSpreadsheet className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+            <span>Active Form:</span>
           </label>
 
           {orderedForms.length > 0 ? (
-            <div className="flex-1 min-w-0 max-w-xl">
+            <div className="flex-1 min-w-0 max-w-2xl">
               <select
                 id="attendance-form-selector"
                 aria-label="Select form for attendance"
@@ -617,11 +742,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               >
                 {orderedForms.map((form) => {
                   const counts = countByFormId.get(form.id) || { total: 0, present: 0 };
-                  const googleTag = isLinkedGoogleForm(form) ? ' [Google Form]' : '';
+                  const googleTag = isLinkedGoogleForm(form) ? ' · Google Form' : '';
                   return (
                     <option key={form.id} value={form.id}>
-                      {form.title}
-                      {googleTag} — {counts.present}/{counts.total} Present
+                      {form.title} ({counts.present}/{counts.total} Present{googleTag})
                     </option>
                   );
                 })}
@@ -634,94 +758,153 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           )}
 
           {activeForm?.venue && (
-            <span className="text-xs text-slate-600 truncate sm:ml-auto">
-              Venue: <strong className="font-semibold text-slate-800">{activeForm.venue}</strong>
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 min-w-0 md:ml-auto">
+              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="truncate">
+                <strong className="font-semibold text-slate-800">{activeForm.venue}</strong>
+              </span>
             </span>
           )}
         </div>
       </section>
 
-      {/* Summary Stat Cards + Live Attendance Progress Bar */}
-      <section aria-label="Live attendance summary" className="space-y-3">
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-          <div
-            data-testid="attendance-stat-total"
-            className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wide">
-                Total
-              </span>
-              <Users className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
-            </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="font-display font-mono-tabular text-2xl sm:text-3xl font-bold text-slate-900">
-                {stats.total}
-              </span>
-              <span className="hidden sm:inline text-xs text-slate-500">Registered</span>
-            </div>
+      {/* Executive 4-Card KPI Summary Strip (2x2 on mobile, 4-up on tablet/desktop) */}
+      <section aria-label="Live attendance summary" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div
+          data-testid="attendance-stat-total"
+          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-[var(--brand-primary)] p-3.5 sm:p-4 shadow-2xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+              Total
+            </span>
+            <Users className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
           </div>
-
-          <div
-            data-testid="attendance-stat-present"
-            className="rounded-2xl bg-white border border-emerald-200/90 p-3.5 sm:p-4 shadow-2xs transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs font-semibold text-emerald-700 uppercase tracking-wide">
-                Present
-              </span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="font-display font-mono-tabular text-2xl sm:text-3xl font-bold text-emerald-700">
-                {stats.present}
-              </span>
-              <span className="text-xs font-mono-tabular font-semibold text-emerald-600">
-                {stats.rate}%
-              </span>
-            </div>
-          </div>
-
-          <div
-            data-testid="attendance-stat-absent"
-            className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs transition-colors"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] sm:text-xs font-semibold text-slate-500 uppercase tracking-wide">
-                Absent
-              </span>
-              <UserMinus className="w-4 h-4 text-amber-600 shrink-0" />
-            </div>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="font-display font-mono-tabular text-2xl sm:text-3xl font-bold text-slate-900">
-                {stats.absent}
-              </span>
-              <span className="hidden sm:inline text-xs text-slate-500">Remaining</span>
-            </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-slate-900 leading-none">
+              {stats.total}
+            </span>
+            <span className="text-xs text-slate-500">Registered</span>
           </div>
         </div>
 
-        {/* Live Check-In Progress Track */}
-        <div className="rounded-xl bg-white border border-slate-200/90 px-4 py-2.5 flex items-center gap-3 shadow-2xs">
-          <span className="text-xs font-semibold text-slate-600 shrink-0">Check-In Rate</span>
-          <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-emerald-600 transition-all duration-500 ease-out"
-              style={{ width: `${stats.rate}%` }}
-            />
+        <div
+          data-testid="attendance-stat-present"
+          className="rounded-2xl bg-white border border-emerald-200/90 border-l-[3px] border-l-emerald-500 p-3.5 sm:p-4 shadow-2xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">
+              Present
+            </span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <span className="text-xs font-mono-tabular font-bold text-slate-800 shrink-0">
-            {stats.present} / {stats.total} ({stats.rate}%)
-          </span>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-emerald-700 leading-none">
+              {stats.present}
+            </span>
+            <span className="text-[11px] font-mono-tabular text-slate-500 truncate">
+              {methodBreakdown.qr} QR · {methodBreakdown.manual} Manual
+            </span>
+          </div>
+        </div>
+
+        <div
+          data-testid="attendance-stat-absent"
+          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-amber-500 p-3.5 sm:p-4 shadow-2xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+              Absent
+            </span>
+            <UserMinus className="w-4 h-4 text-amber-600 shrink-0" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-slate-900 leading-none">
+              {stats.absent}
+            </span>
+            <span className="text-xs text-slate-500">Remaining</span>
+          </div>
+        </div>
+
+        <div
+          data-testid="attendance-stat-rate"
+          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-emerald-600 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+              Check-In Rate
+            </span>
+            <span className="font-display font-mono-tabular text-base sm:text-lg font-bold text-emerald-700 leading-none">
+              {stats.rate}%
+            </span>
+          </div>
+          <div className="mt-2.5 space-y-1">
+            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-emerald-600 transition-all duration-500 ease-out"
+                style={{ width: `${stats.rate}%` }}
+              />
+            </div>
+            <p className="text-[11px] font-mono-tabular text-slate-500">
+              {stats.present} of {stats.total} checked in
+            </p>
+          </div>
         </div>
       </section>
 
-      {/* Responsive Split Workspace: Camera Scanner FIRST on mobile, Sticky Left on desktop */}
+      {/* Mobile & Tablet Quick Section Switcher (keeps Camera Scanner default while letting users jump straight to Roster with 1 tap) */}
+      <div
+        role="tablist"
+        aria-label="Attendance workspace view"
+        className="lg:hidden grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white border border-slate-200/90 shadow-2xs"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileSection === 'scanner'}
+          onClick={() => setMobileSection('scanner')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all ${
+            mobileSection === 'scanner'
+              ? 'bg-[var(--brand-primary)] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}
+        >
+          <QrCode className="w-4 h-4 shrink-0" />
+          <span>QR Scanner</span>
+          {scannerActive && (
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileSection === 'roster'}
+          onClick={() => setMobileSection('roster')}
+          className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all ${
+            mobileSection === 'roster'
+              ? 'bg-[var(--brand-primary)] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}
+        >
+          <Users className="w-4 h-4 shrink-0" />
+          <span>
+            Participant List{' '}
+            <span className="font-mono-tabular opacity-85">
+              ({stats.present}/{stats.total})
+            </span>
+          </span>
+        </button>
+      </div>
+
+      {/* Responsive Split Workspace: Both visible side-by-side on Desktop; Tab-prioritized on Mobile/Tablet */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT COLUMN (Top on Mobile): Continuous Hands-Free QR Scanner + Recent Scans Feed */}
+        {/* LEFT COLUMN: Continuous Hands-Free QR Scanner + Recent Scans Feed */}
         <section
           aria-label="Continuous QR code scanner"
-          className="lg:col-span-5 lg:sticky lg:top-24 space-y-4"
+          className={`lg:col-span-5 lg:sticky lg:top-24 space-y-4 ${
+            mobileSection === 'scanner' ? 'block' : 'hidden lg:block'
+          }`}
         >
           <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
             {/* Scanner Header & Controls */}
@@ -782,7 +965,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         lastFeedback?.outcome.kind === 'checked-in' ? 'scale-[1.03]' : ''
                       }`}
                     >
-                      {/* Corner Brackets */}
                       <span
                         className={`absolute top-0 left-0 w-7 h-7 border-t-[3px] border-l-[3px] rounded-tl-xl transition-colors duration-200 ${
                           lastFeedback?.outcome.kind === 'checked-in'
@@ -832,7 +1014,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         }`}
                       />
 
-                      {/* Animated Laser Line */}
                       <div className="attendance-scan-laser-track overflow-hidden rounded-lg">
                         <div className="attendance-scan-laser-bar">
                           <div className="h-[2.5px] w-full bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_12px_rgba(52,211,153,0.95)]" />
@@ -852,12 +1033,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       {cameraStarting ? 'Starting camera…' : 'Scanner Ready for Door Check-In'}
                     </p>
                     <p className="mt-1 text-xs text-slate-300 max-w-[260px]">
-                      Click Start QR Scanner to continuously mark participants Present as they hold up their verification badge.
+                      Tap Start QR Scanner to continuously mark participants Present as they present their verification badge.
                     </p>
                   </div>
                 )}
 
-                {/* Instant Animated Check-In Feedback Overlay (Never stops scanner!) */}
+                {/* Instant Animated Check-In Feedback Overlay */}
                 {lastFeedback && (
                   <div
                     key={lastFeedback.id}
@@ -1054,10 +1235,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </div>
         </section>
 
-        {/* RIGHT COLUMN (Below Scanner on Mobile): Manual Attendance Participant Roster */}
+        {/* RIGHT COLUMN: Searchable, Filterable & Sortable Participant Attendance Roster */}
         <section
           aria-label="Participant attendance list"
-          className="lg:col-span-7 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden"
+          className={`lg:col-span-7 rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden ${
+            mobileSection === 'roster' ? 'block' : 'hidden lg:block'
+          }`}
         >
           {/* Roster Toolbar */}
           <div className="p-4 border-b border-slate-100 space-y-3">
@@ -1080,7 +1263,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               {formRecords.length > 0 && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {!confirmResetOpen ? (
                     <>
                       <button
@@ -1125,8 +1308,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               )}
             </div>
 
-            {/* Search Input + Segmented Filter Buttons */}
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            {/* Search Input + Sort Control */}
+            <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -1134,7 +1317,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   aria-label="Search participants"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search by name, reg no, email, phone, or code..."
+                  placeholder="Search name, reg no, phone, email, or code..."
                   className="w-full min-h-[40px] pl-9 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
                 />
                 {searchQuery && (
@@ -1149,39 +1332,55 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 )}
               </div>
 
-              <div
-                role="group"
-                aria-label="Filter participants by attendance status"
-                className="inline-flex rounded-xl bg-slate-100 p-1 shrink-0 self-start sm:self-auto"
-              >
-                {(
-                  [
-                    { id: 'all', label: 'All', count: stats.total },
-                    { id: 'present', label: 'Present', count: stats.present },
-                    { id: 'absent', label: 'Absent', count: stats.absent },
-                  ] as const
-                ).map((opt) => {
-                  const active = attendanceFilter === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setAttendanceFilter(opt.id)}
-                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}{' '}
-                      <span className="font-mono-tabular text-[11px] opacity-75">
-                        ({opt.count})
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="relative shrink-0">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  aria-label="Sort participant list"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as RosterSortMode)}
+                  className="w-full sm:w-auto min-h-[40px] pl-8 pr-7 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
+                >
+                  <option value="default">Sort: Default</option>
+                  <option value="name">Sort: Name (A–Z)</option>
+                  <option value="absent-first">Sort: Absent First</option>
+                  <option value="present-first">Sort: Present First</option>
+                </select>
               </div>
+            </div>
+
+            {/* Segmented Filter Tabs */}
+            <div
+              role="group"
+              aria-label="Filter participants by attendance status"
+              className="grid grid-cols-3 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: stats.total },
+                  { id: 'present', label: 'Present', count: stats.present },
+                  { id: 'absent', label: 'Absent', count: stats.absent },
+                ] as const
+              ).map((opt) => {
+                const active = attendanceFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setAttendanceFilter(opt.id)}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}{' '}
+                    <span className="font-mono-tabular text-[11px] opacity-75">
+                      ({opt.count})
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1221,7 +1420,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
           ) : (
             <ul className="divide-y divide-slate-100" data-testid="attendance-participant-list">
-              {filteredRecords.map((rec) => {
+              {filteredRecords.map((rec, index) => {
                 const att = getRecordAttendance(rec);
                 const isPresent = att.status === 'Present';
                 const name = extractParticipantName(rec, activeForm);
@@ -1235,25 +1434,23 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   <li
                     key={rec.id}
                     data-testid={`attendance-row-${rec.id}`}
-                    className={`px-4 py-3.5 transition-colors duration-300 ${
+                    className={`px-3.5 sm:px-4 py-3.5 border-l-[3px] transition-colors duration-300 ${
                       isHighlighted
-                        ? 'bg-emerald-50/90'
+                        ? 'bg-emerald-50/95 border-l-emerald-500'
                         : isPresent
-                          ? 'bg-emerald-50/30 hover:bg-emerald-50/55'
-                          : 'bg-white hover:bg-slate-50/80'
+                          ? 'bg-emerald-50/25 hover:bg-emerald-50/50 border-l-emerald-500'
+                          : 'bg-white hover:bg-slate-50/80 border-l-transparent'
                     }`}
                   >
-                    <div className="flex items-start sm:items-center justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <span
-                          aria-hidden="true"
-                          className={`mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 transition-colors ${
-                            isPresent ? 'bg-emerald-500' : 'bg-slate-300'
-                          }`}
-                        />
+                        <span className="mt-0.5 w-6 h-6 rounded-lg bg-slate-100 text-slate-500 font-mono-tabular text-[11px] font-bold flex items-center justify-center shrink-0">
+                          {index + 1}
+                        </span>
+
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                            <p className="text-sm font-semibold text-slate-900 truncate max-w-full">
+                            <p className="text-sm font-semibold text-slate-900 break-words leading-snug">
                               {name}
                             </p>
                             <span className="text-xs font-mono-tabular text-slate-500 shrink-0">
@@ -1263,7 +1460,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
                             {phone && (
-                              <span className="max-w-full sm:max-w-[175px] inline-flex">
+                              <span className="max-w-full sm:max-w-[180px] inline-flex">
                                 <ParticipantFieldValue
                                   field={{ id: 'whatsapp', label: 'WhatsApp', type: 'phone' }}
                                   value={phone}
@@ -1271,7 +1468,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               </span>
                             )}
                             {email && (
-                              <span className="max-w-full sm:max-w-[230px] inline-flex">
+                              <span className="max-w-full sm:max-w-[235px] inline-flex">
                                 <ParticipantFieldValue
                                   field={{ id: 'email', label: 'Email', type: 'email' }}
                                   value={email}
@@ -1295,7 +1492,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           isPresent ? `Mark ${name} Absent` : `Mark ${name} Present`
                         }
                         aria-pressed={isPresent}
-                        className={`min-h-[40px] min-w-[108px] sm:min-w-[122px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.97] ${
+                        className={`w-full sm:w-auto min-h-[40px] sm:min-w-[124px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.98] ${
                           isPresent
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
                             : 'bg-white border border-slate-300 text-slate-700 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/60'

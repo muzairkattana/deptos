@@ -33,7 +33,10 @@ import type {
 } from '../types';
 import {
   detectDuplicateRecords,
+  extractParticipantName,
   filterAndSortRecords,
+  isEmailFormField,
+  isEmailValue,
   validateRecordInput,
 } from '../utils/deptLogic';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
@@ -51,6 +54,7 @@ import {
   BatchCertificateExportModal,
   type BatchExportDocumentType,
 } from './BatchCertificateExportModal';
+import { ParticipantFieldValue } from './ParticipantFieldValue';
 
 interface RecordsViewProps {
   forms: DeptForm[];
@@ -829,7 +833,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         />
                       </td>
                       {activeForm.fields.map((f) => {
-                        const val = rec.data[f.id] || '—';
+                        const rawVal = rec.data[f.id] || '';
+                        const val = rawVal || '—';
                         const isMono =
                           f.id.toLowerCase().includes('reg') ||
                           f.type === 'number' ||
@@ -839,11 +844,11 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           <td
                             key={f.id}
                             title={val}
-                            className={`px-2.5 ${rowPadClass} max-w-[145px] truncate ${
+                            className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
                               isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
                             }`}
                           >
-                            {val}
+                            <ParticipantFieldValue field={f} value={rawVal} />
                           </td>
                         );
                       })}
@@ -948,30 +953,79 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {paginatedRecords.map((rec) => {
-            const primary = rec.data.fullName || Object.values(rec.data)[0] || 'Record';
+            const primary = extractParticipantName(rec, activeForm);
             const isDupe = duplicateIdSet.has(rec.id);
+
+            const regField = activeForm.fields.find((f) =>
+              /\b(reg|registration|roll|student\s*id)\b/i.test(`${f.id} ${f.label}`)
+            );
+            const regValue = (
+              (regField ? rec.data[regField.id] : '') ||
+              rec.data.regNo ||
+              ''
+            ).trim();
+            const submittedShort = new Date(rec.submittedAt).toLocaleDateString();
+
+            const nameField = activeForm.fields.find(
+              (f) =>
+                /\b(full\s*name|participant\s*name|student\s*name|candidate\s*name|name)\b/i.test(
+                  `${f.id} ${f.label}`
+                ) && !/\b(father|guardian|mother|university|department|organization)\b/i.test(`${f.id} ${f.label}`)
+            );
+
+            // Pick up to 4 meaningful, non-duplicated fields for the card body
+            const seenValues = new Set<string>([primary.trim().toLowerCase()]);
+            if (regValue) seenValues.add(regValue.toLowerCase());
+            const cardFields = activeForm.fields
+              .filter((f) => {
+                if (nameField && f.id === nameField.id) return false;
+                if (regField && f.id === regField.id && regValue) return false;
+                const val = String(rec.data[f.id] ?? '').trim();
+                if (!val) return false;
+                const norm = val.toLowerCase();
+                if (seenValues.has(norm)) return false;
+                seenValues.add(norm);
+                return true;
+              })
+              .slice(0, 4);
+
+            // Fallback: if all other fields were empty, still show up to 2 remaining fields so card stays informative
+            const displayFields =
+              cardFields.length > 0
+                ? cardFields
+                : activeForm.fields
+                    .filter((f) => (!nameField || f.id !== nameField.id) && (!regField || f.id !== regField.id))
+                    .slice(0, 2);
+
             return (
-              <div
+              <article
                 key={rec.id}
-                className={`rounded-2xl bg-white border p-4 space-y-3 ${
+                className={`rounded-2xl bg-white border p-4 flex flex-col justify-between gap-3.5 overflow-hidden min-w-0 transition-shadow hover:shadow-sm ${
                   isDupe ? 'border-amber-300' : 'border-slate-200'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="space-y-3 min-w-0">
+                  {/* Card Header: Full-width identity without cramped buttons */}
                   <div className="flex items-start gap-2.5 min-w-0">
                     <input
                       type="checkbox"
                       aria-label={`Select ${primary}`}
                       checked={selectedIds.includes(rec.id)}
                       onChange={() => toggleSelectId(rec.id)}
-                      className="w-4 h-4 mt-1 accent-[var(--dept-accent)]"
+                      className="w-4 h-4 mt-1 shrink-0 accent-[var(--brand-primary)]"
                     />
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-bold text-slate-900 truncate">{primary}</h3>
-                      <p className="text-xs text-slate-500 font-mono-tabular mt-0.5">
-                        {rec.data.regNo || new Date(rec.submittedAt).toLocaleDateString()} ·{' '}
+                    <div className="min-w-0 flex-1">
+                      <h3
+                        title={primary}
+                        className="text-[15px] font-bold text-slate-900 leading-snug truncate"
+                      >
+                        {primary}
+                      </h3>
+                      <p className="text-xs text-slate-500 font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span className="truncate max-w-full">{regValue || submittedShort}</span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
                         <span
                           className={
                             rec.status === 'Verified'
@@ -983,102 +1037,129 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         >
                           {rec.status}
                         </span>
+                        {isDupe && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="text-amber-700 font-semibold">Duplicate</span>
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+
+                  {rec.attachments && rec.attachments.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      {rec.attachments.slice(0, 3).map((att) => (
+                        <button
+                          key={att.id}
+                          type="button"
+                          onClick={() => setDetailRecordId(rec.id)}
+                          className="w-10 h-10 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0"
+                          title={att.name}
+                        >
+                          <img src={att.dataUrl} alt={att.name} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                      <span className="text-[11px] font-medium text-slate-500 truncate">
+                        {rec.attachments.length} image{rec.attachments.length === 1 ? '' : 's'} attached
+                      </span>
+                    </div>
+                  )}
+
+                  {displayFields.length > 0 && (
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 pt-3 border-t border-slate-100 text-xs">
+                      {displayFields.map((f) => {
+                        const rawVal = String(rec.data[f.id] ?? '').trim();
+                        const isWide =
+                          isEmailFormField(f) ||
+                          isEmailValue(rawVal) ||
+                          rawVal.length > 22;
+                        return (
+                          <div
+                            key={f.id}
+                            className={`min-w-0 ${isWide ? 'col-span-2' : 'col-span-1'}`}
+                          >
+                            <dt className="text-[11px] text-slate-400 truncate">{f.label}</dt>
+                            <dd
+                              title={rawVal || '—'}
+                              className="text-slate-800 font-medium mt-0.5 min-w-0 truncate"
+                            >
+                              <ParticipantFieldValue field={f} value={rawVal} />
+                            </dd>
+                          </div>
+                        );
+                      })}
+                    </dl>
+                  )}
+                </div>
+
+                {/* Dedicated Full-Width Action Bar & Subtle Footer */}
+                <div className="space-y-2.5 pt-3 border-t border-slate-100">
+                  <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
                       data-testid={`generate-qr-card-btn-${rec.id}`}
                       onClick={() => setQrModalRecordId(rec.id)}
                       aria-label={`Generate QR Code for ${primary}`}
-                      className="min-h-[36px] px-2.5 rounded-xl border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-xs font-semibold text-sky-900 hover:text-white inline-flex items-center gap-1 transition-colors"
+                      className="min-h-[38px] px-2.5 rounded-xl border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-xs font-semibold text-sky-900 hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                     >
-                      <QrCode className="w-3.5 h-3.5" />
-                      QR
+                      <QrCode className="w-3.5 h-3.5 shrink-0" />
+                      <span>QR</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setCertPreviewRecordId(rec.id)}
                       aria-label={`Certificate for ${primary}`}
-                      className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:border-[var(--brand-primary)] inline-flex items-center gap-1"
+                      className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                     >
-                      <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                      Cert
+                      <Award className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                      <span>Cert</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setDetailRecordId(rec.id)}
                       aria-label={`View details and QR pass for ${primary}`}
-                      className="min-h-[36px] px-2.5 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                      className="min-h-[38px] px-2.5 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      Pass
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>Pass</span>
                     </button>
                   </div>
-                </div>
 
-                {rec.attachments && rec.attachments.length > 0 && (
-                  <div className="flex items-center gap-2 pt-1">
-                    {rec.attachments.slice(0, 3).map((att) => (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span className="font-medium truncate">
+                      Cert: <strong className="font-semibold text-slate-700">{getEffectiveCertStatus(rec)}</strong>
+                    </span>
+                    <div className="flex items-center gap-3 shrink-0">
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onClick={() => openEditDrawer(rec)}
+                          className="text-slate-700 font-semibold hover:underline"
+                        >
+                          Edit
+                        </button>
+                      )}
                       <button
-                        key={att.id}
                         type="button"
                         onClick={() => setDetailRecordId(rec.id)}
-                        className="w-11 h-11 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0"
-                        title={att.name}
+                        className="text-[var(--brand-text-on-soft)] font-semibold hover:underline"
                       >
-                        <img src={att.dataUrl} alt={att.name} className="w-full h-full object-cover" />
+                        Details
                       </button>
-                    ))}
-                    <span className="text-[11px] font-medium text-slate-500">
-                      {rec.attachments.length} image{rec.attachments.length === 1 ? '' : 's'} attached
-                    </span>
-                  </div>
-                )}
-
-                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-slate-100 text-xs">
-                  {activeForm.fields.slice(1, 5).map((f) => (
-                    <div key={f.id} className="min-w-0">
-                      <dt className="text-[11px] text-slate-400 truncate">{f.label}</dt>
-                      <dd className="text-slate-800 font-medium truncate">{rec.data[f.id] || '—'}</dd>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTargetIds([rec.id])}
+                          className="text-red-600 font-semibold hover:underline"
+                        >
+                          Delete
+                        </button>
+                      )}
                     </div>
-                  ))}
-                </dl>
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                  <span className="font-semibold">
-                    Cert: {getEffectiveCertStatus(rec)}
-                  </span>
-                  <div className="flex items-center gap-3">
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={() => openEditDrawer(rec)}
-                        className="text-slate-700 font-semibold hover:underline"
-                      >
-                        Edit
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setDetailRecordId(rec.id)}
-                      className="text-[var(--brand-text-on-soft)] font-semibold hover:underline"
-                    >
-                      QR · PDF
-                    </button>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTargetIds([rec.id])}
-                        className="text-red-600 font-semibold hover:underline"
-                      >
-                        Delete
-                      </button>
-                    )}
                   </div>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>

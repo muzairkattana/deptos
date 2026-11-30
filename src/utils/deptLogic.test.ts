@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildContactFromRecord,
+  buildParticipantMailtoUrl,
   buildShareableFormUrl,
   buildVerificationMimeEmail,
   buildVerificationUrl,
+  buildWhatsAppChatUrl,
   computeDepartmentStats,
   detectDuplicateRecords,
   extractRecordEmail,
+  extractRecordPhone,
   filterAndSortRecords,
   findIncompleteRecords,
   formatAnnouncementPost,
   getRecordVerificationCode,
+  normalizePhoneForWhatsApp,
   parseBackupJson,
   resolveSwipeTab,
   shouldShowMobileDock,
@@ -198,3 +203,73 @@ test('buildVerificationMimeEmail constructs RFC 2822 multipart/mixed email with 
   assert.ok(mime.includes('HIT-CI-2026-MO101-ABCD'));
   assert.ok(!/[+/=]/.test(rawBase64Url), 'raw Gmail payload must be strict base64url');
 });
+
+test('normalizePhoneForWhatsApp and buildWhatsAppChatUrl format local and international numbers cleanly', () => {
+  assert.equal(normalizePhoneForWhatsApp('0300-1234567'), '923001234567');
+  assert.equal(normalizePhoneForWhatsApp('3001234567'), '923001234567');
+  assert.equal(normalizePhoneForWhatsApp('+92 312 9876543'), '923129876543');
+  assert.equal(normalizePhoneForWhatsApp('00923451112233'), '923451112233');
+  assert.equal(normalizePhoneForWhatsApp('+1 (415) 555-0199'), '14155550199');
+  assert.equal(normalizePhoneForWhatsApp('12345'), '');
+
+  assert.equal(buildWhatsAppChatUrl('0300-1234567'), 'https://wa.me/923001234567');
+  assert.equal(
+    buildWhatsAppChatUrl('+92 300 1234567', 'Hello there'),
+    'https://wa.me/923001234567?text=Hello%20there'
+  );
+  assert.equal(buildWhatsAppChatUrl('not-a-phone'), '');
+});
+
+test('buildParticipantMailtoUrl builds valid mailto links and rejects invalid addresses', () => {
+  assert.equal(
+    buildParticipantMailtoUrl('student@uetm.edu.pk'),
+    'mailto:student%40uetm.edu.pk'
+  );
+  assert.equal(
+    buildParticipantMailtoUrl('student@uetm.edu.pk', 'Workshop Update'),
+    'mailto:student%40uetm.edu.pk?subject=Workshop%20Update'
+  );
+  assert.equal(buildParticipantMailtoUrl('invalid-email'), '');
+});
+
+test('extractRecordPhone and buildContactFromRecord extract participant details for Contacts & Share', () => {
+  const form = {
+    id: 'form-workshop',
+    title: 'Robotics Workshop 2026',
+    fields: [
+      { id: 'fullName', label: 'Full Name', type: 'text' as const, required: true },
+      { id: 'regNo', label: 'Registration No', type: 'text' as const, required: true },
+      { id: 'whatsapp', label: 'WhatsApp Number', type: 'phone' as const, required: true },
+      { id: 'email', label: 'Email Address', type: 'email' as const, required: true },
+      { id: 'semester', label: 'Semester', type: 'text' as const, required: false },
+    ],
+  };
+
+  const record = {
+    id: 'rec-901',
+    formId: 'form-workshop',
+    submittedAt: '2026-11-29T10:00:00Z',
+    status: 'Verified' as const,
+    syncState: 'Synced' as const,
+    data: {
+      fullName: 'Bilal Ahmad',
+      regNo: '2026123456',
+      whatsapp: '0301-7654321',
+      email: 'bilal.ahmad@uetm.edu.pk',
+      semester: '5th',
+    },
+  };
+
+  assert.equal(extractRecordPhone(record, form), '0301-7654321');
+
+  const contact = buildContactFromRecord(record, form);
+  assert.ok(contact);
+  assert.equal(contact.id, 'cnt-part-923017654321');
+  assert.equal(contact.name, 'Bilal Ahmad');
+  assert.equal(contact.whatsapp, '0301-7654321');
+  assert.equal(contact.email, 'bilal.ahmad@uetm.edu.pk');
+  assert.equal(contact.category, 'Student Committee');
+  assert.equal(contact.role, 'Participant · Robotics Workshop 2026');
+  assert.equal(contact.semester, '5th');
+});
+

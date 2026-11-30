@@ -39,6 +39,7 @@ import {
   type GoogleDriveFileItem,
 } from '../services/workspaceAuth';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ParticipantFieldValue } from './ParticipantFieldValue';
 
 interface GoogleFormsHubPanelProps {
   activeForm: DeptForm;
@@ -1009,7 +1010,7 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
                           cIdx === 0 ? 'font-semibold text-slate-900' : 'text-slate-700'
                         }`}
                       >
-                        {rec.data[f.id] || '—'}
+                        <ParticipantFieldValue field={f} value={rec.data[f.id]} />
                       </td>
                     ))}
                     <td className="px-3 py-3 whitespace-nowrap">

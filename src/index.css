@@ -48,6 +48,24 @@ body {
   background-size: 20px 20px, auto, auto, auto, auto;
 }
 
+/* Brand-tinted translucent sticky top header banner (adapts to dynamic --brand-* tokens) */
+.bg-brand-header-banner {
+  background-color: rgba(244, 248, 255, 0.88);
+  background-image:
+    radial-gradient(520px 180px at 4% -20%, rgba(var(--brand-primary-rgb), 0.14), transparent 70%),
+    radial-gradient(460px 160px at 96% 120%, rgba(14, 165, 233, 0.1), transparent 72%),
+    linear-gradient(
+      95deg,
+      rgba(var(--brand-primary-rgb), 0.085) 0%,
+      rgba(255, 255, 255, 0.88) 46%,
+      rgba(var(--brand-primary-rgb), 0.055) 100%
+    );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(var(--brand-primary-rgb), 0.14);
+  box-shadow: 0 6px 22px -18px rgba(var(--brand-primary-rgb), 0.38);
+}
+
 /* Studio canvas mat for Certificate Studio preview */
 .bg-studio-mat {
   background-color: #EAEFF6;

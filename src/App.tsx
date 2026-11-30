@@ -4,8 +4,6 @@ import {
   Award,
   Check,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   ClipboardList,
   Copy,
   Download,
@@ -17,9 +15,7 @@ import {
   ImagePlus,
   Loader2,
   Lock,
-  LogOut,
   QrCode,
-  RefreshCw,
   Search,
   Settings,
   ShieldCheck,
@@ -76,7 +72,9 @@ import {
   syncWorkspaceToFirestore,
 } from './services/firestoreSync';
 import {
+  buildContactFromRecord,
   getRecordVerificationCode,
+  normalizePhoneForWhatsApp,
   parseBackupJson,
   resolveSwipeTab,
   TAB_ORDER,
@@ -119,6 +117,34 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ c
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
+const DISMISSED_AUTO_CONTACTS_KEY = 'deptos_dismissed_auto_contacts';
+
+function readDismissedAutoContactKeys(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_AUTO_CONTACTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map((v) => String(v))) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function updateDismissedAutoContactKeys(add: string[], remove: string[] = []): void {
+  try {
+    const current = readDismissedAutoContactKeys();
+    for (const k of add) {
+      if (k) current.add(k);
+    }
+    for (const k of remove) {
+      if (k) current.delete(k);
+    }
+    window.localStorage.setItem(DISMISSED_AUTO_CONTACTS_KEY, JSON.stringify(Array.from(current)));
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+}
+
 export default function App() {
   // === Multi-Tenant Session & Hydration State ===
   const [booting, setBooting] = useState(true);
@@ -147,6 +173,7 @@ export default function App() {
   const [exportFormId, setExportFormId] = useState<string | null>(null);
   const [fileImporterOpen, setFileImporterOpen] = useState(false);
   const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
+  const syncedAutoContactIdsRef = useRef<Set<string>>(new Set());
 
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
@@ -857,9 +884,16 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!searchOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => {
+          if (prev) setGlobalSearch('');
+          return !prev;
+        });
+        return;
+      }
+      if (searchOpen && e.key === 'Escape') {
         setSearchOpen(false);
         setGlobalSearch('');
       }
@@ -1056,6 +1090,8 @@ export default function App() {
   };
 
   const handleAddContact = (contact: DeptContact) => {
+    const normalizedPhone = normalizePhoneForWhatsApp(contact.whatsapp);
+    updateDismissedAutoContactKeys([], [contact.id, normalizedPhone]);
     setContacts((prev) => [contact, ...prev]);
     if (isFirestoreConfigured && firebaseUser) {
       saveContactToFirestore(contact, firebaseUser.uid).catch(reportFirestoreWriteError);
@@ -1070,12 +1106,68 @@ export default function App() {
   };
 
   const handleDeleteContact = (id: string) => {
+    const existing = contacts.find((c) => c.id === id);
+    const normalizedPhone = existing ? normalizePhoneForWhatsApp(existing.whatsapp) : '';
+    updateDismissedAutoContactKeys([id, normalizedPhone]);
     setContacts((prev) => prev.filter((c) => c.id !== id));
     if (isFirestoreConfigured && firebaseUser) {
       deleteContactFromFirestore(id).catch(reportFirestoreWriteError);
     }
     showToast('Removed contact from directory.', 'info');
   };
+
+  // Automatically save participant phone numbers & emails from form records into Tools -> Contacts & Share
+  useEffect(() => {
+    if (!session || hydratedWorkspaceIdRef.current !== session.workspaceId || records.length === 0) {
+      return;
+    }
+    const formMap = new Map(forms.map((f) => [f.id, f]));
+    const dismissed = readDismissedAutoContactKeys();
+    const existingIds = new Set(contacts.map((c) => c.id));
+    const existingPhones = new Set(
+      contacts.map((c) => normalizePhoneForWhatsApp(c.whatsapp)).filter(Boolean)
+    );
+
+    const newContacts: DeptContact[] = [];
+    for (const rec of records) {
+      const candidate = buildContactFromRecord(rec, formMap.get(rec.formId) || null);
+      if (!candidate) continue;
+      const digits = normalizePhoneForWhatsApp(candidate.whatsapp);
+      if (
+        existingIds.has(candidate.id) ||
+        (digits && existingPhones.has(digits)) ||
+        dismissed.has(candidate.id) ||
+        (digits && dismissed.has(digits))
+      ) {
+        continue;
+      }
+      existingIds.add(candidate.id);
+      if (digits) existingPhones.add(digits);
+      newContacts.push(candidate);
+    }
+
+    if (newContacts.length === 0) return;
+
+    setContacts((prev) => {
+      const prevIds = new Set(prev.map((c) => c.id));
+      const prevPhones = new Set(
+        prev.map((c) => normalizePhoneForWhatsApp(c.whatsapp)).filter(Boolean)
+      );
+      const uniqueAdditions = newContacts.filter((c) => {
+        const digits = normalizePhoneForWhatsApp(c.whatsapp);
+        return !prevIds.has(c.id) && (!digits || !prevPhones.has(digits));
+      });
+      return uniqueAdditions.length > 0 ? [...uniqueAdditions, ...prev] : prev;
+    });
+
+    if (isFirestoreConfigured && firebaseUser) {
+      for (const c of newContacts) {
+        if (syncedAutoContactIdsRef.current.has(c.id)) continue;
+        syncedAutoContactIdsRef.current.add(c.id);
+        saveContactToFirestore(c, firebaseUser.uid).catch(reportFirestoreWriteError);
+      }
+    }
+  }, [records, forms, contacts, session, firebaseUser, reportFirestoreWriteError]);
 
   const handleAddNote = (note: DeptNote) => {
     setNotes((prev) => [note, ...prev]);
@@ -1437,14 +1529,28 @@ export default function App() {
         const existingLocalWs = await OrgDB.getWorkspaceData(publicWs.workspaceId).catch(() => null);
         if (existingLocalWs) {
           const { merged } = mergeIncomingRecords(existingLocalWs.records || [], [createdRecord]);
+          const existingContacts = existingLocalWs.contacts || [];
+          const autoContact = buildContactFromRecord(createdRecord, publicForm);
+          const autoPhone = autoContact ? normalizePhoneForWhatsApp(autoContact.whatsapp) : '';
+          const alreadyHasContact =
+            !autoContact ||
+            existingContacts.some(
+              (c) =>
+                c.id === autoContact.id ||
+                (autoPhone && normalizePhoneForWhatsApp(c.whatsapp) === autoPhone)
+            );
+          const mergedContacts =
+            autoContact && !alreadyHasContact ? [autoContact, ...existingContacts] : existingContacts;
           const updatedLocalWs: WorkspacePersistedData = {
             ...existingLocalWs,
             records: merged,
+            contacts: mergedContacts,
             updatedAt: new Date().toISOString(),
           };
           await OrgDB.saveWorkspaceData(updatedLocalWs).catch(() => {});
           if (session && session.workspaceId === publicWs.workspaceId) {
             setRecords(merged);
+            setContacts(mergedContacts);
           }
         }
 
@@ -2080,7 +2186,11 @@ export default function App() {
   const activeWorkspaceId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
   const exportForm = exportFormId ? forms.find((f) => f.id === exportFormId) || null : null;
   const exportFormRecords = exportForm ? records.filter((r) => r.formId === exportForm.id) : [];
-  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Home';
+  const searchShortcutLabel =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+      ? '⌘K'
+      : 'Ctrl K';
   const appShortName = computeUniversityShortName(
     settings.universityName,
     settings.universityShortName
@@ -2204,41 +2314,6 @@ export default function App() {
               </nav>
 
               <div className="p-3.5 border-t border-slate-100/90 space-y-2.5">
-                {firebaseUser && (
-                  <div className="rounded-[20px] bg-[var(--brand-soft-bg)]/80 border border-[var(--brand-border)] px-3.5 py-3 space-y-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-[var(--brand-primary)] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                        {(firebaseUser.displayName || firebaseUser.email || 'A')[0].toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">
-                          {firebaseUser.displayName || settings.adminName}
-                        </p>
-                        <p className="text-[10px] text-slate-600 truncate">{firebaseUser.email}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={isSyncingFirestore}
-                        onClick={handleSyncFirestoreNow}
-                        className="flex-1 min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[var(--brand-border)] text-[11px] font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isSyncingFirestore ? 'animate-spin' : ''}`} />
-                        {isSyncingFirestore ? 'Syncing…' : 'Sync Live DB'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleWorkspaceSignOut}
-                        aria-label="Sign out"
-                        title="Sign out"
-                        className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-red-50 border border-slate-200 text-slate-500 hover:text-red-600 inline-flex items-center justify-center transition-colors"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
                 {appLockEnabled ? (
                   <button
                     type="button"
@@ -2266,12 +2341,12 @@ export default function App() {
 
         {/* Main Column */}
         <div className="flex-1 flex flex-col min-w-0 desktop-main-column">
-          {/* Sticky Top Header (Clean 3-zone contract aligned to main workspace grid) */}
-          <header className="sticky top-0 z-30 pt-safe bg-white/85 backdrop-blur-xl border-b border-slate-200/75">
-            <div className="w-full max-w-[1360px] mx-auto h-16 px-5 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-6">
-              {/* Zone 1: Brand / Active Workspace + Page Swipe Arrows */}
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-0.5 items-center justify-center shrink-0">
+          {/* Sticky Brand-Tinted Banner Header (3-zone single-row contract) */}
+          <header className="sticky top-0 z-30 pt-safe bg-brand-header-banner">
+            <div className="w-full max-w-[1360px] mx-auto min-h-[62px] sm:min-h-[68px] py-2 px-4 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-8">
+              {/* Zone 1: Clean Page Title + Department Subtitle */}
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
                   <img
                     data-testid="header-university-logo"
                     src={universityLogoUrl}
@@ -2280,63 +2355,48 @@ export default function App() {
                     className="w-full h-full object-contain"
                   />
                 </div>
-                <div className="flex items-center gap-1 min-w-0">
-                  <span
-                    data-testid="header-app-name"
-                    className="font-display text-sm sm:text-base font-bold text-slate-900 truncate whitespace-nowrap"
-                  >
-                    <span className="header-brand-compact-text">{appShortName}</span>
-                    <span className="header-brand-desktop-text">
-                      {appShortName} · {NAV_ITEMS.find((n) => n.id === activeTab)?.label} · {settings.departmentName}
-                    </span>
-                  </span>
-                  <div className="hidden sm:inline-flex items-center gap-0.5 ml-2 p-0.5 rounded-xl bg-slate-100 border border-slate-200/70">
-                    <button
-                      type="button"
-                      onClick={() => activeTabIndex > 0 && navigateTab(TAB_ORDER[activeTabIndex - 1])}
-                      disabled={activeTabIndex <= 0}
-                      aria-label="Previous page"
-                      title="Previous page (Alt + Left)"
-                      className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35 transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        activeTabIndex < TAB_ORDER.length - 1 &&
-                        navigateTab(TAB_ORDER[activeTabIndex + 1])
-                      }
-                      disabled={activeTabIndex >= TAB_ORDER.length - 1}
-                      aria-label="Next page"
-                      title="Next page (Alt + Right)"
-                      className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35 transition-colors"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
+                <div className="min-w-0">
+                  <div className="font-display text-base sm:text-[19px] font-extrabold tracking-tight text-slate-900 leading-tight truncate">
+                    {activeNavLabel}
                   </div>
+                  <p
+                    data-testid="header-app-name"
+                    className="text-[11px] sm:text-xs font-medium text-[var(--brand-text-on-soft)] truncate leading-snug mt-0.5"
+                  >
+                    <span className="header-brand-compact-text">
+                      {appShortName} · {settings.departmentName}
+                    </span>
+                    <span className="header-brand-desktop-text">
+                      {settings.departmentName}
+                    </span>
+                  </p>
                 </div>
               </div>
 
-              {/* Zone 2: Quick Search Trigger */}
+              {/* Zone 2: Frosted Global Quick Search */}
               <div className="flex-1 max-w-md hidden md:block">
                 <button
                   type="button"
                   onClick={() => setSearchOpen(true)}
-                  className="w-full h-9 px-3.5 rounded-2xl border border-slate-200 bg-slate-50/80 hover:bg-slate-100/80 text-xs text-slate-500 flex items-center gap-2 text-left transition-colors"
+                  className="group w-full h-10 px-3.5 rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white hover:border-[var(--brand-primary)]/45 shadow-[0_1px_2px_rgba(15,23,42,0.04)] text-[13px] text-slate-500 hover:text-slate-700 flex items-center justify-between gap-3 text-left transition-all duration-150"
                 >
-                  <Search className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Quick search forms, participants, or contacts…</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Search className="w-4 h-4 text-[var(--brand-primary)]/75 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
+                    <span className="truncate">Search forms, participants, or contacts…</span>
+                  </span>
+                  <kbd className="font-mono-tabular text-[11px] font-medium text-slate-400 shrink-0 whitespace-nowrap">
+                    {searchShortcutLabel}
+                  </kbd>
                 </button>
               </div>
 
-              {/* Zone 3: Quick Search (mobile) + Quick QR Scanner & New Form */}
+              {/* Zone 3: Quick Search (mobile) + Primary Scan QR Action */}
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setSearchOpen(true)}
                   aria-label="Open quick search"
-                  className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white text-slate-700 shadow-2xs transition-colors"
                 >
                   <Search className="w-4 h-4" />
                 </button>
@@ -2349,9 +2409,9 @@ export default function App() {
                     navigateTab('tools');
                   }}
                   aria-label="Open QR Verification Scanner"
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap"
+                  className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
                 >
-                  <QrCode className="w-4 h-4" />
+                  <QrCode className="w-4 h-4 shrink-0" />
                   <span className="hidden sm:inline">Scan QR</span>
                 </button>
               </div>

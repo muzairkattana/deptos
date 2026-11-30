@@ -5,6 +5,7 @@ import type {
   DeptForm,
   DeptNote,
   DeptSettings,
+  FormField,
   FormRecord,
   TabId,
 } from '../types';
@@ -471,6 +472,181 @@ export function extractRecordEmail(record: Pick<FormRecord, 'data' | 'lastEmailR
   }
   return '';
 }
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isEmailValue(value: string): boolean {
+  return SIMPLE_EMAIL_RE.test(String(value ?? '').trim());
+}
+
+export function isEmailFormField(field: Pick<FormField, 'id' | 'label' | 'type'>): boolean {
+  if (field.type === 'email') return true;
+  return /\b(e-?mail|mail)\b/i.test(`${field.id} ${field.label}`);
+}
+
+export function buildParticipantMailtoUrl(email: string, subject?: string, body?: string): string {
+  const trimmed = String(email ?? '').trim();
+  if (!isEmailValue(trimmed)) return '';
+  const params: string[] = [];
+  if (subject && subject.trim()) params.push(`subject=${encodeURIComponent(subject.trim())}`);
+  if (body && body.trim()) params.push(`body=${encodeURIComponent(body.trim())}`);
+  return `mailto:${encodeURIComponent(trimmed)}${params.length > 0 ? `?${params.join('&')}` : ''}`;
+}
+
+/**
+ * Normalizes local or international phone/WhatsApp numbers into E.164 digits for wa.me links.
+ * Converts local 03XXXXXXXXX (11-digit) or 3XXXXXXXXX (10-digit) mobile numbers to 923XXXXXXXXX.
+ */
+export function normalizePhoneForWhatsApp(rawPhone: string): string {
+  const trimmed = String(rawPhone ?? '').trim();
+  if (!trimmed) return '';
+  let digits = trimmed.replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length > 9) {
+    digits = digits.slice(2);
+  } else if (/^03\d{9}$/.test(digits)) {
+    digits = `92${digits.slice(1)}`;
+  } else if (/^3\d{9}$/.test(digits)) {
+    digits = `92${digits}`;
+  }
+  if (digits.length < 7 || digits.length > 15) return '';
+  return digits;
+}
+
+export function buildWhatsAppChatUrl(rawPhone: string, prefillText?: string): string {
+  const digits = normalizePhoneForWhatsApp(rawPhone);
+  if (!digits) return '';
+  if (prefillText && prefillText.trim()) {
+    return `https://wa.me/${digits}?text=${encodeURIComponent(prefillText.trim())}`;
+  }
+  return `https://wa.me/${digits}`;
+}
+
+export function isPhoneFormField(field: Pick<FormField, 'id' | 'label' | 'type'>): boolean {
+  if (field.type === 'phone') return true;
+  const text = `${field.id} ${field.label}`;
+  if (/\b(reg|registration|roll|cnic|seat|room|semester|cgpa|gpa|fee|amount|age|year|id)\b/i.test(text)) {
+    return false;
+  }
+  return /\b(phone|whatsapp|wa|mobile|cell|tel|telephone|contact\s*no|contact\s*number|phone\s*no|phone\s*number|number)\b/i.test(
+    text
+  );
+}
+
+export function isLikelyPhoneValue(value: string): boolean {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return false;
+  // Reject ISO dates like 2026-05-10 or slashed dates
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(trimmed) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(trimmed)) {
+    return false;
+  }
+  // Reject CNIC format XXXXX-XXXXXXX-X
+  if (/^\d{5}-\d{7}-\d$/.test(trimmed)) return false;
+  if (!/^[+\d][\d\s\-().]{8,20}$/.test(trimmed)) return false;
+  const digits = trimmed.replace(/[^\d]/g, '');
+  return digits.length >= 10 && digits.length <= 15;
+}
+
+export function extractRecordPhone(
+  record: Pick<FormRecord, 'data'>,
+  form?: Pick<DeptForm, 'fields'> | null
+): string {
+  if (form?.fields) {
+    for (const field of form.fields) {
+      if (isPhoneFormField(field)) {
+        const val = (record.data[field.id] ?? '').trim();
+        if (val && normalizePhoneForWhatsApp(val)) {
+          return val;
+        }
+      }
+    }
+  }
+  const directKeys = [
+    'whatsapp',
+    'phone',
+    'mobile',
+    'phoneNumber',
+    'whatsappNumber',
+    'contact',
+    'contactNo',
+    'contactNumber',
+    'cell',
+  ];
+  for (const key of directKeys) {
+    for (const [k, v] of Object.entries(record.data)) {
+      if (k.toLowerCase() === key.toLowerCase() && typeof v === 'string') {
+        const val = v.trim();
+        if (val && normalizePhoneForWhatsApp(val)) return val;
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(record.data)) {
+    if (typeof v !== 'string') continue;
+    if (/\b(reg|roll|cnic|date|id|fee|amount)\b/i.test(k)) continue;
+    if (isLikelyPhoneValue(v) && normalizePhoneForWhatsApp(v)) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
+export function extractParticipantName(
+  record: Pick<FormRecord, 'id' | 'data'>,
+  form?: Pick<DeptForm, 'fields'> | null
+): string {
+  if (form?.fields) {
+    const nameField = form.fields.find(
+      (f) =>
+        /\b(full\s*name|participant\s*name|student\s*name|candidate\s*name|name)\b/i.test(
+          `${f.id} ${f.label}`
+        ) && !/\b(father|guardian|mother|university|department|organization)\b/i.test(`${f.id} ${f.label}`)
+    );
+    if (nameField) {
+      const val = (record.data[nameField.id] ?? '').trim();
+      if (val) return val;
+    }
+  }
+  const direct = (record.data.fullName || record.data.name || '').trim();
+  if (direct) return direct;
+  for (const val of Object.values(record.data)) {
+    const s = String(val ?? '').trim();
+    if (s && !isEmailValue(s) && !isLikelyPhoneValue(s)) {
+      return s;
+    }
+  }
+  return `Participant ${record.id.slice(-4)}`;
+}
+
+/**
+ * Builds a directory contact for Tools -> Contacts & Share from a submitted participant record.
+ * Uses a deterministic ID derived from the normalized phone number to prevent duplicates.
+ */
+export function buildContactFromRecord(
+  record: FormRecord,
+  form?: Pick<DeptForm, 'id' | 'title' | 'fields'> | null
+): DeptContact | null {
+  const phone = extractRecordPhone(record, form);
+  const digits = normalizePhoneForWhatsApp(phone);
+  if (!digits) return null;
+
+  const name = extractParticipantName(record, form);
+  const email = extractRecordEmail(record);
+  const semester = (record.data.semester || record.data.Semester || '').trim() || undefined;
+  const section = (record.data.section || record.data.Section || '').trim() || undefined;
+  const role = form?.title ? `Participant · ${form.title}` : 'Form Participant';
+
+  return {
+    id: `cnt-part-${digits}`,
+    name: name.slice(0, 140),
+    role: role.slice(0, 140),
+    category: 'Student Committee',
+    semester,
+    section,
+    whatsapp: phone.slice(0, 60),
+    email: email.slice(0, 254),
+  };
+}
+
 
 function escapeHtml(text: string): string {
   return String(text ?? '')

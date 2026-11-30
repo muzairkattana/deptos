@@ -27,7 +27,12 @@ import type {
   FormRecord,
   NoteColor,
 } from '../types';
-import { buildShareableFormUrl, formatAnnouncementPost } from '../utils/deptLogic';
+import {
+  buildParticipantMailtoUrl,
+  buildShareableFormUrl,
+  buildWhatsAppChatUrl,
+  formatAnnouncementPost,
+} from '../utils/deptLogic';
 import { QrVerificationScanner } from './QrVerificationScanner';
 import { LivePageDataScanner } from './LivePageDataScanner';
 
@@ -104,6 +109,31 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const [noteColor, setNoteColor] = useState<NoteColor>('sage');
   const [noteDueDate, setNoteDueDate] = useState('');
   const [noteCheckDraft, setNoteCheckDraft] = useState('');
+  const [noteSearch, setNoteSearch] = useState('');
+  const [noteFilter, setNoteFilter] = useState<'all' | 'pinned' | 'checklist'>('all');
+
+  const filteredNotes = [...notes]
+    .filter((n) => {
+      if (noteFilter === 'pinned' && !n.pinned) return false;
+      if (noteFilter === 'checklist' && n.checklist.length === 0) return false;
+      if (noteSearch.trim()) {
+        const q = noteSearch.toLowerCase();
+        return (
+          n.title.toLowerCase().includes(q) ||
+          n.content.toLowerCase().includes(q) ||
+          n.checklist.some((item) => item.text.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (Number(b.pinned) !== Number(a.pinned)) {
+        return Number(b.pinned) - Number(a.pinned);
+      }
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   const filteredContacts = contacts.filter((c) => {
     if (contactCategory !== 'All' && c.category !== contactCategory) return false;
@@ -272,9 +302,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <section className="lg:col-span-8 rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Faculty &amp; CR Directory</h2>
+                <h2 className="text-base font-bold text-slate-900">Faculty, CR &amp; Participant Directory</h2>
                 <p className="text-xs text-slate-500">
-                  One-tap WhatsApp and Email outreach for live Firebase registration links — synced across devices
+                  Participant phone numbers from form entries are automatically saved here — tap any number for WhatsApp chat or email to message directly
                 </p>
               </div>
               <button
@@ -353,13 +383,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 <p className="py-8 text-center text-xs text-slate-500">No contacts match your search.</p>
               ) : (
                 filteredContacts.map((c) => {
-                  const cleanPhone = c.whatsapp.replace(/[^\d]/g, '');
-                  const waHref = cleanPhone
-                    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(quickDispatchText)}`
-                    : `https://wa.me/?text=${encodeURIComponent(quickDispatchText)}`;
-                  const mailHref = `mailto:${encodeURIComponent(c.email)}?subject=${encodeURIComponent(
-                    selectedDispatchForm?.title || settings.departmentName
-                  )}&body=${encodeURIComponent(quickDispatchText)}`;
+                  const directWaHref = buildWhatsAppChatUrl(c.whatsapp);
+                  const waHref =
+                    buildWhatsAppChatUrl(c.whatsapp, quickDispatchText) ||
+                    `https://wa.me/?text=${encodeURIComponent(quickDispatchText)}`;
+                  const directMailHref = buildParticipantMailtoUrl(c.email);
+                  const mailHref =
+                    buildParticipantMailtoUrl(
+                      c.email,
+                      selectedDispatchForm?.title || settings.departmentName,
+                      quickDispatchText
+                    ) || `mailto:${encodeURIComponent(c.email)}`;
                   return (
                     <div
                       key={c.id}
@@ -371,16 +405,43 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           {c.role} · {c.category}
                           {c.semester ? ` · ${c.semester} ${c.section || ''}` : ''}
                         </p>
-                        <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
-                          {c.whatsapp || 'No phone'} · {c.email || 'No email'}
-                        </p>
+                        <div className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {directWaHref ? (
+                            <a
+                              href={directWaHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Open WhatsApp chat with ${c.whatsapp}`}
+                              className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 hover:underline font-medium"
+                            >
+                              <MessageSquare className="w-3 h-3 shrink-0" />
+                              {c.whatsapp}
+                            </a>
+                          ) : (
+                            <span>{c.whatsapp || 'No phone'}</span>
+                          )}
+                          <span>·</span>
+                          {directMailHref ? (
+                            <a
+                              href={directMailHref}
+                              title={`Send email to ${c.email}`}
+                              className="inline-flex items-center gap-1 text-[var(--brand-primary)] hover:underline font-medium"
+                            >
+                              <Mail className="w-3 h-3 shrink-0" />
+                              {c.email}
+                            </a>
+                          ) : (
+                            <span>{c.email || 'No email'}</span>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <a
-                          href={waHref}
+                          href={directWaHref || waHref}
                           target="_blank"
                           rel="noopener noreferrer"
+                          title={directWaHref ? `Open WhatsApp chat with ${c.name}` : 'Share form on WhatsApp'}
                           className="min-h-[38px] px-3 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
@@ -388,7 +449,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         </a>
                         {c.email && (
                           <a
-                            href={mailHref}
+                            href={directMailHref || mailHref}
+                            title={`Send email to ${c.email}`}
                             className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
                           >
                             <Mail className="w-3.5 h-3.5" />
@@ -488,72 +550,121 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
       {/* === MODULE 3: DEPARTMENTAL QUICK NOTES === */}
       {activeSubTab === 'notes' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Create Note Card */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Create Note Composer Card (Zero-overflow stacked layout) */}
           <form
             onSubmit={handleAddNoteSubmit}
-            className="lg:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-3.5"
+            className="lg:col-span-5 xl:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-4 overflow-hidden min-w-0"
           >
-            <div className="flex items-center justify-between">
+            <div>
               <h2 className="text-base font-bold text-slate-900">New Admin Note</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Capture meeting minutes, deadlines, and departmental checklists
+              </p>
             </div>
 
-            <input
-              type="text"
-              value={noteTitle}
-              onChange={(e) => setNoteTitle(e.target.value)}
-              placeholder="Note title (e.g., Lab Audit Deadlines)"
-              aria-label="Note title"
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3.5 text-sm font-medium text-slate-900"
-            />
-
-            <textarea
-              rows={3}
-              value={noteContent}
-              onChange={(e) => setNoteContent(e.target.value)}
-              placeholder="Meeting minutes, reminders, or departmental action items…"
-              aria-label="Note content"
-              className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-800"
-            />
-
-            <textarea
-              rows={2}
-              value={noteCheckDraft}
-              onChange={(e) => setNoteCheckDraft(e.target.value)}
-              placeholder="Checklist items (one per line, optional)"
-              aria-label="Checklist items"
-              className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-800"
-            />
-
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                {(['white', 'sage', 'amber', 'sky', 'rose'] as NoteColor[]).map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={`Set note color ${c}`}
-                    onClick={() => setNoteColor(c)}
-                    className={`w-7 h-7 rounded-full border-2 flex items-center justify-center ${
-                      NOTE_BG_MAP[c]
-                    } ${noteColor === c ? 'ring-2 ring-slate-900 ring-offset-1' : ''}`}
-                  >
-                    {noteColor === c && <Check className="w-3 h-3 text-slate-800" />}
-                  </button>
-                ))}
-              </div>
+            <div className="space-y-1.5">
+              <label htmlFor="quick-note-title" className="block text-xs font-semibold text-slate-700">
+                Title
+              </label>
               <input
-                type="date"
-                value={noteDueDate}
-                aria-label="Note due date"
-                onChange={(e) => setNoteDueDate(e.target.value)}
-                className="min-h-[38px] rounded-lg border border-slate-200 px-2 text-xs text-slate-700"
+                id="quick-note-title"
+                type="text"
+                value={noteTitle}
+                onChange={(e) => setNoteTitle(e.target.value)}
+                placeholder="e.g., Lab Audit Deadlines"
+                className="w-full min-w-0 min-h-[42px] rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white px-3.5 text-sm font-medium text-slate-900 focus:outline-none focus:border-[var(--brand-primary)] transition-colors"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="quick-note-content" className="block text-xs font-semibold text-slate-700">
+                Note Details
+              </label>
+              <textarea
+                id="quick-note-content"
+                rows={3}
+                value={noteContent}
+                onChange={(e) => setNoteContent(e.target.value)}
+                placeholder="Meeting minutes, reminders, or departmental action items…"
+                className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white p-3 text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-[var(--brand-primary)] transition-colors"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="quick-note-checklist" className="block text-xs font-semibold text-slate-700">
+                Checklist Items <span className="font-normal text-slate-400">(one per line, optional)</span>
+              </label>
+              <textarea
+                id="quick-note-checklist"
+                rows={2}
+                value={noteCheckDraft}
+                onChange={(e) => setNoteCheckDraft(e.target.value)}
+                placeholder={'Verify speaker badges\nConfirm auditorium projector'}
+                className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white p-3 text-xs text-slate-800 leading-relaxed focus:outline-none focus:border-[var(--brand-primary)] transition-colors"
+              />
+            </div>
+
+            {/* Stacked Color Picker & Due Date — prevents horizontal date input overflow on all viewports */}
+            <div className="space-y-3 pt-1 border-t border-slate-100">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-slate-700">Card Color</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'white', label: 'White' },
+                      { id: 'sage', label: 'Sage' },
+                      { id: 'amber', label: 'Amber' },
+                      { id: 'sky', label: 'Sky' },
+                      { id: 'rose', label: 'Rose' },
+                    ] as const
+                  ).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      aria-label={`Set note color ${c.label}`}
+                      title={c.label}
+                      onClick={() => setNoteColor(c.id)}
+                      className={`w-8 h-8 rounded-full border-2 flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
+                        NOTE_BG_MAP[c.id]
+                      } ${noteColor === c.id ? 'ring-2 ring-slate-900 ring-offset-1' : 'hover:scale-105'}`}
+                    >
+                      {noteColor === c.id && <Check className="w-3.5 h-3.5 text-slate-900" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="quick-note-due-date" className="block text-xs font-semibold text-slate-700">
+                    Due Date <span className="font-normal text-slate-400">(optional)</span>
+                  </label>
+                  {noteDueDate && (
+                    <button
+                      type="button"
+                      onClick={() => setNoteDueDate('')}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-900"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="quick-note-due-date"
+                  type="date"
+                  value={noteDueDate}
+                  onChange={(e) => setNoteDueDate(e.target.value)}
+                  className="block w-full min-w-0 max-w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white px-3 text-xs font-mono-tabular text-slate-800 focus:outline-none focus:border-[var(--brand-primary)] transition-colors"
+                />
+              </div>
             </div>
 
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold"
+              className="w-full min-h-[44px] rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
             >
+              <Plus className="w-4 h-4" />
               Add Note
             </button>
 
@@ -562,88 +673,185 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </p>
           </form>
 
-          {/* Notes Grid */}
-          <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {notes.length === 0 ? (
-              <div className="sm:col-span-2 rounded-2xl bg-white border border-slate-200 p-10 text-center text-xs text-slate-500">
-                No departmental notes yet. Add meeting minutes or checklists on the left.
+          {/* Notes Board */}
+          <div className="lg:col-span-7 xl:col-span-8 min-w-0 space-y-4">
+            {/* Search & Filter Toolbar */}
+            <div className="rounded-2xl bg-white border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={noteSearch}
+                  onChange={(e) => setNoteSearch(e.target.value)}
+                  placeholder="Search notes or checklist tasks…"
+                  aria-label="Search departmental notes"
+                  className="w-full min-w-0 min-h-[38px] pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white text-xs text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                />
+              </div>
+              <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'pinned', label: 'Pinned' },
+                      { id: 'checklist', label: 'Checklists' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setNoteFilter(tab.id)}
+                      className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        noteFilter === tab.id
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs font-mono-tabular text-slate-500 whitespace-nowrap">
+                  {filteredNotes.length} {filteredNotes.length === 1 ? 'note' : 'notes'}
+                </span>
+              </div>
+            </div>
+
+            {filteredNotes.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-slate-200 p-10 text-center space-y-1.5">
+                <p className="text-sm font-semibold text-slate-800">
+                  {notes.length === 0 ? 'No departmental notes yet' : 'No notes match your filter'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {notes.length === 0
+                    ? 'Add meeting minutes, due dates, or checklists using the form on the left.'
+                    : 'Clear your search query or switch filters to see all saved notes.'}
+                </p>
               </div>
             ) : (
-              [...notes]
-                .sort((a, b) => Number(b.pinned) - Number(a.pinned))
-                .map((note) => (
-                  <article
-                    key={note.id}
-                    className={`rounded-2xl border p-4 space-y-3 ${NOTE_BG_MAP[note.color]}`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm font-bold text-slate-900">{note.title}</h3>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onUpdateNote({ ...note, pinned: !note.pinned })}
-                          aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
-                          className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg ${
-                            note.pinned
-                              ? 'bg-slate-900 text-white'
-                              : 'text-slate-500 hover:bg-white/70'
-                          }`}
-                        >
-                          <PinIcon className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteNote(note.id)}
-                          aria-label={`Delete note ${note.title}`}
-                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-red-600 hover:bg-white/70"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredNotes.map((note) => {
+                  const totalTasks = note.checklist.length;
+                  const doneTasks = note.checklist.filter((c) => c.done).length;
+                  const progressPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+                  const isOverdue = Boolean(note.dueDate && note.dueDate < todayIso && doneTasks < totalTasks || (note.dueDate && note.dueDate < todayIso && totalTasks === 0));
 
-                    {note.content && (
-                      <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
-                        {note.content}
-                      </p>
-                    )}
-
-                    {note.checklist.length > 0 && (
-                      <ul className="space-y-1.5 pt-1">
-                        {note.checklist.map((item) => (
-                          <li key={item.id}>
+                  return (
+                    <article
+                      key={note.id}
+                      className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 overflow-hidden min-w-0 transition-shadow hover:shadow-sm ${NOTE_BG_MAP[note.color]}`}
+                    >
+                      <div className="space-y-3 min-w-0">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="min-w-0 flex-1">
+                            {note.pinned && (
+                              <p className="text-[11px] font-semibold text-slate-600 mb-0.5">
+                                Pinned
+                              </p>
+                            )}
+                            <h3 className="text-sm font-bold text-slate-900 leading-snug break-words">
+                              {note.title}
+                            </h3>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateNote({
-                                  ...note,
-                                  checklist: note.checklist.map((c) =>
-                                    c.id === item.id ? { ...c, done: !c.done } : c
-                                  ),
-                                })
-                              }
-                              className="flex items-start gap-2 text-left text-xs text-slate-800 w-full"
+                              onClick={() => onUpdateNote({ ...note, pinned: !note.pinned })}
+                              aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
+                              title={note.pinned ? 'Unpin note' : 'Pin to top'}
+                              className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
+                                note.pinned
+                                  ? 'bg-slate-900 text-white'
+                                  : 'text-slate-500 hover:bg-white/80 hover:text-slate-900'
+                              }`}
                             >
-                              {item.done ? (
-                                <CheckSquare className="w-4 h-4 text-[var(--dept-accent)] shrink-0 mt-0.5" />
-                              ) : (
-                                <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                              )}
-                              <span className={item.done ? 'line-through text-slate-400' : ''}>
-                                {item.text}
-                              </span>
+                              <PinIcon className="w-3.5 h-3.5" />
                             </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                            <button
+                              type="button"
+                              onClick={() => onDeleteNote(note.id)}
+                              aria-label={`Delete note ${note.title}`}
+                              title="Delete note"
+                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-red-600 hover:bg-white/80 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
 
-                    <p className="text-[11px] font-mono-tabular text-slate-500 pt-1">
-                      {note.dueDate ? `Due ${note.dueDate} · ` : ''}
-                      Updated {new Date(note.updatedAt).toLocaleDateString()}
-                    </p>
-                  </article>
-                ))
+                        {note.content && (
+                          <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line break-words">
+                            {note.content}
+                          </p>
+                        )}
+
+                        {totalTasks > 0 && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <span className="font-semibold text-slate-600">Checklist</span>
+                              <span className="font-mono-tabular">
+                                {doneTasks}/{totalTasks} done
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-slate-900/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[var(--brand-primary)] transition-all duration-200"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                            <ul className="space-y-1.5 pt-0.5">
+                              {note.checklist.map((item) => (
+                                <li key={item.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateNote({
+                                        ...note,
+                                        checklist: note.checklist.map((c) =>
+                                          c.id === item.id ? { ...c, done: !c.done } : c
+                                        ),
+                                      })
+                                    }
+                                    className="flex items-start gap-2 text-left text-xs text-slate-800 w-full min-w-0 hover:text-slate-950"
+                                  >
+                                    {item.done ? (
+                                      <CheckSquare className="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" />
+                                    ) : (
+                                      <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                                    )}
+                                    <span
+                                      className={`break-words min-w-0 ${
+                                        item.done ? 'line-through text-slate-400' : ''
+                                      }`}
+                                    >
+                                      {item.text}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-900/10 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] font-mono-tabular text-slate-500">
+                        {note.dueDate ? (
+                          <span
+                            className={
+                              isOverdue ? 'text-red-700 font-semibold' : 'text-slate-700 font-medium'
+                            }
+                          >
+                            {isOverdue ? `Overdue · ${note.dueDate}` : `Due ${note.dueDate}`}
+                          </span>
+                        ) : (
+                          <span>No due date</span>
+                        )}
+                        <span>Updated {new Date(note.updatedAt).toLocaleDateString()}</span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

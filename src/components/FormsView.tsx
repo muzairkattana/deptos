@@ -48,6 +48,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { RecordDetailModal } from './RecordDetailModal';
+import { ParticipantFieldValue } from './ParticipantFieldValue';
 
 export type FormsLaunchTab =
   | 'preview'
@@ -874,7 +875,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                                     colIdx === 0 ? 'font-semibold text-slate-900' : 'text-slate-700'
                                   }`}
                                 >
-                                  {rec.data[f.id] || '—'}
+                                  <ParticipantFieldValue field={f} value={rec.data[f.id]} />
                                 </td>
                               ))}
                               <td className="px-3 py-3 whitespace-nowrap">
@@ -1031,7 +1032,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                                 colIdx === 0 ? 'font-semibold text-slate-900' : 'text-slate-700'
                               }`}
                             >
-                              {rec.data[f.id] || '—'}
+                              <ParticipantFieldValue field={f} value={rec.data[f.id]} />
                             </td>
                           ))}
                           <td className="px-3 py-3 whitespace-nowrap">

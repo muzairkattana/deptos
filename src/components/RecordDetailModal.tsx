@@ -11,6 +11,7 @@ import {
   ExternalLink,
   ImagePlus,
   Mail,
+  MessageSquare,
   QrCode,
   Send,
   ShieldCheck,
@@ -19,12 +20,16 @@ import {
 } from 'lucide-react';
 import type { DeptForm, DeptSettings, FormRecord, RecordAttachment } from '../types';
 import {
+  buildParticipantMailtoUrl,
   buildVerificationUrl,
+  buildWhatsAppChatUrl,
   extractRecordEmail,
+  extractRecordPhone,
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { downloadEntryVerificationPdf } from '../services/exports';
 import { readAndCompressImage } from '../utils/imageUpload';
+import { ParticipantFieldValue } from './ParticipantFieldValue';
 
 interface RecordDetailModalProps {
   open: boolean;
@@ -126,6 +131,10 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
 
   const attachments = record.attachments || [];
   const primaryPhoto = attachments.find((a) => a.kind === 'photo') || attachments[0];
+  const participantPhone = extractRecordPhone(record, form);
+  const participantEmail = extractRecordEmail(record);
+  const directWhatsAppUrl = buildWhatsAppChatUrl(participantPhone);
+  const directEmailUrl = buildParticipantMailtoUrl(participantEmail);
 
   const handleCopyVerification = async () => {
     try {
@@ -372,6 +381,28 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                     <Download className="w-4 h-4" />
                     {downloadingPdf ? 'Generating PDF…' : 'Download Verification PDF Pass'}
                   </button>
+                  {directWhatsAppUrl && (
+                    <a
+                      href={directWhatsAppUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Open WhatsApp chat with ${participantPhone}`}
+                      className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      WhatsApp Chat
+                    </a>
+                  )}
+                  {directEmailUrl && (
+                    <a
+                      href={directEmailUrl}
+                      title={`Send email to ${participantEmail}`}
+                      className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-[var(--brand-soft-bg)] hover:opacity-90 border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Mail className="w-4 h-4" />
+                      Email
+                    </a>
+                  )}
                 </div>
               </div>
 
@@ -411,7 +442,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                 >
                   <dt className="text-[11px] font-medium text-slate-500">{field.label}</dt>
                   <dd className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
-                    {record.data[field.id] || '—'}
+                    <ParticipantFieldValue field={field} value={record.data[field.id]} />
                   </dd>
                 </div>
               ))}

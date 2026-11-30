@@ -12,6 +12,7 @@ import {
   Eye,
   Link2,
   Lock,
+  Minus,
   PauseCircle,
   PlayCircle,
   Plus,
@@ -43,10 +44,14 @@ import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
-import { readAndCompressImage } from '../utils/imageUpload';
+import {
+  FIELD_TYPE_OPTIONS,
+  isOptionBasedFieldType,
+} from '../utils/formFieldValidation';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
+import { DynamicFormFieldInput } from './DynamicFormFieldInput';
 import { RecordDetailModal } from './RecordDetailModal';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
 
@@ -83,17 +88,7 @@ interface FormsViewProps {
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
-const FIELD_TYPES: Array<{ value: FieldType; label: string }> = [
-  { value: 'text', label: 'Short Text' },
-  { value: 'number', label: 'Number' },
-  { value: 'email', label: 'Email' },
-  { value: 'phone', label: 'WhatsApp / Phone' },
-  { value: 'dropdown', label: 'Dropdown' },
-  { value: 'radio', label: 'Multiple Choice' },
-  { value: 'date', label: 'Date / Time' },
-  { value: 'file', label: 'File Upload' },
-  { value: 'location', label: 'Room / Venue' },
-];
+const FIELD_TYPES = FIELD_TYPE_OPTIONS;
 
 export const FormsView: React.FC<FormsViewProps> = ({
   forms,
@@ -573,179 +568,76 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     const val = previewValues[field.id] ?? '';
                     const error = previewErrors[field.id];
                     const inputId = `preview-field-${field.id}`;
-                    const fullWidth = field.type === 'radio' || field.type === 'file' || field.type === 'location';
+                    const fullWidth =
+                      field.type === 'radio' ||
+                      field.type === 'checkbox' ||
+                      field.type === 'textarea' ||
+                      field.type === 'datetime' ||
+                      field.type === 'rating' ||
+                      field.type === 'file' ||
+                      field.type === 'location';
+                    const isGroupInput =
+                      field.type === 'radio' ||
+                      field.type === 'checkbox' ||
+                      field.type === 'rating';
                     return (
                       <div key={field.id} className={fullWidth ? 'sm:col-span-2' : ''}>
-                        <label htmlFor={inputId} className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          {field.label}
+                        <label
+                          htmlFor={isGroupInput ? undefined : inputId}
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          {field.label || 'Field'}
                           {field.required && <span className="text-red-600 ml-0.5">*</span>}
                         </label>
 
-                        {field.type === 'dropdown' ? (
-                          <select
-                            id={inputId}
-                            value={val}
-                            onChange={(e) => {
-                              setPreviewValues((p) => ({ ...p, [field.id]: e.target.value }));
-                              setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
-                            }}
-                            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:outline-none focus:border-[var(--dept-accent)]"
-                          >
-                            <option value="">Select {field.label}…</option>
-                            {(field.options || ['Option 1', 'Option 2']).map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        ) : field.type === 'radio' ? (
-                          <div className="flex flex-wrap gap-2">
-                            {(field.options || ['A', 'B', 'C']).map((opt) => (
-                              <button
-                                key={opt}
-                                type="button"
-                                onClick={() => {
-                                  setPreviewValues((p) => ({ ...p, [field.id]: opt }));
-                                  setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
-                                }}
-                                className={`min-h-[40px] px-4 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${
-                                  val === opt
-                                    ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-primary)] text-[var(--brand-text-on-soft)]'
-                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                {opt}
-                              </button>
-                            ))}
-                          </div>
-                        ) : field.type === 'file' ? (
-                          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5 space-y-2">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-800 truncate">
-                                  {val || 'No file selected yet'}
-                                </p>
-                                <p className="text-[11px] text-slate-500">
-                                  Upload image, PDF, Word, or supporting document (max 8 MB)
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {val && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPreviewValues((p) => ({ ...p, [field.id]: '' }));
-                                      setPreviewAttachments((prev) => {
-                                        const next = { ...prev };
-                                        delete next[field.id];
-                                        return next;
-                                      });
-                                    }}
-                                    aria-label={`Clear file for ${field.label}`}
-                                    className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-red-600 flex items-center justify-center"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                                <label
-                                  htmlFor={inputId}
-                                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                                  {val ? 'Replace File' : 'Upload File'}
-                                  <input
-                                    id={inputId}
-                                    type="file"
-                                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt"
-                                    className="hidden"
-                                    onChange={async (e) => {
-                                      const file = e.target.files?.[0];
-                                      if (!file) return;
-                                      if (file.size > 8 * 1024 * 1024) {
-                                        onToast('File must be under 8 MB.', 'warning');
-                                        return;
-                                      }
-                                      const sizeKb = Math.max(1, Math.round(file.size / 1024));
-                                      setPreviewValues((p) => ({
-                                        ...p,
-                                        [field.id]: `${file.name} (${sizeKb} KB)`,
-                                      }));
-                                      setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
-                                      if (file.type.startsWith('image/')) {
-                                        try {
-                                          const compressed = await readAndCompressImage(file, 'document');
-                                          setPreviewAttachments((prev) => ({
-                                            ...prev,
-                                            [field.id]: compressed,
-                                          }));
-                                        } catch {
-                                          // Keep filename text cleanly
-                                        }
-                                      }
-                                    }}
-                                  />
-                                </label>
-                              </div>
-                            </div>
-                            {previewAttachments[field.id]?.dataUrl && (
-                              <img
-                                src={previewAttachments[field.id].dataUrl}
-                                alt={previewAttachments[field.id].name}
-                                className="w-20 h-20 rounded-lg object-cover border border-slate-200"
-                              />
-                            )}
-                          </div>
-                        ) : (
-                          <input
-                            id={inputId}
-                            type={
-                              field.type === 'number'
-                                ? 'number'
-                                : field.type === 'email'
-                                  ? 'email'
-                                  : field.type === 'date'
-                                    ? 'date'
-                                    : field.type === 'phone'
-                                      ? 'tel'
-                                      : 'text'
-                            }
-                            value={val}
-                            onChange={(e) => {
-                              setPreviewValues((p) => ({ ...p, [field.id]: e.target.value }));
-                              setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
-                            }}
-                            placeholder={
-                              field.placeholder ||
-                              (field.type === 'location'
-                                ? activeForm.venue || 'Enter room or hall name'
-                                : `Enter ${field.label.toLowerCase()}`)
-                            }
-                            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--dept-accent)]"
-                          />
-                        )}
+                        <DynamicFormFieldInput
+                          field={field}
+                          inputId={inputId}
+                          value={val}
+                          error={error}
+                          defaultVenue={activeForm.venue}
+                          attachment={previewAttachments[field.id]}
+                          onChange={(nextValue) => {
+                            setPreviewValues((p) => ({ ...p, [field.id]: nextValue }));
+                            setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
+                          }}
+                          onAttachmentChange={(att) => {
+                            setPreviewAttachments((prev) => {
+                              const next = { ...prev };
+                              if (att) {
+                                next[field.id] = att;
+                              } else {
+                                delete next[field.id];
+                              }
+                              return next;
+                            });
+                          }}
+                          onError={(msg) => onToast(msg, 'warning')}
+                        />
+
                         {error && <p className="mt-1 text-xs text-red-600 font-medium">{error}</p>}
                       </div>
                     );
                   })}
                 </div>
 
-                <div className="pt-2 flex items-center justify-end gap-3">
+                <div className="pt-2 grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
                       setPreviewValues({});
                       setPreviewErrors({});
                     }}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    className="min-h-[46px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 active:scale-[0.98] transition-all"
                   >
                     Reset
                   </button>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                    className="min-h-[46px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shadow-xs"
                   >
-                    <Send className="w-4 h-4" />
-                    Submit Candidate Entry
+                    <Send className="w-4 h-4 shrink-0" />
+                    <span>Submit Candidate Entry</span>
                   </button>
                 </div>
               </form>
@@ -979,25 +871,28 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     Full field-by-field record list with instant certificate preview and verification actions.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                   {onSyncCloud && (
                     <button
                       type="button"
                       onClick={onSyncCloud}
                       disabled={isSyncingCloud}
-                      className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                      {isSyncingCloud ? 'Syncing…' : 'Sync Live DB'}
+                      <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
+                      <span className="truncate">{isSyncingCloud ? 'Syncing…' : 'Sync Cloud'}</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => onOpenRecordsForForm(activeForm.id)}
-                    className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className={`${
+                      !onSyncCloud ? 'col-span-2 sm:col-span-1' : ''
+                    } min-h-[42px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all`}
                   >
-                    <ClipboardList className="w-3.5 h-3.5" />
-                    Manage &amp; Export in Records
+                    <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden truncate">Open Records</span>
+                    <span className="hidden sm:inline">Manage &amp; Export in Records</span>
                   </button>
                 </div>
               </div>
@@ -1278,7 +1173,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
               </div>
 
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-bold text-slate-900">
                     Form Fields (<span className="tabular-nums">{activeForm.fields.length}</span>)
                   </h3>
@@ -1286,117 +1181,270 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     type="button"
                     disabled={readOnly}
                     onClick={handleAddField}
-                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] hover:opacity-90 disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5"
+                    className="min-h-[42px] px-4 py-1.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs active:scale-[0.98] transition-all"
                   >
                     <Plus className="w-4 h-4" />
                     Add Field
                   </button>
                 </div>
 
-                {activeForm.fields.map((field, index) => (
-                  <div
-                    key={field.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
-                  >
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                      <div className="sm:col-span-5">
-                        <input
-                          type="text"
-                          value={field.label}
-                          placeholder="Enter field label (e.g., Full Name, Upload CV)…"
-                          aria-label={`Field ${index + 1} label`}
-                          onChange={(e) => handleUpdateField(field.id, { label: e.target.value })}
-                          className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 placeholder:text-slate-400"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <select
-                          value={field.type}
-                          aria-label={`Field ${index + 1} type`}
-                          onChange={(e) =>
-                            handleUpdateField(field.id, {
-                              type: e.target.value as FieldType,
-                              options:
-                                (e.target.value === 'dropdown' || e.target.value === 'radio') &&
-                                !field.options
-                                  ? ['Option 1', 'Option 2']
-                                  : field.options,
-                            })
-                          }
-                          className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
-                        >
-                          {FIELD_TYPES.map((ft) => (
-                            <option key={ft.value} value={ft.value}>
-                              {ft.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="sm:col-span-2 flex items-center gap-2">
-                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={field.required}
-                            onChange={(e) =>
-                              handleUpdateField(field.id, { required: e.target.checked })
-                            }
-                            className="w-4 h-4 accent-[var(--dept-accent)]"
-                          />
-                          Required
-                        </label>
-                      </div>
-                      <div className="sm:col-span-2 flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleMoveField(index, -1)}
-                          disabled={index === 0}
-                          aria-label={`Move ${field.label} up`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-30"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveField(index, 1)}
-                          disabled={index === activeForm.fields.length - 1}
-                          aria-label={`Move ${field.label} down`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 disabled:opacity-30"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveField(field.id)}
-                          aria-label={`Delete ${field.label}`}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 bg-white text-red-600 hover:bg-red-50"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
+                {activeForm.fields.map((field, index) => {
+                  const typeMeta = FIELD_TYPES.find((ft) => ft.value === field.type);
+                  const isOptionsType = isOptionBasedFieldType(field.type);
+                  const currentOptions =
+                    field.options && field.options.length > 0
+                      ? field.options
+                      : ['Option 1', 'Option 2'];
+                  const showPlaceholderInput =
+                    !isOptionsType &&
+                    field.type !== 'date' &&
+                    field.type !== 'time' &&
+                    field.type !== 'datetime' &&
+                    field.type !== 'rating' &&
+                    field.type !== 'file';
 
-                    {(field.type === 'dropdown' || field.type === 'radio') && (
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                          Choices (comma-separated)
-                        </label>
-                        <input
-                          type="text"
-                          value={(field.options || []).join(', ')}
-                          onChange={(e) =>
-                            handleUpdateField(field.id, {
-                              options: e.target.value
-                                .split(',')
-                                .map((s) => s.trim())
-                                .filter(Boolean),
-                            })
-                          }
-                          className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800"
-                        />
+                  const handleSetOptionValue = (optIdx: number, nextText: string) => {
+                    const nextOpts = [...currentOptions];
+                    nextOpts[optIdx] = nextText;
+                    handleUpdateField(field.id, { options: nextOpts });
+                  };
+
+                  const handleAddOptionBlank = () => {
+                    if (currentOptions.length >= 40) return;
+                    const nextOpts = [...currentOptions, `Option ${currentOptions.length + 1}`];
+                    handleUpdateField(field.id, { options: nextOpts });
+                  };
+
+                  const handleRemoveOptionAt = (optIdx: number) => {
+                    if (currentOptions.length <= 1) return;
+                    const nextOpts = currentOptions.filter((_, idx) => idx !== optIdx);
+                    handleUpdateField(field.id, { options: nextOpts });
+                  };
+
+                  const handleDecreaseLastOption = () => {
+                    if (currentOptions.length <= 1) return;
+                    handleUpdateField(field.id, {
+                      options: currentOptions.slice(0, currentOptions.length - 1),
+                    });
+                  };
+
+                  return (
+                    <div
+                      key={field.id}
+                      data-testid={`schema-field-card-${index}`}
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                        <div className="sm:col-span-5">
+                          <input
+                            type="text"
+                            value={field.label}
+                            disabled={readOnly}
+                            placeholder="Enter field label (e.g., Full Name, WhatsApp)…"
+                            aria-label={`Field ${index + 1} label`}
+                            onChange={(e) => handleUpdateField(field.id, { label: e.target.value })}
+                            className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 placeholder:text-slate-400"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <select
+                            value={field.type}
+                            disabled={readOnly}
+                            aria-label={`Field ${index + 1} type`}
+                            onChange={(e) => {
+                              const nextType = e.target.value as FieldType;
+                              handleUpdateField(field.id, {
+                                type: nextType,
+                                options:
+                                  isOptionBasedFieldType(nextType) &&
+                                  (!field.options || field.options.length === 0)
+                                    ? ['Option 1', 'Option 2']
+                                    : field.options,
+                              });
+                            }}
+                            className="w-full min-h-[42px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                          >
+                            {FIELD_TYPES.map((ft) => (
+                              <option key={ft.value} value={ft.value}>
+                                {ft.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-4 flex items-center justify-between gap-2 pt-0.5 sm:pt-0">
+                          <label className="min-h-[40px] inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={readOnly}
+                              checked={field.required}
+                              onChange={(e) =>
+                                handleUpdateField(field.id, { required: e.target.checked })
+                              }
+                              className="w-4 h-4 accent-[var(--dept-accent)]"
+                            />
+                            Required
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleMoveField(index, -1)}
+                              disabled={readOnly || index === 0}
+                              aria-label={`Move ${field.label} up`}
+                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-30 active:scale-95 transition-all"
+                            >
+                              <ArrowUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleMoveField(index, 1)}
+                              disabled={readOnly || index === activeForm.fields.length - 1}
+                              aria-label={`Move ${field.label} down`}
+                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-30 active:scale-95 transition-all"
+                            >
+                              <ArrowDown className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={readOnly}
+                              onClick={() => handleRemoveField(field.id)}
+                              aria-label={`Delete ${field.label}`}
+                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 disabled:opacity-30 active:scale-95 transition-all"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                ))}
+
+                      {typeMeta?.hint && (
+                        <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand-primary)] shrink-0" />
+                          <span>
+                            <strong className="font-semibold text-slate-700">{typeMeta.label}:</strong>{' '}
+                            {typeMeta.hint}
+                          </span>
+                        </p>
+                      )}
+
+                      {showPlaceholderInput && (
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                            Placeholder / Hint Text (optional)
+                          </label>
+                          <input
+                            type="text"
+                            disabled={readOnly}
+                            value={field.placeholder || ''}
+                            onChange={(e) =>
+                              handleUpdateField(field.id, { placeholder: e.target.value })
+                            }
+                            placeholder={
+                              field.type === 'phone'
+                                ? 'e.g., +92 300 1234567'
+                                : field.type === 'email'
+                                  ? 'e.g., name@gmail.com'
+                                  : `Placeholder hint for ${field.label || 'this field'}…`
+                            }
+                            className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700 placeholder:text-slate-400"
+                          />
+                        </div>
+                      )}
+
+                      {isOptionsType && (
+                        <div className="rounded-xl border border-slate-200/90 bg-white p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              {field.type === 'dropdown'
+                                ? 'Dropdown Options'
+                                : field.type === 'checkbox'
+                                  ? 'Checkbox Options'
+                                  : 'Multiple Choice Options'}{' '}
+                              (<span className="font-mono-tabular">{currentOptions.length}</span>)
+                            </span>
+
+                            {/* Quick Option Count Stepper (- / +) */}
+                            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 border border-slate-200/80">
+                              <button
+                                type="button"
+                                disabled={readOnly || currentOptions.length <= 1}
+                                onClick={handleDecreaseLastOption}
+                                aria-label={`Decrease options for ${field.label}`}
+                                title="Remove last option blank"
+                                className="min-h-[32px] min-w-[32px] rounded-md bg-white hover:bg-slate-50 disabled:opacity-35 text-slate-700 flex items-center justify-center shadow-2xs"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="px-2 text-[11px] font-mono-tabular font-bold text-slate-700">
+                                {currentOptions.length}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={readOnly || currentOptions.length >= 40}
+                                onClick={handleAddOptionBlank}
+                                aria-label={`Increase options for ${field.label}`}
+                                title="Add option blank"
+                                className="min-h-[32px] min-w-[32px] rounded-md bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-35 text-white flex items-center justify-center shadow-2xs"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            {currentOptions.map((opt, optIdx) => (
+                              <div key={`${field.id}-opt-${optIdx}`} className="flex items-center gap-2">
+                                <span className="w-6 h-6 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-mono-tabular font-semibold text-slate-500 flex items-center justify-center shrink-0">
+                                  {field.type === 'dropdown' ? (
+                                    `${optIdx + 1}`
+                                  ) : field.type === 'checkbox' ? (
+                                    <span className="w-3 h-3 rounded-[3px] border border-slate-400" />
+                                  ) : (
+                                    <span className="w-3 h-3 rounded-full border border-slate-400" />
+                                  )}
+                                </span>
+                                <input
+                                  type="text"
+                                  disabled={readOnly}
+                                  value={opt}
+                                  aria-label={`${field.label || 'Field'} option ${optIdx + 1}`}
+                                  placeholder={`Option ${optIdx + 1}`}
+                                  onChange={(e) => handleSetOptionValue(optIdx, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleAddOptionBlank();
+                                    }
+                                  }}
+                                  className="flex-1 min-w-0 min-h-[40px] rounded-lg border border-slate-200 bg-slate-50/40 focus:bg-white px-3 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={readOnly || currentOptions.length <= 1}
+                                  onClick={() => handleRemoveOptionAt(optIdx)}
+                                  aria-label={`Remove option ${optIdx + 1}`}
+                                  className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-red-600 hover:border-red-200 hover:bg-red-50 disabled:opacity-30 flex items-center justify-center shrink-0 transition-colors"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={readOnly || currentOptions.length >= 40}
+                            onClick={handleAddOptionBlank}
+                            data-testid={`add-option-btn-${index}`}
+                            className="w-full sm:w-auto min-h-[38px] px-3.5 rounded-xl border border-dashed border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 hover:bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add Option
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="pt-4 border-t border-slate-100 flex justify-end">
@@ -1404,9 +1452,9 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   type="button"
                   disabled={readOnly}
                   onClick={() => setConfirmDeleteOpen(true)}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-40 inline-flex items-center gap-1.5"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-red-200 bg-red-50/40 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-40 inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-4 h-4" />
                   Delete This Form
                 </button>
               </div>

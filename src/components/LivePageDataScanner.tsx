@@ -301,7 +301,13 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
           )}
 
           {/* Camera Viewport / Preview */}
-          <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-[4/3] flex items-center justify-center border border-slate-200">
+          <div
+            className={`relative rounded-2xl overflow-hidden aspect-[4/3] flex items-center justify-center border transition-colors ${
+              cameraActive || capturedPreview
+                ? 'bg-slate-900 border-sky-200/80'
+                : 'bg-luminous-banner border-sky-200/90 shadow-inner'
+            }`}
+          >
             {cameraActive ? (
               <>
                 <video
@@ -326,14 +332,18 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                 className="w-full h-full object-contain bg-slate-950"
               />
             ) : (
-              <div className="text-center p-6 space-y-2">
-                <Camera className="w-10 h-10 text-slate-400 mx-auto" />
-                <p className="text-xs font-semibold text-slate-200">
-                  Camera Ready for Live Page Scan
-                </p>
-                <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                  Start the live camera to scan physical pages directly, or upload a page photo from your device.
-                </p>
+              <div className="text-center p-6 space-y-3 max-w-sm">
+                <div className="w-14 h-14 rounded-2xl bg-white border border-sky-200/90 text-[var(--brand-primary)] shadow-sm flex items-center justify-center mx-auto">
+                  <Camera className="w-7 h-7" />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900">
+                    Camera Ready for Live Page Scan
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                    Start the live camera to scan physical pages directly, or upload a page photo from your device.
+                  </p>
+                </div>
               </div>
             )}
 
@@ -361,18 +371,18 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                 type="button"
                 disabled={scanning}
                 onClick={() => void startCamera(facingMode)}
-                className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs active:scale-[0.99] transition-all"
               >
                 <Camera className="w-4 h-4" />
                 {pagesScanned > 0 ? 'Start Camera to Scan Next Page' : 'Start Live Page Camera'}
               </button>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   disabled={scanning}
                   onClick={() => void handleCaptureFromCamera()}
-                  className="sm:col-span-2 min-h-[46px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm"
+                  className="col-span-2 min-h-[46px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all"
                 >
                   <ScanText className="w-4 h-4" />
                   {scanning
@@ -389,7 +399,7 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                     setFacingMode(next);
                     void startCamera(next);
                   }}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
+                  className="min-h-[42px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Switch Camera
@@ -397,7 +407,7 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="min-h-[40px] px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center justify-center gap-1.5"
+                  className="min-h-[42px] px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <StopCircle className="w-3.5 h-3.5" />
                   Stop Camera
@@ -416,9 +426,9 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
               type="button"
               disabled={scanning}
               onClick={() => uploadInputRef.current?.click()}
-              className="w-full min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
+              className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
             >
-              <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+              <Upload className="w-4 h-4 text-[var(--brand-primary)]" />
               {pagesScanned > 0
                 ? 'Upload Next Page Image / Screenshot'
                 : 'Upload Image, Photo or Screenshot'}
@@ -446,7 +456,7 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                   setCapturedPreview(null);
                   setPagesScanned(0);
                 }}
-                className="min-h-[34px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
               >
                 Clear Scan
               </button>
@@ -468,11 +478,11 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Save Destination
                   </label>
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                  <div className="grid grid-cols-2 items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
                     <button
                       type="button"
                       onClick={() => setDestinationMode('new')}
-                      className={`flex-1 min-h-[34px] px-2 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
                         destinationMode === 'new'
                           ? 'bg-white text-slate-900 shadow-xs'
                           : 'text-slate-600'
@@ -484,7 +494,7 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                       type="button"
                       disabled={forms.length === 0}
                       onClick={() => setDestinationMode('existing')}
-                      className={`flex-1 min-h-[34px] px-2 rounded-lg text-xs font-semibold whitespace-nowrap disabled:opacity-40 ${
+                      className={`min-h-[38px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap disabled:opacity-40 ${
                         destinationMode === 'existing'
                           ? 'bg-white text-slate-900 shadow-xs'
                           : 'text-slate-600'
@@ -532,27 +542,27 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
               </div>
 
               {/* Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
                 <span className="font-mono-tabular">
                   {pagesScanned} page{pagesScanned === 1 ? '' : 's'} scanned · {dataset.columns.length}{' '}
                   columns · {dataset.rows.length} rows
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={addColumn}
-                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
+                    className="min-h-[38px] sm:min-h-[34px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Column
+                    Add Column
                   </button>
                   <button
                     type="button"
                     onClick={addRow}
-                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
+                    className="min-h-[38px] sm:min-h-[34px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Row
+                    Add Row
                   </button>
                 </div>
               </div>
@@ -640,11 +650,11 @@ export const LivePageDataScanner: React.FC<LivePageDataScannerProps> = ({
                 </table>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
                   onClick={handleSaveScannedTable}
-                  className="min-h-[44px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs"
+                  className="w-full sm:w-auto min-h-[46px] sm:min-h-[44px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {destinationMode === 'new'

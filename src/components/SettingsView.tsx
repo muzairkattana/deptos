@@ -41,6 +41,8 @@ import {
   type BiometricSupportInfo,
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
+import { AppDeviceInstallCard } from './PWAInstallUI';
+import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface SettingsViewProps {
   settings: DeptSettings;
@@ -307,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             onClick={onLockNow}
             data-testid="settings-header-lock-now"
-            className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto active:scale-95 transition-all"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-all"
           >
             <Lock className="w-3.5 h-3.5" />
             Lock App Now
@@ -359,8 +361,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+              <label className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform shadow-2xs">
                 <Upload className="w-3.5 h-3.5" />
                 {isExtractingColor ? 'Syncing…' : 'Upload University Logo'}
                 <input
@@ -375,7 +377,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleSaveLogoToPhone('university')}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                 Save to Phone
@@ -391,7 +393,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   });
                   onToast('Restored default University emblem.', 'info');
                 }}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 sm:border-transparent bg-white/80 sm:bg-transparent text-xs font-semibold sm:font-medium text-slate-600 hover:text-slate-900 disabled:opacity-40 inline-flex items-center justify-center gap-1.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset
@@ -418,8 +420,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all shadow-2xs">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+              <label className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all shadow-2xs">
                 <Upload className="w-3.5 h-3.5" />
                 Upload Department Logo
                 <input
@@ -434,7 +436,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleSaveLogoToPhone('department')}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                 Save to Phone
@@ -448,7 +450,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   });
                   onToast('Restored default Department crest.', 'info');
                 }}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
+                className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 sm:border-transparent bg-white/80 sm:bg-transparent text-xs font-semibold sm:font-medium text-slate-600 hover:text-slate-900 disabled:opacity-40 inline-flex items-center justify-center gap-1.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Reset
@@ -508,7 +510,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             {ACCENT_PRESETS.map((preset) => (
               <button
                 key={preset.hex}
@@ -520,14 +522,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     accentColor: preset.hex,
                   })
                 }
-                className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 ${
+                className={`min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center sm:justify-start gap-2 ${
                   palette.primary.toLowerCase() === preset.hex.toLowerCase()
                     ? 'border-slate-900 bg-white text-slate-900 shadow-2xs'
-                    : 'border-slate-200 bg-white/70 text-slate-700 hover:bg-white'
+                    : 'border-slate-200 bg-white/80 text-slate-700 hover:bg-white'
                 }`}
               >
-                <span className="w-3 h-3 rounded-full" style={{ backgroundColor: preset.hex }} />
-                {preset.name}
+                <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: preset.hex }} />
+                <span className="truncate">{preset.name}</span>
               </button>
             ))}
           </div>
@@ -701,8 +703,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <p className="text-[11px] text-slate-500 truncate">Shown on PDFs &amp; Certificates</p>
               </div>
             </div>
-            <label className="min-h-[36px] px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0">
-              <Upload className="w-3.5 h-3.5" />
+            <label className="min-h-[42px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+              <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
               Upload
               <input
                 type="file"
@@ -732,8 +734,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <p className="text-[11px] text-slate-500 truncate">PNG with transparent bg ideal</p>
               </div>
             </div>
-            <label className="min-h-[36px] px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0">
-              <Upload className="w-3.5 h-3.5" />
+            <label className="min-h-[42px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+              <Upload className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
               Upload
               <input
                 type="file"
@@ -965,12 +967,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className={`grid ${pinConfigured ? 'grid-cols-2' : 'grid-cols-1'} sm:flex sm:flex-wrap items-center gap-2`}>
                 <button
                   type="submit"
                   disabled={savingPin || newPin.length < 4 || confirmPin.length < 4}
                   data-testid="save-pin-btn"
-                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-2xs"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   {savingPin ? 'Saving…' : pinConfigured ? 'Update PIN' : 'Save PIN & Enable'}
@@ -980,7 +982,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={handleRemovePin}
                     data-testid="remove-pin-btn"
-                    className="min-h-[38px] px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600"
+                    className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center justify-center"
                   >
                     Remove PIN
                   </button>
@@ -1045,14 +1047,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className={`grid ${biometricEnrolled ? 'grid-cols-2' : 'grid-cols-1'} sm:flex sm:flex-wrap items-center gap-2`}>
               {!biometricEnrolled ? (
                 <button
                   type="button"
                   disabled={enrollingBiometric || !biometricSupport.supported}
                   onClick={handleEnrollBiometric}
                   data-testid="enroll-biometric-btn"
-                  className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors"
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
                 >
                   <Fingerprint className="w-3.5 h-3.5" />
                   {enrollingBiometric ? 'Waiting for Sensor…' : 'Set Up Fingerprint / Biometric'}
@@ -1063,7 +1065,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     disabled={testingBiometric}
                     onClick={handleTestBiometric}
-                    className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                    className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
                   >
                     <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                     {testingBiometric ? 'Scanning…' : 'Test Fingerprint'}
@@ -1071,7 +1073,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRemoveBiometric}
-                    className="min-h-[38px] px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600"
+                    className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center justify-center"
                   >
                     Remove
                   </button>
@@ -1132,18 +1134,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="text-base font-bold text-slate-900">5. Data &amp; IndexedDB Backup</h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex items-center gap-2.5">
           <button
             type="button"
             onClick={onExportBackup}
-            className="min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+            className="min-h-[44px] sm:min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 text-[var(--brand-primary)]" />
             Export Full JSON Backup
           </button>
 
-          <label className="min-h-[42px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer">
-            <Upload className="w-4 h-4" />
+          <label className="min-h-[44px] sm:min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2 cursor-pointer">
+            <Upload className="w-4 h-4 text-[var(--brand-primary)]" />
             Import Backup JSON
             <input
               type="file"
@@ -1180,13 +1182,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <p className="text-xs font-semibold text-slate-700 mb-1.5">Table Row Density</p>
-            <div className="inline-flex p-1 rounded-xl bg-slate-100">
+            <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto p-1 rounded-xl bg-slate-100">
               {(['comfortable', 'compact'] as const).map((density) => (
                 <button
                   key={density}
                   type="button"
                   onClick={() => onUpdateSettings({ tableDensity: density })}
-                  className={`min-h-[36px] px-4 rounded-lg text-xs font-semibold capitalize ${
+                  className={`min-h-[42px] sm:min-h-[36px] px-4 rounded-lg text-xs font-semibold capitalize ${
                     settings.tableDensity === density
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600'
@@ -1216,6 +1218,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 7. Install Mobile App & Offline Readiness */}
+      <AppDeviceInstallCard
+        appShortName={appShortName}
+        universityName={settings.universityName}
+        departmentName={settings.departmentName}
+        logoUrl={universityLogoUrl || DEFAULT_UNIVERSITY_LOGO_PATH}
+        onToast={onToast}
+      />
+
+      {/* Studio Attribution & Direct WhatsApp Support */}
+      <StudioCreditBadge variant="card" context="system" />
     </div>
   );
 };

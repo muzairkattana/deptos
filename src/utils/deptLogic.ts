@@ -9,6 +9,7 @@ import type {
   FormRecord,
   TabId,
 } from '../types';
+import { validateFieldValue } from './formFieldValidation';
 
 export interface DuplicateGroup {
   key: string;
@@ -90,16 +91,9 @@ export function validateRecordInput(
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const field of form.fields) {
-    const val = (data[field.id] ?? '').trim();
-    if (field.required && !val) {
-      errors[field.id] = `${field.label} is required.`;
-      continue;
-    }
-    if (val && field.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
-      errors[field.id] = 'Enter a valid email address.';
-    }
-    if (val && field.type === 'number' && Number.isNaN(Number(val))) {
-      errors[field.id] = 'Enter a valid number.';
+    const fieldError = validateFieldValue(field, data[field.id]);
+    if (fieldError) {
+      errors[field.id] = fieldError;
     }
   }
   return errors;

@@ -26,6 +26,7 @@ import type {
   WorkspaceRole,
 } from '../types';
 import { computeDepartmentStats } from '../utils/deptLogic';
+import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface HomeViewProps {
   forms: DeptForm[];
@@ -557,6 +558,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           </section>
         </div>
       </div>
+
+      <StudioCreditBadge variant="card" context="system" />
     </div>
   );
 };

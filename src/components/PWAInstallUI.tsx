@@ -315,7 +315,7 @@ export const MobileInstallModal: React.FC<MobileInstallModalProps> = ({
                     Scan with Phone Camera to Install Full-Screen App
                   </p>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Browser previews inside AI Studio hide the native install popup. Open this link directly in <strong>Chrome (Android)</strong> or <strong>Safari (iPhone)</strong> to install <strong>{appShortName}</strong> onto your home screen with no browser bar.
+                    Embedded browser previews hide the native install popup. Open this link directly in <strong>Chrome (Android)</strong> or <strong>Safari (iPhone)</strong> to install <strong>{appShortName}</strong> onto your home screen with full offline support and no browser bar.
                   </p>
                   <button
                     type="button"
@@ -384,9 +384,9 @@ export const MobileInstallModal: React.FC<MobileInstallModalProps> = ({
           ) : (
             <div className="space-y-4 text-xs text-slate-700">
               <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 text-amber-950 leading-relaxed">
-                <p className="font-bold">Why AI Studio shows &ldquo;Publish on Cloud&rdquo; instead of an .APK file:</p>
+                <p className="font-bold">How to package an installable Android .APK:</p>
                 <p className="mt-1 text-[11px]">
-                  This AI Studio workspace runs a web runtime and does not include the Android/Flutter SDK compiler. To generate a real installable <strong>.apk</strong> file for Android phones, use either option below:
+                  This web app installs instantly to Android &amp; iOS home screens with full offline support. If you also need a standalone <strong>.apk</strong> file for Android phones, use either option below:
                 </p>
               </div>
 
@@ -476,7 +476,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
     <>
       <div
         data-testid="pwa-install-banner"
-        className="mx-4 sm:mx-6 mt-3 rounded-2xl bg-white border border-[var(--brand-border)] shadow-xs px-3.5 py-2.5 flex items-center justify-between gap-3"
+        className="mx-3 sm:mx-6 mt-2.5 rounded-2xl bg-white border border-[var(--brand-border)] shadow-xs px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-white border border-[var(--brand-border)] p-1 shrink-0 shadow-2xs">
@@ -486,21 +486,21 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
               className="w-full h-full object-contain rounded-lg"
             />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-slate-900 truncate">
               Install {appShortName} Mobile App
             </p>
-            <p className="text-[11px] text-slate-500 truncate">
-              Full-screen phone app, offline support &amp; Android APK starter
+            <p className="text-[11px] text-slate-500 leading-snug line-clamp-2 sm:truncate">
+              Full-screen phone app with complete offline access after install
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
           <button
             type="button"
             data-testid="banner-install-app-btn"
             onClick={handleInstallClick}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-transform whitespace-nowrap"
+            className="flex-1 sm:flex-none min-h-[40px] sm:min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Install App
@@ -516,7 +516,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
               }
             }}
             aria-label="Dismiss install banner"
-            className="min-h-[38px] min-w-[38px] rounded-xl text-slate-400 hover:bg-slate-100 flex items-center justify-center"
+            className="min-h-[40px] min-w-[40px] sm:min-h-[38px] sm:min-w-[38px] rounded-xl text-slate-400 hover:bg-slate-100 flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -588,11 +588,11 @@ export const AppDeviceInstallCard: React.FC<AppDeviceInstallCardProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
           {isInstalled ? (
             <span
               data-testid="installed-standalone-badge"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold whitespace-nowrap"
+              className="min-h-[42px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               Installed as Mobile App ✓
@@ -602,7 +602,7 @@ export const AppDeviceInstallCard: React.FC<AppDeviceInstallCardProps> = ({
               type="button"
               data-testid="install-app-phone-btn"
               onClick={handleInstallAction}
-              className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-95 transition-transform whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-95 transition-transform whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               Install {appShortName} on Phone
@@ -614,7 +614,7 @@ export const AppDeviceInstallCard: React.FC<AppDeviceInstallCardProps> = ({
               setModalDefaultTab('apk');
               setModalOpen(true);
             }}
-            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             <Code2 className="w-4 h-4 text-[var(--brand-primary)]" />
             Android APK / Flutter
@@ -694,7 +694,7 @@ export const OfflineIndicator: React.FC = () => {
       className="fixed bottom-[92px] lg:bottom-6 left-4 z-40 rounded-xl bg-amber-950 text-amber-50 border border-amber-800 px-3.5 py-2 shadow-lg flex items-center gap-2 text-xs font-semibold"
     >
       <WifiOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-      Offline Mode — Saved Locally in IndexedDB
+      Offline Mode — Full App Ready Locally (Auto-Syncs Online)
     </div>
   );
 };

@@ -1110,7 +1110,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   onClick={handleToggleScanner}
                   disabled={!activeForm}
                   data-testid="toggle-qr-scanner-btn"
-                  className={`flex-1 min-h-[44px] px-4 py-2.5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 ${
+                  className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 ${
                     scannerActive
                       ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
                       : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white shadow-xs'
@@ -1118,12 +1118,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 >
                   {scannerActive ? (
                     <>
-                      <CameraOff className="w-4 h-4" />
+                      <CameraOff className="w-4 h-4 shrink-0" />
                       <span>Stop QR Scanner</span>
                     </>
                   ) : (
                     <>
-                      <Camera className="w-4 h-4" />
+                      <Camera className="w-4 h-4 shrink-0" />
                       <span>{cameraStarting ? 'Starting Camera…' : 'Start QR Scanner'}</span>
                     </>
                   )}
@@ -1143,9 +1143,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   disabled={!activeForm}
                   aria-label="Scan QR from image file"
                   title="Scan a QR badge screenshot or photo"
-                  className="min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all disabled:opacity-50 shrink-0"
                 >
-                  <ImageUp className="w-4 h-4" />
+                  <ImageUp className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+                  <span className="sm:hidden">Image</span>
                   <span className="hidden sm:inline">Upload QR</span>
                 </button>
               </div>
@@ -1170,12 +1171,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     onChange={(e) => setManualCodeInput(e.target.value)}
                     placeholder="Paste verification code, URL, or Reg No..."
                     disabled={!activeForm}
-                    className="flex-1 min-w-0 min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
+                    className="flex-1 min-w-0 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
                   />
                   <button
                     type="submit"
                     disabled={!activeForm || !manualCodeInput.trim()}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-all active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-all active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
                   >
                     Check In
                   </button>
@@ -1269,45 +1270,47 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               {formRecords.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid grid-cols-[1fr_auto] sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
                   {!confirmResetOpen ? (
                     <>
                       <button
                         type="button"
                         onClick={handleMarkAllPresent}
                         disabled={stats.absent === 0}
-                        className="min-h-[36px] px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                        className="min-h-[42px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl sm:rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                       >
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5 shrink-0" />
                         <span>Mark All Present</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmResetOpen(true)}
                         disabled={stats.present === 0}
-                        className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                        className="min-h-[42px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl sm:rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                         <span>Reset</span>
                       </button>
                     </>
                   ) : (
-                    <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
-                      <span className="text-xs font-medium text-rose-800">Reset all?</span>
-                      <button
-                        type="button"
-                        onClick={handleResetAllAttendance}
-                        className="px-2 py-1 rounded-md bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmResetOpen(false)}
-                        className="px-2 py-1 rounded-md text-slate-600 hover:text-slate-900 text-xs font-medium"
-                      >
-                        Cancel
-                      </button>
+                    <div className="col-span-2 flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                      <span className="text-xs font-semibold text-rose-800">Reset all?</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleResetAllAttendance}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetOpen(false)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-slate-900 text-xs font-medium"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1324,14 +1327,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search name, reg no, phone, email, or code..."
-                  className="w-full min-h-[40px] pl-9 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
+                  className="w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label="Clear participant search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1344,7 +1347,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   aria-label="Sort participant list"
                   value={sortMode}
                   onChange={(e) => setSortMode(e.target.value as RosterSortMode)}
-                  className="w-full sm:w-auto min-h-[40px] pl-8 pr-7 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
+                  className="w-full sm:w-auto min-h-[42px] pl-8 pr-7 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
                 >
                   <option value="default">Sort: Default</option>
                   <option value="name">Sort: Name (A–Z)</option>
@@ -1358,7 +1361,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             <div
               role="group"
               aria-label="Filter participants by attendance status"
-              className="grid grid-cols-3 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1"
+              className="grid grid-cols-3 sm:inline-flex rounded-xl bg-slate-100 p-1 gap-1 w-full sm:w-auto"
             >
               {(
                 [
@@ -1374,7 +1377,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setAttendanceFilter(opt.id)}
-                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+                    className={`min-h-[40px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
                       active
                         ? 'bg-white text-slate-900 shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1498,7 +1501,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           isPresent ? `Mark ${name} Absent` : `Mark ${name} Present`
                         }
                         aria-pressed={isPresent}
-                        className={`w-full sm:w-auto min-h-[40px] sm:min-w-[124px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.98] ${
+                        className={`w-full sm:w-auto min-h-[44px] sm:min-h-[40px] sm:min-w-[124px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.98] ${
                           isPresent
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
                             : 'bg-white border border-slate-300 text-slate-700 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/60'

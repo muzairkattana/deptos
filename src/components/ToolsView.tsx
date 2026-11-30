@@ -323,7 +323,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   });
                   setContactFormOpen(true);
                 }}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[var(--dept-accent)] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-[var(--dept-accent)] hover:opacity-95 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs active:scale-[0.99] transition-all"
               >
                 <Plus className="w-4 h-4" />
                 Add Contact
@@ -362,13 +362,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 overflow-hidden">
               <span className="font-semibold text-slate-700 shrink-0">Quick Share Form:</span>
               <select
                 aria-label="Form to attach to WhatsApp or email dispatch"
                 value={dispatchFormId}
                 onChange={(e) => setDispatchFormId(e.target.value)}
-                className="flex-1 bg-transparent font-medium text-slate-900 focus:outline-none"
+                className="w-full sm:flex-1 min-w-0 min-h-[36px] sm:min-h-0 bg-white sm:bg-transparent border border-slate-200 sm:border-0 rounded-lg sm:rounded-none px-2.5 sm:px-0 font-medium text-slate-900 focus:outline-none truncate"
               >
                 {forms.map((f) => (
                   <option key={f.id} value={f.id}>
@@ -436,13 +436,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-1.5 w-full sm:w-auto shrink-0">
                         <a
                           href={directWaHref || waHref}
                           target="_blank"
                           rel="noopener noreferrer"
                           title={directWaHref ? `Open WhatsApp chat with ${c.name}` : 'Share form on WhatsApp'}
-                          className="min-h-[38px] px-3 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1"
+                          className={`min-h-[40px] sm:min-h-[38px] px-3 rounded-xl sm:rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] border border-[var(--brand-border)] hover:opacity-90 text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                            !c.email ? 'col-span-2 sm:col-span-1' : ''
+                          }`}
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           WhatsApp
@@ -451,7 +453,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           <a
                             href={directMailHref || mailHref}
                             title={`Send email to ${c.email}`}
-                            className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1"
+                            className="min-h-[40px] sm:min-h-[38px] px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
                           >
                             <Mail className="w-3.5 h-3.5" />
                             Email
@@ -473,7 +475,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                             });
                             setContactFormOpen(true);
                           }}
-                          className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          className="min-h-[40px] sm:min-h-[38px] px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center"
                         >
                           Edit
                         </button>
@@ -481,9 +483,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                           type="button"
                           onClick={() => onDeleteContact(c.id)}
                           aria-label={`Delete contact ${c.name}`}
-                          className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                          className="min-h-[40px] sm:min-h-[38px] sm:min-w-[38px] px-3 sm:px-0 inline-flex items-center justify-center gap-1.5 rounded-xl sm:rounded-lg border border-red-200/80 sm:border-transparent bg-red-50/70 sm:bg-transparent text-xs font-semibold text-red-600 hover:bg-red-50"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                          <span className="sm:hidden">Delete</span>
                         </button>
                       </div>
                     </div>
@@ -514,18 +517,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyBroadcastLink}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs"
                 >
-                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                  {copiedLink ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
                   {copiedLink ? 'Link Copied' : 'Copy Live Form Link'}
                 </button>
 
                 <button
                   type="button"
                   onClick={handleCopyAnnouncement}
-                  className="w-full min-h-[40px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-2"
                 >
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-4 h-4" />
                   Copy Announcement Text
                 </button>
 
@@ -533,9 +536,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   href={`https://wa.me/?text=${encodeURIComponent(quickDispatchText)}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full min-h-[40px] px-4 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:opacity-90 text-xs font-semibold inline-flex items-center justify-center gap-2"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
+                  <Share2 className="w-4 h-4" />
                   Share on WhatsApp
                 </a>
               </div>
@@ -689,7 +692,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 />
               </div>
               <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100">
+                <div className="grid grid-cols-3 sm:inline-flex flex-1 sm:flex-none items-center gap-1 p-1 rounded-xl bg-slate-100">
                   {(
                     [
                       { id: 'all', label: 'All' },
@@ -701,7 +704,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => setNoteFilter(tab.id)}
-                      className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      className={`min-h-[38px] sm:min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                         noteFilter === tab.id
                           ? 'bg-white text-slate-900 shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -759,22 +762,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                               onClick={() => onUpdateNote({ ...note, pinned: !note.pinned })}
                               aria-label={note.pinned ? `Unpin ${note.title}` : `Pin ${note.title}`}
                               title={note.pinned ? 'Unpin note' : 'Pin to top'}
-                              className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-colors ${
+                              className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors ${
                                 note.pinned
                                   ? 'bg-slate-900 text-white'
                                   : 'text-slate-500 hover:bg-white/80 hover:text-slate-900'
                               }`}
                             >
-                              <PinIcon className="w-3.5 h-3.5" />
+                              <PinIcon className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
                               onClick={() => onDeleteNote(note.id)}
                               aria-label={`Delete note ${note.title}`}
                               title="Delete note"
-                              className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-red-600 hover:bg-white/80 transition-colors"
+                              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-red-600 hover:bg-white/80 transition-colors"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -930,17 +933,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="grid grid-cols-2 sm:flex sm:justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setContactFormOpen(false)}
-                className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700"
+                className="min-h-[44px] sm:min-h-[42px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="min-h-[42px] px-5 rounded-xl bg-[var(--dept-accent)] text-white text-xs font-semibold"
+                className="min-h-[44px] sm:min-h-[42px] px-5 rounded-xl bg-[var(--dept-accent)] hover:opacity-95 text-white text-xs font-semibold shadow-xs"
               >
                 Save Contact
               </button>

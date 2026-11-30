@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
+import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface SignInGateProps {
   settings: DeptSettings;
@@ -478,10 +479,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             </form>
           </div>
 
-          {/* Quiet Institutional Footer */}
-          <footer className="pt-3.5 border-t border-slate-200/70 flex items-center justify-between gap-3 text-[11.5px] text-slate-400 shrink-0">
-            <span className="whitespace-nowrap">Authorized personnel only</span>
-            <span className="truncate text-right">{settings.universityName}</span>
+          {/* Quiet Institutional Footer + UZAIR AI STUDIO Contact */}
+          <footer className="pt-3 border-t border-slate-200/70 space-y-2 text-[11.5px] text-slate-400 shrink-0">
+            <div className="flex items-center justify-between gap-3">
+              <span className="whitespace-nowrap">Authorized personnel only</span>
+              <span className="truncate text-right">{settings.universityName}</span>
+            </div>
+            <StudioCreditBadge variant="inline" context="system" />
           </footer>
         </main>
       </div>

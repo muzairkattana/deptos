@@ -719,11 +719,11 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
       {/* Bulk Action Bar */}
       {selectedIds.length > 0 && (
-        <div className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-slate-900 px-4 py-3 flex items-center justify-between gap-3">
+        <div className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-slate-900 p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
           <p className="text-xs font-medium text-slate-800">
             <span className="font-mono-tabular font-bold text-slate-950">{selectedIds.length}</span> record(s) selected
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               data-testid="bulk-bar-batch-export-btn"
@@ -731,10 +731,10 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 setBatchExportDocType('certificates');
                 setBatchExportOpen(true);
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <FileArchive className="w-3.5 h-3.5" />
-              Certs ZIP ({selectedIds.length})
+              <FileArchive className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Certs ZIP ({selectedIds.length})</span>
             </button>
             <button
               type="button"
@@ -743,25 +743,25 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 setBatchExportDocType('badges');
                 setBatchExportOpen(true);
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Badges ZIP ({selectedIds.length})
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Badges ZIP ({selectedIds.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds([])}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-white/70 transition-colors"
+              className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:text-slate-950 hover:bg-slate-50 inline-flex items-center justify-center transition-colors"
             >
               Clear
             </button>
             <button
               type="button"
               onClick={() => setDeleteTargetIds(selectedIds)}
-              className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete Selected
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Delete</span>
             </button>
           </div>
         </div>
@@ -1113,7 +1113,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       data-testid={`generate-qr-card-btn-${rec.id}`}
                       onClick={() => setQrModalRecordId(rec.id)}
                       aria-label={`Generate QR Code for ${primary}`}
-                      className="min-h-[38px] px-2.5 rounded-xl border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-xs font-semibold text-sky-900 hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-2.5 rounded-xl border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-xs font-semibold text-sky-900 hover:text-white inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
                     >
                       <QrCode className="w-3.5 h-3.5 shrink-0" />
                       <span>QR</span>
@@ -1122,7 +1122,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       type="button"
                       onClick={() => setCertPreviewRecordId(rec.id)}
                       aria-label={`Certificate for ${primary}`}
-                      className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-2.5 rounded-xl border border-slate-200 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
                     >
                       <Award className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                       <span>Cert</span>
@@ -1131,23 +1131,23 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       type="button"
                       onClick={() => setDetailRecordId(rec.id)}
                       aria-label={`View details and QR pass for ${primary}`}
-                      className="min-h-[38px] px-2.5 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="min-h-[42px] px-2.5 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap"
                     >
                       <Eye className="w-3.5 h-3.5 shrink-0" />
                       <span>Pass</span>
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                    <span className="font-medium truncate">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                    <span className="text-[11px] font-medium truncate">
                       Cert: <strong className="font-semibold text-slate-700">{getEffectiveCertStatus(rec)}</strong>
                     </span>
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {!readOnly && (
                         <button
                           type="button"
                           onClick={() => openEditDrawer(rec)}
-                          className="text-slate-700 font-semibold hover:underline"
+                          className="min-h-[36px] px-2.5 rounded-lg text-slate-700 hover:bg-slate-100 text-xs font-semibold transition-colors"
                         >
                           Edit
                         </button>
@@ -1155,7 +1155,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setDetailRecordId(rec.id)}
-                        className="text-[var(--brand-text-on-soft)] font-semibold hover:underline"
+                        className="min-h-[36px] px-2.5 rounded-lg text-[var(--brand-text-on-soft)] hover:bg-[var(--brand-soft-bg)] text-xs font-semibold transition-colors"
                       >
                         Details
                       </button>
@@ -1163,7 +1163,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeleteTargetIds([rec.id])}
-                          className="text-red-600 font-semibold hover:underline"
+                          className="min-h-[36px] px-2.5 rounded-lg text-red-600 hover:bg-red-50 text-xs font-semibold transition-colors"
                         >
                           Delete
                         </button>
@@ -1181,9 +1181,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       {activeForm && visibleRecords.length > 0 && (
         <div
           data-testid="records-pagination-bar"
-          className="rounded-2xl bg-white border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600"
+          className="rounded-2xl bg-white border border-slate-200 p-3.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto">
             <span>
               Showing{' '}
               <strong className="font-mono-tabular text-slate-900">
@@ -1195,7 +1195,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               aria-label="Records per page"
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
-              className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-700"
+              className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700"
             >
               <option value={25}>25 / page</option>
               <option value={50}>50 / page</option>
@@ -1203,23 +1203,23 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700"
+              className="min-h-[40px] sm:min-h-[36px] px-3.5 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center justify-center"
             >
               Prev
             </button>
-            <span className="font-mono-tabular font-semibold text-slate-700 px-1">
+            <span className="font-mono-tabular font-semibold text-slate-700 px-2 text-center">
               {safePage} / {totalPages}
             </span>
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700"
+              className="min-h-[40px] sm:min-h-[36px] px-3.5 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700 inline-flex items-center justify-center"
             >
               Next
             </button>

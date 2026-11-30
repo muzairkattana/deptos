@@ -91,12 +91,18 @@ export interface LiveVerificationPassDoc {
 
 const VALID_FIELD_TYPES: FieldType[] = [
   'text',
+  'textarea',
   'number',
   'email',
   'phone',
   'dropdown',
   'radio',
+  'checkbox',
   'date',
+  'time',
+  'datetime',
+  'url',
+  'rating',
   'file',
   'location',
 ];

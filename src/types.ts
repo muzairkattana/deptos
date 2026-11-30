@@ -4,12 +4,18 @@ export type WorkspaceRole = 'Admin' | 'Coordinator' | 'Viewer';
 
 export type FieldType =
   | 'text'
+  | 'textarea'
   | 'number'
   | 'email'
   | 'phone'
   | 'dropdown'
   | 'radio'
+  | 'checkbox'
   | 'date'
+  | 'time'
+  | 'datetime'
+  | 'url'
+  | 'rating'
   | 'file'
   | 'location';
 

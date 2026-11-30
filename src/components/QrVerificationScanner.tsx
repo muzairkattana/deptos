@@ -435,14 +435,14 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
           )}
 
           {/* Camera Action Controls */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             {!cameraActive ? (
               <button
                 type="button"
                 data-testid="start-qr-camera-btn"
                 onClick={() => void startCamera(facingMode)}
                 disabled={cameraStarting}
-                className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                className="col-span-2 sm:col-span-1 min-h-[46px] sm:min-h-[44px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-xs active:scale-[0.99] transition-all"
               >
                 <Camera className="w-4 h-4" />
                 {cameraStarting ? 'Starting Camera…' : 'Start Camera Scanner'}
@@ -453,7 +453,7 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
                   type="button"
                   data-testid="stop-qr-camera-btn"
                   onClick={stopCamera}
-                  className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
                 >
                   <CameraOff className="w-4 h-4" />
                   Stop Camera
@@ -461,7 +461,7 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
                 <button
                   type="button"
                   onClick={handleSwitchCamera}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   Flip Camera
@@ -474,7 +474,7 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
               data-testid="scan-qr-image-btn"
               onClick={() => fileInputRef.current?.click()}
               disabled={decodingImage}
-              className="flex-1 sm:flex-none min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="col-span-2 sm:col-span-1 min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               <ImageIcon className="w-4 h-4 text-[var(--brand-primary)]" />
               {decodingImage ? 'Reading QR…' : 'Scan QR Image'}
@@ -525,9 +525,9 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
             <button
               type="submit"
               data-testid="manual-qr-verify-btn"
-              className="w-full min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs transition-colors"
+              className="w-full min-h-[46px] sm:min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs active:scale-[0.99] transition-all"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
+              <CheckCircle2 className="w-4 h-4" />
               Verify &amp; Open Record
             </button>
           </form>
@@ -588,10 +588,10 @@ export const QrVerificationScanner: React.FC<QrVerificationScannerProps> = ({
                         <button
                           type="button"
                           onClick={() => onNavigateToRecord(rec, entry.verificationCode)}
-                          className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-800 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
                         >
                           Open
-                          <ArrowUpRight className="w-3 h-3" />
+                          <ArrowUpRight className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </li>

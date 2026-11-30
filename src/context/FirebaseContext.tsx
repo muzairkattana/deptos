@@ -67,7 +67,16 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsubToken = subscribeWorkspaceToken((tok) => {
       setTokenState(tok);
     });
+    const offlineFallbackTimer =
+      typeof navigator !== 'undefined' && !navigator.onLine
+        ? window.setTimeout(() => {
+            setAuthReady(true);
+          }, 1200)
+        : null;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (offlineFallbackTimer !== null) {
+        window.clearTimeout(offlineFallbackTimer);
+      }
       setFirebaseUser(user);
       if (user) {
         const saved = saveRememberedGoogleAccount({
@@ -82,6 +91,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAuthReady(true);
     });
     return () => {
+      if (offlineFallbackTimer !== null) {
+        window.clearTimeout(offlineFallbackTimer);
+      }
       unsubToken();
       unsubAuth();
     };

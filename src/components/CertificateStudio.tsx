@@ -404,7 +404,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               Upload your PNG/JPG certificate artwork. Only the candidate&apos;s name is placed on top—automatically sized and matched to your certificate&apos;s primary text color (no QR code).
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             <input
               ref={fileInputRef}
               type="file"
@@ -416,9 +416,9 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               type="button"
               disabled={readOnly}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="w-4 h-4 shrink-0" />
               Upload Template (PNG/JPG)
             </button>
             {config.templateDataUrl && (
@@ -439,9 +439,9 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
                   });
                   onToast('Switched back to built-in branded certificate template.', 'info');
                 }}
-                className="min-h-[40px] px-3 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 Use Built-in Template
               </button>
             )}
@@ -515,29 +515,29 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
         {/* Canvas Preview (7 cols) */}
         <div className="xl:col-span-7 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setTestLongName((v) => !v)}
                 aria-pressed={testLongName}
-                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                   testLongName
                     ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-primary)] text-[var(--brand-text-on-soft)]'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                {testLongName ? 'Long Name Auto-Fit: ON' : 'Test Very Long Name'}
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{testLongName ? 'Long Name: ON' : 'Test Long Name'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowGuides((v) => !v)}
                 aria-pressed={showGuides}
-                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Eye className="w-3.5 h-3.5" />
-                {showGuides ? 'Hide Guides' : 'Show Guides'}
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>{showGuides ? 'Hide Guides' : 'Show Guides'}</span>
               </button>
             </div>
 
@@ -584,23 +584,23 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               <Move className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
               Click or drag on the canvas to position <strong>{activeField?.label}</strong>.
             </span>
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => handleDownloadSample('png')}
                 disabled={downloading !== null}
-                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5 shrink-0" />
                 {downloading === 'png' ? 'Rendering…' : 'Sample PNG'}
               </button>
               <button
                 type="button"
                 onClick={() => handleDownloadSample('pdf')}
                 disabled={downloading !== null}
-                className="min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5 shrink-0" />
                 {downloading === 'pdf' ? 'Rendering…' : 'Sample PDF'}
               </button>
             </div>
@@ -915,54 +915,54 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shrink-0">
+          <div className="grid grid-cols-2 sm:inline-flex rounded-xl border border-slate-200 bg-white p-1 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setBulkScope('all')}
               aria-pressed={bulkScope === 'all'}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
                 bulkScope === 'all'
                   ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-50'
               }`}
             >
-              All Participants ({formRecords.length})
+              All ({formRecords.length})
             </button>
             <button
               type="button"
               onClick={() => setBulkScope('verified')}
               aria-pressed={bulkScope === 'verified'}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
                 bulkScope === 'verified'
                   ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-50'
               }`}
             >
-              Verified Only ({verifiedFormRecords.length})
+              Verified ({verifiedFormRecords.length})
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pt-1">
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
             <input
               type="checkbox"
               checked={bulkNameOnly}
               onChange={(e) => setBulkNameOnly(e.target.checked)}
-              className="w-4 h-4 accent-[var(--brand-primary)]"
+              className="w-4 h-4 accent-[var(--brand-primary)] shrink-0"
             />
             Name Only on Blank Certificate (auto-fit &amp; primary ink color — nothing else added)
           </label>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               data-testid="bulk-download-pdf-btn"
               onClick={() => void handleBulkExportAll('pdf')}
               disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-4 h-4 shrink-0" />
               {bulkExporting === 'pdf'
                 ? 'Building PDF…'
                 : `Download All (${bulkTargetRecords.length}) · 1 PDF`}
@@ -972,9 +972,9 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               data-testid="bulk-download-zip-btn"
               onClick={() => void handleBulkExportAll('zip')}
               disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
             >
-              <Archive className="w-4 h-4" />
+              <Archive className="w-4 h-4 shrink-0" />
               {bulkExporting === 'zip'
                 ? 'Packing ZIP…'
                 : `Download All PNGs (${bulkTargetRecords.length}) · ZIP`}
@@ -984,9 +984,9 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
               data-testid="bulk-download-badges-zip-btn"
               onClick={() => void handleBulkExportAll('badges-zip')}
               disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[42px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
             >
-              <ShieldCheck className="w-4 h-4" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               {bulkExporting === 'badges-zip'
                 ? 'Packing Badges ZIP…'
                 : `Verification Badges (${bulkTargetRecords.length}) · ZIP`}

@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
-import loginCampusImage from '../assets/images/login_architectural_campus_1795975292899.jpg';
 
 interface SignInGateProps {
   settings: DeptSettings;
@@ -23,23 +22,98 @@ interface SignInGateProps {
   onClearError?: () => void;
 }
 
+const LOGIN_LOGO_IMAGE = '/assets/aistudio/small_logo_3a03b7a5.png';
+const LOGIN_CAMPUS_IMAGE = '/assets/aistudio/CS_BLOCK__2__df0dbb68.png';
+
 const SUITE_CAPABILITIES = [
   {
     index: '01',
-    title: 'Live Cloud Form Engine',
-    detail: 'Instant cross-device submissions synced directly to your workspace.',
+    title: 'Live Cloud Forms',
+    detail: 'Cross-device live sync',
   },
   {
     index: '02',
-    title: 'Multi-Table & Document Extraction',
-    detail: 'Separate event tables, universal file imports, and live page scanning.',
+    title: 'Smart Extraction',
+    detail: 'Tables & live page scan',
   },
   {
     index: '03',
-    title: 'Official Verification Passes',
-    detail: 'Automatic PNG & PDF badges with scannable QR authenticity codes.',
+    title: 'Verified Passes',
+    detail: 'QR PNG & PDF badges',
   },
 ];
+
+interface InstitutionalBrandLockupProps {
+  logoSrc: string;
+  appShortName: string;
+  departmentName: string;
+  universityName: string;
+  size?: 'compact' | 'desktop';
+}
+
+const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
+  logoSrc,
+  appShortName,
+  departmentName,
+  universityName,
+  size = 'desktop',
+}) => {
+  const isDesktop = size === 'desktop';
+  const showUniversityEyebrow =
+    Boolean(universityName?.trim()) &&
+    universityName.trim().toLowerCase() !== departmentName.trim().toLowerCase();
+
+  return (
+    <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+      {/* Pure Transparent Institutional Emblem (Zero Background) */}
+      <img
+        src={logoSrc}
+        alt={`${universityName || appShortName} emblem`}
+        referrerPolicy="no-referrer"
+        className={`bg-transparent object-contain shrink-0 select-none drop-shadow-[0_4px_14px_rgba(2,6,23,0.52)] ${
+          isDesktop ? 'w-[60px] h-[60px] xl:w-[66px] xl:h-[66px]' : 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
+        }`}
+      />
+
+      {/* Architectural Vertical Hairline Divider */}
+      <div
+        aria-hidden="true"
+        className={`w-px shrink-0 bg-gradient-to-b from-transparent via-white/45 to-transparent ${
+          isDesktop ? 'h-12' : 'h-10 sm:h-11'
+        }`}
+      />
+
+      {/* Editorial Institutional Wordmark Stack */}
+      <div className="min-w-0 flex-1">
+        {showUniversityEyebrow && (
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-sky-100/95 truncate leading-none mb-1.5 drop-shadow-[0_1px_4px_rgba(2,6,23,0.65)]">
+            {universityName}
+          </p>
+        )}
+        <p
+          className={`font-display font-extrabold tracking-[-0.03em] text-white truncate leading-none drop-shadow-[0_2px_12px_rgba(2,6,23,0.6)] ${
+            isDesktop ? 'text-[26px] xl:text-[29px]' : 'text-[21px] sm:text-[23px]'
+          }`}
+        >
+          {appShortName}
+        </p>
+        <div className="mt-1.5 flex items-center gap-2 min-w-0">
+          <span
+            aria-hidden="true"
+            className="w-4 h-[1.5px] bg-sky-300 shrink-0 shadow-[0_0_8px_rgba(125,211,252,0.7)]"
+          />
+          <p
+            className={`font-medium tracking-[0.015em] text-white/92 truncate leading-tight drop-shadow-[0_1px_5px_rgba(2,6,23,0.65)] ${
+              isDesktop ? 'text-[12.5px]' : 'text-[11.5px] sm:text-[12px]'
+            }`}
+          >
+            {departmentName || 'Department Administration'}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const SignInGate: React.FC<SignInGateProps> = ({
   settings,
@@ -56,6 +130,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [heroImageFailed, setHeroImageFailed] = useState(false);
+  const [logoSrc, setLogoSrc] = useState(LOGIN_LOGO_IMAGE);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,44 +165,43 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   return (
     <div
       data-testid="signin-gate-page"
-      className="min-h-screen w-full relative overflow-hidden bg-[#050B18] flex items-center justify-center p-0 sm:p-6 lg:p-10"
+      className="h-[100dvh] w-full relative overflow-hidden bg-[#061022] flex items-center justify-center p-0 sm:p-4 lg:p-6"
     >
-      {/* Full-Viewport Ambient Architectural Canvas (visible across all screen sizes) */}
+      {/* Full-Viewport Ambient Campus Backdrop */}
       {!heroImageFailed && (
         <img
-          src={loginCampusImage}
+          src={LOGIN_CAMPUS_IMAGE}
           alt=""
           aria-hidden="true"
           referrerPolicy="no-referrer"
           onError={() => setHeroImageFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-25 blur-2xl scale-110 select-none pointer-events-none"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-45 blur-xl scale-105 select-none pointer-events-none"
         />
       )}
       <div
         aria-hidden="true"
-        className="absolute inset-0 login-grid-pattern opacity-70 pointer-events-none"
+        className="absolute inset-0 login-grid-pattern opacity-45 pointer-events-none"
       />
       <div
         aria-hidden="true"
         className="absolute inset-0 pointer-events-none"
         style={{
           background:
-            'radial-gradient(960px 540px at 14% 12%, rgba(var(--brand-primary-rgb), 0.36), transparent 65%), radial-gradient(780px 480px at 88% 88%, rgba(14, 165, 233, 0.22), transparent 64%), linear-gradient(180deg, rgba(5, 11, 24, 0.72) 0%, rgba(5, 11, 24, 0.92) 100%)',
+            'radial-gradient(960px 540px at 14% 10%, rgba(var(--brand-primary-rgb), 0.32), transparent 64%), radial-gradient(780px 460px at 88% 90%, rgba(14, 165, 233, 0.2), transparent 64%), linear-gradient(160deg, rgba(5, 13, 29, 0.72) 0%, rgba(7, 17, 38, 0.78) 50%, rgba(4, 10, 22, 0.9) 100%)',
         }}
       />
 
-      {/* Sculpted Architectural Split-Stage Pavilion */}
-      <div className="relative z-10 w-full max-w-[1180px] min-h-screen sm:min-h-[680px] lg:min-h-[710px] sm:rounded-[32px] overflow-hidden border-0 sm:border sm:border-white/15 shadow-[0_36px_100px_-24px_rgba(2,6,23,0.85)] grid grid-cols-1 lg:grid-cols-12 bg-white">
-        {/* Left Architectural Visual Showcase (Desktop) */}
-        <aside className="hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#071024] text-white flex-col justify-between p-11 xl:p-14">
-          {/* Crisp Architectural Campus Atrium Photography */}
+      {/* Viewport-Locked Sculpted Architectural Split-Stage Pavilion */}
+      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1140px] lg:h-[min(656px,calc(100dvh-3rem))] xl:h-[min(684px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-white/15 shadow-[0_38px_100px_-22px_rgba(2,6,23,0.9)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
+        {/* Left Sunlit Campus Showcase (Desktop) */}
+        <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#08152C] text-white flex-col justify-between p-8 xl:p-10 min-h-0 h-full">
           {!heroImageFailed ? (
             <img
-              src={loginCampusImage}
-              alt={`${settings.universityName} architectural atrium`}
+              src={LOGIN_CAMPUS_IMAGE}
+              alt={`${settings.departmentName} campus building`}
               referrerPolicy="no-referrer"
               onError={() => setHeroImageFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01] select-none pointer-events-none"
+              className="absolute inset-0 w-full h-full object-cover object-[center_48%] select-none pointer-events-none"
             />
           ) : (
             <div
@@ -136,89 +210,84 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             />
           )}
 
-          {/* Luminous top architectural glaze + high-contrast lower scrim */}
+          {/* Surgical Top Edge Scrim (keeps sky, flag & building crystal clear) */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#050C1D]/96 via-[#08152E]/58 to-[#060F24]/50"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0"
+            className="absolute inset-x-0 top-0 h-[34%] pointer-events-none"
             style={{
               background:
-                'radial-gradient(560px 360px at 8% 6%, rgba(var(--brand-primary-rgb), 0.34), transparent 72%)',
+                'linear-gradient(180deg, rgba(4, 12, 30, 0.84) 0%, rgba(6, 18, 42, 0.48) 58%, rgba(6, 18, 42, 0) 100%)',
             }}
           />
 
-          {/* Top Institutional Crest Lockup */}
-          <div className="relative z-10 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="login-crest-orbit w-14 h-14 inline-flex shrink-0">
-                <div className="login-crest-orbit-inner w-full h-full p-2 flex items-center justify-center">
-                  <img
-                    src={universityLogoUrl}
-                    alt={`${settings.universityName} emblem`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              </div>
-              <div className="min-w-0">
-                <p className="font-display text-lg font-bold tracking-tight text-white truncate leading-tight">
-                  {appShortName}
-                </p>
-                <p className="text-xs font-medium text-slate-200/85 truncate mt-0.5">
-                  {settings.universityName}
-                </p>
-              </div>
-            </div>
-            <span className="text-xs font-medium text-sky-100/80 whitespace-nowrap shrink-0">
-              {settings.departmentName}
-            </span>
-          </div>
+          {/* Surgical Bottom Edge Scrim (anchors overview bar cleanly over lower lawn) */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 h-[42%] pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(0deg, rgba(4, 10, 24, 0.94) 0%, rgba(5, 14, 32, 0.72) 52%, rgba(5, 14, 32, 0) 100%)',
+            }}
+          />
 
-          {/* Center-Bottom Editorial Overview + Translucent Glass Architecture Showcase */}
-          <div className="relative z-10 space-y-6">
-            <p className="max-w-lg text-[16px] xl:text-[17px] font-medium leading-relaxed text-slate-100/95 [text-wrap:balance]">
-              A centralized administrative suite built for live event registrations, isolated
-              record tables, and instant verification passes.
+          {/* Top Institutional Crest (Zero Background) & Title Lockup */}
+          <header className="relative z-10">
+            <InstitutionalBrandLockup
+              logoSrc={logoSrc}
+              appShortName={appShortName}
+              departmentName={settings.departmentName}
+              universityName={settings.universityName}
+              size="desktop"
+            />
+            {logoSrc !== universityLogoUrl && (
+              <img
+                src={logoSrc}
+                alt=""
+                aria-hidden="true"
+                onError={() => setLogoSrc(universityLogoUrl)}
+                className="hidden"
+              />
+            )}
+          </header>
+
+          {/* Bottom Compact Architectural Overview Bar (leaves building facade 100% unobstructed) */}
+          <div className="relative z-10 space-y-3 mt-auto">
+            <p className="login-desktop-lead max-w-[520px] text-[13.5px] xl:text-[14.5px] font-medium leading-relaxed text-white/95 drop-shadow-[0_1px_6px_rgba(2,6,23,0.7)] [text-wrap:balance]">
+              Centralized registrations, isolated record tables, and instant verification passes.
             </p>
 
-            {/* Translucent Frosted Glass Architectural Overview Panel */}
-            <div className="rounded-2xl bg-[#071226]/72 backdrop-blur-xl border border-white/15 p-5 shadow-[0_20px_50px_-20px_rgba(2,6,23,0.7)]">
-              <div className="divide-y divide-white/10">
-                {SUITE_CAPABILITIES.map((item) => (
-                  <div
-                    key={item.index}
-                    className="py-3 first:pt-0 last:pb-0 flex items-start gap-4"
-                  >
-                    <span className="font-mono-tabular text-xs font-semibold text-sky-300/90 pt-0.5 shrink-0">
+            <div className="login-desktop-panel rounded-2xl bg-[#051024]/74 backdrop-blur-xl border border-white/16 px-4 py-3.5 shadow-[0_20px_48px_-18px_rgba(2,6,23,0.82)] grid grid-cols-3 divide-x divide-white/14">
+              {SUITE_CAPABILITIES.map((item) => (
+                <div
+                  key={item.index}
+                  className="px-3 first:pl-0.5 last:pr-0.5 min-w-0"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono-tabular text-[11px] font-semibold text-sky-300 shrink-0">
                       {item.index}.
                     </span>
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-semibold text-white tracking-tight leading-snug">
-                        {item.title}
-                      </p>
-                      <p className="text-xs text-slate-300/85 mt-0.5 leading-relaxed">
-                        {item.detail}
-                      </p>
-                    </div>
+                    <p className="text-[12.5px] font-semibold text-white tracking-tight truncate">
+                      {item.title}
+                    </p>
                   </div>
-                ))}
-              </div>
+                  <p className="text-[11px] text-slate-200/88 mt-0.5 truncate">
+                    {item.detail}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
         </aside>
 
-        {/* Mobile & Split-Pane Architectural Crown Banner (< lg) */}
-        <div className="lg:hidden relative overflow-hidden bg-[#071024] text-white px-6 pt-7 pb-8">
+        {/* Mobile & Tablet Sunlit Campus Showcase Crown (< lg) */}
+        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#08152C] text-white px-5 pt-5 pb-10 sm:px-7 sm:pt-6 sm:pb-10 h-[228px] sm:h-[238px] flex flex-col justify-start shrink-0">
           {!heroImageFailed ? (
             <img
-              src={loginCampusImage}
-              alt={`${settings.universityName} architectural atrium`}
+              src={LOGIN_CAMPUS_IMAGE}
+              alt={`${settings.departmentName} campus building`}
               referrerPolicy="no-referrer"
               onError={() => setHeroImageFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-center select-none pointer-events-none"
+              className="absolute inset-0 w-full h-full object-cover object-[center_58%] select-none pointer-events-none"
             />
           ) : (
             <div
@@ -226,61 +295,68 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               className="absolute inset-0 bg-gradient-to-br from-[#0A1733] via-[#132956] to-[#060D1E]"
             />
           )}
+          {/* Top-focused scrim keeps logo & title crisp while letting the flag & CS Department building shine below */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#050C1D]/95 via-[#07142D]/78 to-[#060F24]/65"
+            className="absolute inset-x-0 top-0 h-[62%] pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(4, 12, 30, 0.86) 0%, rgba(6, 18, 42, 0.56) 56%, rgba(6, 18, 42, 0) 100%)',
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 h-[26%] pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(0deg, rgba(4, 10, 24, 0.52) 0%, rgba(4, 10, 24, 0) 100%)',
+            }}
           />
           <div className="relative z-10">
-            <div className="flex items-center gap-3.5">
-              <div className="login-crest-orbit w-12 h-12 inline-flex shrink-0">
-                <div className="login-crest-orbit-inner w-full h-full p-1.5 flex items-center justify-center">
-                  <img
-                    src={universityLogoUrl}
-                    alt={`${settings.universityName} emblem`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-              </div>
-              <div className="min-w-0">
-                <p className="font-display text-base font-bold tracking-tight text-white truncate leading-tight">
-                  {appShortName}
-                </p>
-                <p className="text-xs font-medium text-sky-100/85 truncate mt-0.5">
-                  {settings.departmentName}
-                </p>
-              </div>
-            </div>
+            <InstitutionalBrandLockup
+              logoSrc={logoSrc}
+              appShortName={appShortName}
+              departmentName={settings.departmentName}
+              universityName={settings.universityName}
+              size="compact"
+            />
           </div>
-        </div>
+        </header>
 
-        {/* Right Sculpted Sign-In Sanctuary */}
-        <main className="lg:col-span-5 flex flex-col justify-between login-light-mesh px-6 py-8 sm:px-10 sm:py-10 lg:px-12 xl:px-14">
-          {/* Desktop Top Subtle Context Bar */}
-          <div className="hidden lg:flex items-center justify-between text-xs text-slate-500">
-            <span className="font-semibold text-slate-700">Admin Portal</span>
+        {/* Right / Main Sculpted Sign-In Sanctuary */}
+        <main className="login-form-panel relative z-10 -mt-5 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_30px_rgba(4,10,24,0.22)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh lg:border-l lg:border-slate-200/75 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
+          {/* Desktop Top Context Line */}
+          <div className="hidden lg:flex items-center justify-between pb-3.5 border-b border-slate-200/70 text-[11.5px] text-slate-500 shrink-0">
+            <span className="font-semibold tracking-[0.01em] text-slate-800">Admin Portal</span>
             <span className="text-slate-400">Authorized Sign-In</span>
           </div>
 
           {/* Core Sign-In Composition */}
-          <div className="w-full max-w-[388px] mx-auto my-auto py-4 sm:py-6 lg:py-4 space-y-7">
+          <div className="w-full max-w-[372px] mx-auto my-auto py-2 sm:py-3">
             {/* Editorial Heading */}
             <div>
-              <h1 className="font-display text-[28px] sm:text-[30px] font-extrabold tracking-[-0.025em] text-slate-950 leading-tight [text-wrap:balance]">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--brand-primary)] mb-1">
+                Department Workspace
+              </p>
+              <h1 className="font-display text-[25px] sm:text-[27px] lg:text-[29px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
                 Welcome back
               </h1>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+            <form
+              onSubmit={handleSubmit}
+              className="login-form-stack mt-5 sm:mt-6 space-y-4"
+              noValidate
+            >
               {/* Email Field */}
               <div className="space-y-1.5">
                 <label
                   htmlFor="admin-login-email"
-                  className="block text-[13px] font-semibold text-slate-700"
+                  className="block text-[12.5px] font-semibold text-slate-700"
                 >
                   Email Address
                 </label>
-                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-4 focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
                   <Mail className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
                   <input
                     id="admin-login-email"
@@ -295,7 +371,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                       if (authError) onClearError?.();
                     }}
                     placeholder="admin@uetm.edu.pk"
-                    className="w-full min-h-[48px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                   />
                   {email.length > 0 && (
                     <button
@@ -305,7 +381,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                       }}
                       aria-label="Clear email address"
-                      className="absolute right-2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -318,7 +394,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="admin-login-password"
-                    className="block text-[13px] font-semibold text-slate-700"
+                    className="block text-[12.5px] font-semibold text-slate-700"
                   >
                     Password
                   </label>
@@ -328,7 +404,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-4 focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
                   <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
                   <input
                     id="admin-login-password"
@@ -345,7 +421,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                       if (authError) onClearError?.();
                     }}
                     placeholder="Enter your password"
-                    className="w-full min-h-[48px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                   />
                   <button
                     type="button"
@@ -363,7 +439,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 <div
                   role="alert"
                   data-testid="login-error-alert"
-                  className="rounded-xl border border-red-200/90 bg-red-50 px-4 py-3 flex items-start gap-2.5 text-xs font-medium text-red-700 leading-relaxed"
+                  className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
                   <span>{displayError}</span>
@@ -371,37 +447,39 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               )}
 
               {/* Primary Tactile Sign-In Button */}
-              <button
-                type="submit"
-                data-testid="login-submit-btn"
-                disabled={isSigningIn}
-                className="group w-full min-h-[50px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_30px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
-              >
-                {isSigningIn ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Signing in…
-                  </>
-                ) : (
-                  <>
-                    Sign In to Workspace
-                    <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
-                  </>
-                )}
-              </button>
+              <div className="pt-0.5">
+                <button
+                  type="submit"
+                  data-testid="login-submit-btn"
+                  disabled={isSigningIn}
+                  className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                >
+                  {isSigningIn ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Signing in…
+                    </>
+                  ) : (
+                    <>
+                      Sign In to Workspace
+                      <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
+                    </>
+                  )}
+                </button>
+              </div>
 
               {/* Quiet Security Assurance Line */}
-              <div className="pt-1 flex items-center justify-center gap-2 text-xs text-slate-500">
-                <ShieldCheck className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                 <span>Protected by Firebase Authentication</span>
               </div>
             </form>
           </div>
 
           {/* Quiet Institutional Footer */}
-          <footer className="pt-6 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-slate-400">
-            <span>Authorized personnel only</span>
-            <span className="truncate">{settings.universityName}</span>
+          <footer className="pt-3.5 border-t border-slate-200/70 flex items-center justify-between gap-3 text-[11.5px] text-slate-400 shrink-0">
+            <span className="whitespace-nowrap">Authorized personnel only</span>
+            <span className="truncate text-right">{settings.universityName}</span>
           </footer>
         </main>
       </div>

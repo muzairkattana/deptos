@@ -36,6 +36,12 @@ import {
   validateGoogleFormUrl,
   validateGoogleSheetUrl,
 } from './src/utils/googleFormScraper.ts';
+import {
+  buildInternalShortFormUrl,
+  isPublicHttpUrl,
+  validateShortenedUrl,
+  type ShortLinkProvider,
+} from './src/utils/linkShortener.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -197,6 +203,132 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
+  const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
+
+  // Auto Link Shortener for participant form links (TinyURL -> is.gd -> built-in /f/:formId)
+  app.post('/api/shorten-link', async (req, res) => {
+    try {
+      const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      const rawFormId = typeof req.body?.formId === 'string' ? req.body.formId.trim() : '';
+      const rawWorkspaceId =
+        typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : undefined;
+
+      if (!rawUrl || rawUrl.length > 2048) {
+        return res.status(400).json({ ok: false, error: 'A valid URL is required.' });
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          return res.status(400).json({ ok: false, error: 'Only http(s) URLs are supported.' });
+        }
+      } catch {
+        return res.status(400).json({ ok: false, error: 'Malformed URL.' });
+      }
+
+      const normalizedUrl = parsedUrl.toString();
+      const cached = shortLinkCache.get(normalizedUrl);
+      if (cached) {
+        return res.json({
+          ok: true,
+          shortUrl: cached.shortUrl,
+          longUrl: normalizedUrl,
+          provider: cached.provider,
+          shortened: cached.shortUrl.length < normalizedUrl.length,
+        });
+      }
+
+      const safeFormId =
+        /^[a-zA-Z0-9_-]{1,120}$/.test(rawFormId)
+          ? rawFormId
+          : (() => {
+              const fromQuery = (parsedUrl.searchParams.get('form') || '').trim();
+              return /^[a-zA-Z0-9_-]{1,120}$/.test(fromQuery) ? fromQuery : '';
+            })();
+
+      const builtinUrl = safeFormId
+        ? buildInternalShortFormUrl(safeFormId, parsedUrl.origin, rawWorkspaceId)
+        : normalizedUrl;
+
+      // Try real external shorteners only for publicly routable URLs (never localhost/LAN)
+      if (isPublicHttpUrl(normalizedUrl)) {
+        const tryProvider = async (
+          provider: 'tinyurl' | 'isgd',
+          endpoint: string
+        ): Promise<string | null> => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3500);
+          try {
+            const upstream = await fetch(endpoint, {
+              method: 'GET',
+              headers: {
+                Accept: 'text/plain',
+                'User-Agent': 'DeptOS-LinkShortener/1.0',
+              },
+              signal: controller.signal,
+            });
+            if (!upstream.ok) return null;
+            const bodyText = (await upstream.text()).trim();
+            const validated = validateShortenedUrl(bodyText);
+            if (validated && validated.length < normalizedUrl.length) {
+              shortLinkCache.set(normalizedUrl, { shortUrl: validated, provider });
+              return validated;
+            }
+            return null;
+          } catch {
+            return null;
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        const encodedTarget = encodeURIComponent(normalizedUrl);
+        const tinyResult = await tryProvider(
+          'tinyurl',
+          `https://tinyurl.com/api-create.php?url=${encodedTarget}`
+        );
+        if (tinyResult) {
+          return res.json({
+            ok: true,
+            shortUrl: tinyResult,
+            longUrl: normalizedUrl,
+            provider: 'tinyurl',
+            shortened: true,
+          });
+        }
+
+        const isgdResult = await tryProvider(
+          'isgd',
+          `https://is.gd/create.php?format=simple&url=${encodedTarget}`
+        );
+        if (isgdResult) {
+          return res.json({
+            ok: true,
+            shortUrl: isgdResult,
+            longUrl: normalizedUrl,
+            provider: 'isgd',
+            shortened: true,
+          });
+        }
+      }
+
+      // Built-in clean /f/:formId short path (works offline and on localhost)
+      shortLinkCache.set(normalizedUrl, { shortUrl: builtinUrl, provider: 'builtin' });
+      return res.json({
+        ok: true,
+        shortUrl: builtinUrl,
+        longUrl: normalizedUrl,
+        provider: 'builtin',
+        shortened: builtinUrl.length < normalizedUrl.length,
+      });
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to shorten link.',
+      });
+    }
+  });
 
   // Health check (exposes only provider status booleans, never secret values)
   app.get('/api/health', (_req, res) => {
@@ -1500,6 +1632,17 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   // Prevent any unmatched /api/* route from falling through to HTML SPA index.html
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Built-in short form URL redirector (/f/:formId -> /?form=:formId)
+  app.get('/f/:formId', (req, res) => {
+    const rawId = String(req.params.formId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(rawId)) {
+      return res.redirect(302, '/');
+    }
+    const rawOrg = typeof req.query.o === 'string' ? req.query.o.trim() : typeof req.query.org === 'string' ? req.query.org.trim() : '';
+    const safeOrg = /^[a-zA-Z0-9_-]{1,80}$/.test(rawOrg) ? `&org=${encodeURIComponent(rawOrg)}` : '';
+    return res.redirect(302, `/?form=${encodeURIComponent(rawId)}${safeOrg}`);
   });
 
   // Mount Vite dev middleware or static dist

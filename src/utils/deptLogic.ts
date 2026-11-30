@@ -172,9 +172,10 @@ export function formatAnnouncementPost(
   form: DeptForm,
   tone: AnnouncementTone,
   settings: DeptSettings,
-  origin?: string
+  origin?: string,
+  customShareUrl?: string
 ): string {
-  const link = buildShareableFormUrl(form.id, origin);
+  const link = (customShareUrl && customShareUrl.trim()) || buildShareableFormUrl(form.id, origin);
   const template = form.announcements?.[tone];
   if (template) {
     let output = template.replace(/\{\{FORM_URL\}\}/g, link);

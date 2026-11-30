@@ -42,6 +42,11 @@ import {
   validateRecordInput,
 } from '../utils/deptLogic';
 import {
+  buildInternalShortFormUrl,
+  readCachedShortLink,
+  shortenFormShareUrl,
+} from '../utils/linkShortener';
+import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
@@ -162,6 +167,18 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const shareUrl = activeForm
     ? buildShareableFormUrl(activeForm.id, window.location.origin, workspaceId)
     : '';
+  const [shortenedLink, setShortenedLink] = useState<string>('');
+  const [isShorteningLink, setIsShorteningLink] = useState<boolean>(false);
+  const [useShortLink, setUseShortLink] = useState<boolean>(true);
+  const shortenPromiseRef = useRef<Promise<string> | null>(null);
+
+  const instantShortUrl = activeForm
+    ? buildInternalShortFormUrl(activeForm.id, window.location.origin, workspaceId)
+    : '';
+  const activeShareUrl = useShortLink
+    ? shortenedLink || instantShortUrl || shareUrl
+    : shareUrl;
+
   const detailRecord = detailRecordId
     ? activeFormRecords.find((r) => r.id === detailRecordId) || null
     : null;
@@ -182,19 +199,64 @@ export const FormsView: React.FC<FormsViewProps> = ({
     setPreviewErrors({});
   }, [activeForm?.id]);
 
+  // Auto-shorten the active form's participant share link in the background
   useEffect(() => {
-    if (!shareUrl) {
+    if (!activeForm || !shareUrl) {
+      setShortenedLink('');
+      setIsShorteningLink(false);
+      shortenPromiseRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    const cached = readCachedShortLink(shareUrl);
+    if (cached?.shortUrl) {
+      setShortenedLink(cached.shortUrl);
+    } else {
+      setShortenedLink(instantShortUrl);
+    }
+
+    setIsShorteningLink(true);
+    const pending = shortenFormShareUrl({
+      formId: activeForm.id,
+      longUrl: shareUrl,
+      origin: window.location.origin,
+      workspaceId,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setShortenedLink(res.shortUrl);
+          setIsShorteningLink(false);
+        }
+        return res.shortUrl;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setShortenedLink(instantShortUrl || shareUrl);
+          setIsShorteningLink(false);
+        }
+        return instantShortUrl || shareUrl;
+      });
+
+    shortenPromiseRef.current = pending;
+    return () => {
+      cancelled = true;
+    };
+  }, [activeForm?.id, shareUrl, instantShortUrl, workspaceId]);
+
+  useEffect(() => {
+    if (!activeShareUrl) {
       setQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(shareUrl, {
+    QRCode.toDataURL(activeShareUrl, {
       width: 220,
       margin: 1,
       color: { dark: '#0F172A', light: '#FFFFFF' },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
-  }, [shareUrl]);
+  }, [activeShareUrl]);
 
   const handleCopy = async (text: string, key: string, label: string) => {
     try {
@@ -205,6 +267,30 @@ export const FormsView: React.FC<FormsViewProps> = ({
     } catch {
       onToast('Clipboard permission unavailable.', 'error');
     }
+  };
+
+  const handleCopyFormShareLink = async (key: string) => {
+    if (!activeForm || !shareUrl) return;
+    let urlToCopy = shareUrl;
+    if (useShortLink) {
+      if (shortenPromiseRef.current) {
+        urlToCopy = await shortenPromiseRef.current;
+      } else {
+        const res = await shortenFormShareUrl({
+          formId: activeForm.id,
+          longUrl: shareUrl,
+          origin: window.location.origin,
+          workspaceId,
+        });
+        urlToCopy = res.shortUrl;
+        setShortenedLink(res.shortUrl);
+      }
+    }
+    await handleCopy(
+      urlToCopy,
+      key,
+      useShortLink ? `short form link (${urlToCopy})` : 'full form link'
+    );
   };
 
   const handleCreateBlankForm = () => {
@@ -536,14 +622,17 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                   <button
                     type="button"
-                    onClick={() => handleCopy(shareUrl, 'link', 'live form link')}
+                    data-testid="copy-short-form-link-btn"
+                    onClick={() => void handleCopyFormShareLink('link')}
                     className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <Link2 className="w-4 h-4 shrink-0" />}
-                    <span className="truncate">Copy Link</span>
+                    <span className="truncate">
+                      {copiedKey === 'link' ? 'Short Link Copied' : useShortLink ? 'Copy Short Link' : 'Copy Link'}
+                    </span>
                   </button>
                   <a
-                    href={shareUrl}
+                    href={activeShareUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
@@ -731,16 +820,64 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 </div>
 
                 <div className="w-full space-y-2">
-                  <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-[11px] font-mono-tabular text-slate-600 truncate">
-                    {shareUrl}
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      {useShortLink
+                        ? isShorteningLink
+                          ? 'Shortening link…'
+                          : 'Auto-Shortened Link'
+                        : 'Full Form URL'}
+                    </span>
+                    <div className="inline-flex items-center rounded-lg bg-slate-200/75 p-0.5">
+                      <button
+                        type="button"
+                        data-testid="toggle-short-url-btn"
+                        onClick={() => setUseShortLink(true)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold transition-colors ${
+                          useShortLink
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Short
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="toggle-full-url-btn"
+                        onClick={() => setUseShortLink(false)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold transition-colors ${
+                          !useShortLink
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Full
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    data-testid="active-share-url-display"
+                    title={activeShareUrl}
+                    className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-[11px] font-mono-tabular text-slate-700 truncate"
+                  >
+                    {activeShareUrl}
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleCopy(shareUrl, 'qr-link', 'live form URL')}
+                    data-testid="copy-qr-share-link-btn"
+                    onClick={() => void handleCopyFormShareLink('qr-link')}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-[var(--dept-accent)] text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5"
                   >
-                    <Copy className="w-3.5 h-3.5" />
-                    Copy Live Shareable Link
+                    {copiedKey === 'qr-link' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedKey === 'qr-link'
+                      ? 'Short Link Copied'
+                      : useShortLink
+                        ? 'Copy Short Shareable Link'
+                        : 'Copy Full Shareable Link'}
                   </button>
                 </div>
               </div>

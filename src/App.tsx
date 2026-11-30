@@ -83,6 +83,7 @@ import {
   validateRecordInput,
 } from './utils/deptLogic';
 import { saveOrShareBlob } from './utils/mobileFileShare';
+import { parseInternalShortFormPath } from './utils/linkShortener';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './utils/formLifecycle';
 import {
   createDefaultCertificateConfig,
@@ -268,11 +269,14 @@ export default function App() {
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Public Fillable Link Mode (?form=<id>&org=<wsId>) & QR Verification Mode (?verify=<recordId>&code=<code>&org=<wsId>)
+  // Public Fillable Link Mode (?form=<id>&org=<wsId> or /f/<id>) & QR Verification Mode (?verify=<recordId>&code=<code>&org=<wsId>)
   const [publicParams, setPublicParams] = useState<{ formId: string; orgId?: string } | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const fId = params.get('form');
-    return fId ? { formId: fId, orgId: params.get('org') || undefined } : null;
+    if (fId) {
+      return { formId: fId, orgId: params.get('org') || undefined };
+    }
+    return parseInternalShortFormPath(window.location.pathname, window.location.search);
   });
   const [verifyParams, setVerifyParams] = useState<{
     recordId: string;

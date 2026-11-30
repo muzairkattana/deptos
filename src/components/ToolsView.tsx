@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckSquare,
@@ -33,6 +33,11 @@ import {
   buildWhatsAppChatUrl,
   formatAnnouncementPost,
 } from '../utils/deptLogic';
+import {
+  buildInternalShortFormUrl,
+  readCachedShortLink,
+  shortenFormShareUrl,
+} from '../utils/linkShortener';
 import { QrVerificationScanner } from './QrVerificationScanner';
 import { LivePageDataScanner } from './LivePageDataScanner';
 
@@ -167,19 +172,63 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   };
 
   const selectedDispatchForm = forms.find((f) => f.id === dispatchFormId) || forms[0] || null;
-  const selectedShareUrl = selectedDispatchForm
+  const selectedLongShareUrl = selectedDispatchForm
     ? buildShareableFormUrl(selectedDispatchForm.id, window.location.origin)
     : '';
+  const instantBroadcastShortUrl = selectedDispatchForm
+    ? buildInternalShortFormUrl(selectedDispatchForm.id, window.location.origin)
+    : '';
+  const [shortBroadcastUrl, setShortBroadcastUrl] = useState<string>('');
+
+  useEffect(() => {
+    if (!selectedDispatchForm || !selectedLongShareUrl) {
+      setShortBroadcastUrl('');
+      return;
+    }
+    let cancelled = false;
+    const cached = readCachedShortLink(selectedLongShareUrl);
+    setShortBroadcastUrl(cached?.shortUrl || instantBroadcastShortUrl);
+
+    void shortenFormShareUrl({
+      formId: selectedDispatchForm.id,
+      longUrl: selectedLongShareUrl,
+      origin: window.location.origin,
+    })
+      .then((res) => {
+        if (!cancelled) setShortBroadcastUrl(res.shortUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setShortBroadcastUrl(instantBroadcastShortUrl || selectedLongShareUrl);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDispatchForm?.id, selectedLongShareUrl, instantBroadcastShortUrl]);
+
+  const selectedShareUrl = shortBroadcastUrl || instantBroadcastShortUrl || selectedLongShareUrl;
   const quickDispatchText = selectedDispatchForm
-    ? formatAnnouncementPost(selectedDispatchForm, 'friendly', settings, window.location.origin)
+    ? formatAnnouncementPost(
+        selectedDispatchForm,
+        'friendly',
+        settings,
+        window.location.origin,
+        selectedShareUrl
+      )
     : `Hello from ${settings.departmentName}`;
 
   const handleCopyBroadcastLink = async () => {
-    if (!selectedShareUrl) return;
+    if (!selectedDispatchForm || !selectedLongShareUrl) return;
     try {
-      await navigator.clipboard.writeText(selectedShareUrl);
+      const res = await shortenFormShareUrl({
+        formId: selectedDispatchForm.id,
+        longUrl: selectedLongShareUrl,
+        origin: window.location.origin,
+      });
+      setShortBroadcastUrl(res.shortUrl);
+      await navigator.clipboard.writeText(res.shortUrl);
       setCopiedLink(true);
-      onToast('Copied live form link.', 'success');
+      onToast(`Copied short form link (${res.shortUrl}).`, 'success');
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
       onToast('Unable to access clipboard.', 'error');
@@ -189,7 +238,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   const handleCopyAnnouncement = async () => {
     try {
       await navigator.clipboard.writeText(quickDispatchText);
-      onToast('Copied broadcast message with live form link.', 'success');
+      onToast('Copied broadcast message with shortened form link.', 'success');
     } catch {
       onToast('Unable to access clipboard.', 'error');
     }
@@ -520,7 +569,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs"
                 >
                   {copiedLink ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-                  {copiedLink ? 'Link Copied' : 'Copy Live Form Link'}
+                  {copiedLink ? 'Short Link Copied' : 'Copy Short Form Link'}
                 </button>
 
                 <button

@@ -20,6 +20,7 @@ import {
   PAYMENT_DATA_META_KEY,
   resetRecordUnpaid,
   resolveQuickPayParams,
+  sanitizeDecimalInput,
 } from './paymentLedger';
 
 function makeRecord(id: string, payment?: FormRecord['payment']): FormRecord {
@@ -294,4 +295,16 @@ test('detectPaymentFromRecordData handles bare numeric payment columns and JazzC
   const detPhone = detectPaymentFromRecordData(recPhoneOnly, form);
   assert.equal(detPhone.amount, 0);
 });
+
+test('sanitizeDecimalInput preserves empty string and valid decimals without snapping to 0', () => {
+  assert.equal(sanitizeDecimalInput(''), '');
+  assert.equal(sanitizeDecimalInput('abc'), '');
+  assert.equal(sanitizeDecimalInput('1500'), '1500');
+  assert.equal(sanitizeDecimalInput('001500'), '1500');
+  assert.equal(sanitizeDecimalInput('1250.5'), '1250.5');
+  assert.equal(sanitizeDecimalInput('1250.559'), '1250.55');
+  assert.equal(sanitizeDecimalInput('.75'), '0.75');
+  assert.equal(sanitizeDecimalInput('PKR 2,400'), '2400');
+});
+
 

@@ -16,6 +16,10 @@ import {
   getEffectivePayment,
   hasAnyPaymentActivity,
 } from '../utils/paymentLedger';
+import {
+  drawCanvasStudioFooter,
+  drawPdfStudioFooter,
+} from '../utils/documentFooter';
 
 function slugifyFileName(text: string): string {
   return text
@@ -389,18 +393,20 @@ export async function buildOfficialDepartmentPdf(
   doc.setTextColor(71, 85, 105);
   doc.text(settings.hodTitle, rightLineX, sigY + 19.5);
 
-  // Page footer numbers
+  // Page footer numbers + subtle UZAIR AI STUDIO credit
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
       `${settings.departmentName} · Ref ${refNo} · Page ${p} of ${totalPages}`,
       pageWidth / 2,
-      pageHeight - 8,
+      pageHeight - 10.5,
       { align: 'center' }
     );
+    drawPdfStudioFooter(doc, pageWidth, pageHeight - 5.2, { fontSize: 6.6 });
   }
 
   const fileName = `${slugifyFileName(form.title)}_official_${getDateStamp()}.pdf`;
@@ -1177,14 +1183,7 @@ export async function buildEntryVerificationPng(
   );
 
   // Subtle bottom credit line
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#94A3B8';
-  ctx.font = '500 16px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(
-    'Powered by UZAIR AI STUDIO  ·  +92 343 3885835',
-    width / 2,
-    height - pad - 22
-  );
+  drawCanvasStudioFooter(ctx, width, height - pad - 22, 16);
   ctx.textAlign = 'left';
 
   const dataUrl = canvas.toDataURL('image/png');

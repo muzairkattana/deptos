@@ -39,6 +39,25 @@ export function sanitizeAmount(value: unknown): number {
   return Math.round(num * 100) / 100;
 }
 
+/**
+ * Sanitizes live user typing in a money input without forcing empty strings to "0".
+ * Keeps digits and at most one decimal point (up to 2 decimal places).
+ */
+export function sanitizeDecimalInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, '');
+  if (!cleaned) return '';
+  const dotIdx = cleaned.indexOf('.');
+  if (dotIdx === -1) {
+    return cleaned.replace(/^0+(\d)/, '$1');
+  }
+  const intPart = cleaned.slice(0, dotIdx).replace(/^0+(\d)/, '$1');
+  const fracPart = cleaned
+    .slice(dotIdx + 1)
+    .replace(/\./g, '')
+    .slice(0, 2);
+  return `${intPart || '0'}.${fracPart}`;
+}
+
 export function normalizeFormPaymentConfig(
   cfg?: Partial<FormPaymentConfig> | null
 ): FormPaymentConfig {

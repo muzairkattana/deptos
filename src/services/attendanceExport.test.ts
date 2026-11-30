@@ -6,6 +6,8 @@ import {
   buildAttendancePdfDocument,
   buildAttendanceWorkbookBytes,
 } from './attendanceExport';
+import { buildAttendanceSheetPdf } from './attendanceExports';
+import { buildOfficialDepartmentPdf } from './exports';
 import { applyRecordAttendance } from '../utils/attendanceEngine';
 import { createDemoWorkspaceData } from '../data/seedData';
 
@@ -85,4 +87,23 @@ test('buildAttendancePdfDocument produces a valid multi-element Landscape A4 PDF
   const rawBuffer = new Uint8Array(doc.output('arraybuffer'));
   const header = String.fromCharCode(rawBuffer[0], rawBuffer[1], rawBuffer[2], rawBuffer[3], rawBuffer[4]);
   assert.equal(header, '%PDF-');
+
+  const rawPdfLatin1 = Buffer.from(rawBuffer).toString('latin1');
+  assert.ok(rawPdfLatin1.includes('Powered by UZAIR AI STUDIO'));
+  assert.ok(rawPdfLatin1.includes('+92 343 3885835'));
 });
+
+test('buildAttendanceSheetPdf and buildOfficialDepartmentPdf include UZAIR AI STUDIO footer', async () => {
+  const cleanSettings = { ...demo.settings, logoDataUrl: '', universityLogoDataUrl: '' };
+
+  const attSheet = await buildAttendanceSheetPdf(form, records, cleanSettings);
+  const attText = Buffer.from(new Uint8Array(attSheet.doc.output('arraybuffer'))).toString('latin1');
+  assert.ok(attText.includes('Powered by UZAIR AI STUDIO'));
+  assert.ok(attText.includes('+92 343 3885835'));
+
+  const recordsPdf = await buildOfficialDepartmentPdf(form, records, cleanSettings);
+  const recText = Buffer.from(new Uint8Array(recordsPdf.doc.output('arraybuffer'))).toString('latin1');
+  assert.ok(recText.includes('Powered by UZAIR AI STUDIO'));
+  assert.ok(recText.includes('+92 343 3885835'));
+});
+

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
@@ -32,6 +32,7 @@ import {
   normalizeFormPaymentConfig,
   resetRecordUnpaid,
   sanitizeAmount,
+  sanitizeDecimalInput,
 } from '../utils/paymentLedger';
 
 export type PaymentModalInitialMode = 'pay' | 'repay';
@@ -63,6 +64,10 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
   const [showOptionalDetails, setShowOptionalDetails] = useState(false);
+  const [userEditedAmount, setUserEditedAmount] = useState(false);
+  // Tracks the active modal session (recordId + initialMode) so background cloud syncs
+  // or parent re-renders NEVER wipe typed amounts or snap Repay/Unpaid back to Pay.
+  const initializedSessionKeyRef = useRef<string | null>(null);
 
   const paymentConfig = normalizeFormPaymentConfig(form?.paymentConfig);
   const detected = useMemo(
@@ -82,7 +87,18 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   }, [detected?.amount, paymentConfig.amount, suggestedFeeAmount]);
 
   useEffect(() => {
-    if (!open || !record) return;
+    if (!open || !record) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
+
+    const sessionKey = `${record.id}::${initialMode}`;
+    if (initializedSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    initializedSessionKeyRef.current = sessionKey;
+    setUserEditedAmount(false);
+
     const eff = getEffectivePayment(record);
     const det = detectPaymentFromRecordData(record, form);
     const fallbackFee =
@@ -115,7 +131,9 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
       setNote(noteVal);
       setShowOptionalDetails(Boolean(refVal || noteVal));
     }
-  }, [open, record?.id, initialMode, paymentConfig.amount, suggestedFeeAmount, form]);
+    // Intentionally initialize only when opening for a new record/mode session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, record?.id, initialMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -149,15 +167,19 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const handleModeSwitch = (nextMode: 'pay' | 'repay' | 'unpaid') => {
     setMode(nextMode);
     if (nextMode === 'pay') {
-      const val = currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount;
-      setAmountInput(val > 0 ? String(val) : '');
+      if (!userEditedAmount || !amountInput.trim()) {
+        const val = currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount;
+        setAmountInput(val > 0 ? String(val) : '');
+      }
       setMethod(currentPayment.paymentMethod || detected?.method || 'Cash');
       setReference(currentPayment.paymentReference || detected?.reference || '');
     } else if (nextMode === 'repay') {
-      const val =
-        currentPayment.refundAmount ??
-        (currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount);
-      setAmountInput(val > 0 ? String(val) : '');
+      if (!userEditedAmount || !amountInput.trim()) {
+        const val =
+          currentPayment.refundAmount ??
+          (currentPayment.amountPaid > 0 ? currentPayment.amountPaid : bestSuggestedAmount);
+        setAmountInput(val > 0 ? String(val) : '');
+      }
       setMethod(currentPayment.refundMethod || currentPayment.paymentMethod || detected?.method || 'EasyPaisa');
       setReference(currentPayment.refundReference || '');
     }
@@ -391,26 +413,31 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                     <input
                       id="payment-amount-input"
                       data-testid="payment-amount-input"
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      min={0}
-                      step="any"
+                      autoComplete="off"
                       required
                       value={amountInput}
-                      onChange={(e) => setAmountInput(e.target.value)}
-                      placeholder={bestSuggestedAmount > 0 ? String(bestSuggestedAmount) : '0'}
+                      onChange={(e) => {
+                        setUserEditedAmount(true);
+                        setAmountInput(sanitizeDecimalInput(e.target.value));
+                      }}
+                      placeholder={bestSuggestedAmount > 0 ? String(bestSuggestedAmount) : 'Enter amount'}
                       className="w-full min-h-[44px] pl-14 pr-3.5 rounded-xl border border-slate-200 bg-white text-base font-bold font-mono-tabular text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
                     />
                   </div>
                   {/* 1-Tap Quick Amount Chips */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {quickPresets.map((preset) => {
-                      const active = sanitizeAmount(amountInput) === preset;
+                      const active = amountInput.trim() !== '' && sanitizeAmount(amountInput) === preset;
                       return (
                         <button
                           key={preset}
                           type="button"
-                          onClick={() => setAmountInput(String(preset))}
+                          onClick={() => {
+                            setUserEditedAmount(true);
+                            setAmountInput(String(preset));
+                          }}
                           className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-mono-tabular font-semibold transition-colors whitespace-nowrap ${
                             active
                               ? mode === 'repay'

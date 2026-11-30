@@ -80,6 +80,7 @@ import {
   PAYMENT_METHODS,
   resolveQuickPayParams,
   sanitizeAmount,
+  sanitizeDecimalInput,
   type DetectedSubmissionPayment,
 } from '../utils/paymentLedger';
 
@@ -997,12 +998,11 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                     editingFeeInline ? (
                       <div className="flex items-center gap-1.5 w-full sm:w-auto">
                         <input
-                          type="number"
+                          type="text"
                           inputMode="decimal"
-                          min={0}
-                          step="any"
+                          autoComplete="off"
                           value={inlineFeeInput}
-                          onChange={(e) => setInlineFeeInput(e.target.value)}
+                          onChange={(e) => setInlineFeeInput(sanitizeDecimalInput(e.target.value))}
                           placeholder={`Fee (${activePaymentConfig.currency})`}
                           aria-label="Standard event fee amount"
                           className="w-24 sm:w-28 min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono-tabular font-semibold text-slate-900"
@@ -1260,12 +1260,11 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                             {activePaymentConfig.currency}
                           </span>
                           <input
-                            type="number"
+                            type="text"
                             inputMode="decimal"
-                            min={0}
-                            step="any"
+                            autoComplete="off"
                             value={bulkPayAmountInput}
-                            onChange={(e) => setBulkPayAmountInput(e.target.value)}
+                            onChange={(e) => setBulkPayAmountInput(sanitizeDecimalInput(e.target.value))}
                             placeholder={suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : 'Amount'}
                             aria-label="Bulk payment amount"
                             className="w-full min-h-[38px] pl-11 pr-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold text-slate-900"

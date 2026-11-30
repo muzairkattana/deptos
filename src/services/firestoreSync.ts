@@ -528,7 +528,9 @@ export function subscribeToLivePublicForms(
           createdAt:
             typeof d.createdAt?.toDate === 'function'
               ? d.createdAt.toDate().toISOString()
-              : new Date().toISOString(),
+              : typeof d.createdAt === 'string' && d.createdAt.trim()
+                ? d.createdAt
+                : '',
           fields: sanitizeFormFields(d.fields as FormField[]),
           announcements:
             d.announcements && typeof d.announcements === 'object'

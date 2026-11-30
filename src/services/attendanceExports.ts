@@ -17,6 +17,7 @@ import {
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
+import { drawPdfStudioFooter } from '../utils/documentFooter';
 
 export interface AttendanceExportRow {
   index: number;
@@ -721,20 +722,21 @@ export async function buildAttendanceSheetPdf(
     doc.setPage(p);
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.25);
-    doc.line(marginX, pageHeight - 13, pageWidth - marginX, pageHeight - 13);
+    doc.line(marginX, pageHeight - 14.5, pageWidth - marginX, pageHeight - 14.5);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.4);
+    doc.setFontSize(7.3);
     doc.setTextColor(100, 116, 139);
     doc.text(
       `${settings.departmentName} — ${settings.universityName}  ·  Official Attendance Register`,
       marginX,
-      pageHeight - 8.2
+      pageHeight - 10
     );
     doc.setFont('helvetica', 'bold');
-    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 8.2, {
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 10, {
       align: 'right',
     });
+    drawPdfStudioFooter(doc, pageWidth, pageHeight - 5, { fontSize: 6.5 });
   }
 
   const fileName = `${slugifyFileName(form.title)}_attendance_${getDateStamp()}.pdf`;

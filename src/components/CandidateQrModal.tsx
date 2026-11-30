@@ -17,6 +17,7 @@ import {
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
+import { drawCanvasStudioFooter } from '../utils/documentFooter';
 
 interface CandidateQrModalProps {
   open: boolean;
@@ -173,12 +174,15 @@ async function renderShareableQrCardBlob(params: {
 
   // Footer helper
   ctx.fillStyle = '#64748B';
-  ctx.font = '500 18px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = '500 17px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(
-    'Scan with DeptOS QR Scanner to open and verify this candidate record instantly.',
+    'Scan with QR Scanner to open and verify this candidate record instantly.',
     width / 2,
-    height - pad - 42
+    height - pad - 54
   );
+
+  // Subtle UZAIR AI STUDIO credit line
+  drawCanvasStudioFooter(ctx, width, height - pad - 20, 16);
 
   return await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {

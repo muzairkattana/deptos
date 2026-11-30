@@ -232,6 +232,8 @@ export default function App() {
   const [exportFormId, setExportFormId] = useState<string | null>(null);
   const [fileImporterOpen, setFileImporterOpen] = useState(false);
   const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
+  const lastLocalRecordEditRef = useRef<Map<string, number>>(new Map());
+  const remoteFormsApplyingRef = useRef<boolean>(false);
   const syncedAutoContactIdsRef = useRef<Set<string>>(new Set());
 
   // PIN lock state
@@ -649,6 +651,9 @@ export default function App() {
     ) {
       return;
     }
+    if (remoteFormsApplyingRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       const branding = extractPublicBranding(settings);
       for (const form of forms) {
@@ -728,12 +733,16 @@ export default function App() {
             }
             const existing = prevMap.get(rf.id);
             if (!existing) {
-              prevMap.set(rf.id, rf);
+              prevMap.set(rf.id, {
+                ...rf,
+                createdAt: rf.createdAt || new Date().toISOString(),
+              });
               changed = true;
             } else {
               const mergedForm: DeptForm = {
                 ...existing,
                 ...rf,
+                createdAt: rf.createdAt || existing.createdAt,
                 announcements:
                   rf.announcements?.formal || rf.announcements?.friendly || rf.announcements?.urgent
                     ? rf.announcements
@@ -745,7 +754,12 @@ export default function App() {
               }
             }
           }
-          return changed ? Array.from(prevMap.values()) : prev;
+          if (!changed) return prev;
+          remoteFormsApplyingRef.current = true;
+          window.setTimeout(() => {
+            remoteFormsApplyingRef.current = false;
+          }, 1200);
+          return Array.from(prevMap.values());
         });
       },
       handleListenerError('forms')
@@ -770,12 +784,25 @@ export default function App() {
         knownRecordIdsRef.current = nextKnown;
         liveSubmissionsReadyRef.current = true;
 
+        const nowRec = Date.now();
         setRecords((prev) => {
           const byId = new Map(prev.map((r) => [r.id, r]));
+          let changed = false;
           for (const lr of liveRecords) {
+            const lastLocalRecEdit = lastLocalRecordEditRef.current.get(lr.id) || 0;
+            if (nowRec - lastLocalRecEdit < 6000) {
+              continue;
+            }
             const existing = byId.get(lr.id);
-            byId.set(lr.id, existing ? { ...existing, ...lr, syncState: 'Synced' } : lr);
+            const nextRec: FormRecord = existing
+              ? { ...existing, ...lr, syncState: 'Synced' }
+              : lr;
+            if (!existing || JSON.stringify(existing) !== JSON.stringify(nextRec)) {
+              byId.set(lr.id, nextRec);
+              changed = true;
+            }
           }
+          if (!changed) return prev;
           const merged = Array.from(byId.values()).sort((a, b) =>
             (b.submittedAt || '').localeCompare(a.submittedAt || '')
           );
@@ -1246,6 +1273,7 @@ export default function App() {
   };
 
   const handleUpdateRecord = (updated: FormRecord) => {
+    lastLocalRecordEditRef.current.set(updated.id, Date.now());
     const syncedRec: FormRecord = { ...updated, syncState: 'Synced' };
     setRecords((prev) => prev.map((r) => (r.id === syncedRec.id ? syncedRec : r)));
     if (isFirestoreConfigured && firebaseUser) {
@@ -1260,8 +1288,10 @@ export default function App() {
 
   const handleBulkUpdateRecords = (updatedList: FormRecord[]) => {
     if (updatedList.length === 0) return;
+    const nowTs = Date.now();
     const updatedMap = new Map<string, FormRecord>();
     for (const item of updatedList) {
+      lastLocalRecordEditRef.current.set(item.id, nowTs);
       updatedMap.set(item.id, { ...item, syncState: 'Synced' });
     }
     setRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));

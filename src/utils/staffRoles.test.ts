@@ -11,9 +11,11 @@ import {
   authenticateStaffLocally,
   canRoleAccessTab,
   canStaffAccessForm,
+  computeStaffAccessDocId,
   createStaffAuditLogEntry,
   filterStaffAuditLogs,
   formatSessionDuration,
+  generateStaffPortalKey,
   getAllowedTabsForStaffRole,
   hashStaffPasscode,
   mergeAuditLogs,
@@ -232,3 +234,20 @@ test('audit log formatting, merging, and filtering work accurately', () => {
   assert.equal(searchWorkshop.length, 1);
   assert.equal(searchWorkshop[0].actorRole, 'form_creator');
 });
+
+test('computeStaffAccessDocId normalizes leading @, case, and whitespace into deterministic Firestore-safe IDs', async () => {
+  const id1 = await computeStaffAccessDocId('gate.ali');
+  const id2 = await computeStaffAccessDocId('  @Gate.ALI  ');
+  const id3 = await computeStaffAccessDocId('form.sara');
+
+  assert.equal(id1, id2);
+  assert.notEqual(id1, id3);
+  assert.match(id1, /^staffacc_[a-f0-9]{40}$/);
+  assert.match(id1, /^[a-zA-Z0-9_-]+$/);
+
+  const portalKey1 = generateStaffPortalKey();
+  const portalKey2 = generateStaffPortalKey();
+  assert.notEqual(portalKey1, portalKey2);
+  assert.match(portalKey1, /^staffptl_[a-f0-9]{32}$/);
+});
+

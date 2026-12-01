@@ -207,7 +207,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
-  const staffStore = new StaffServerStore();
+  const staffStore = new StaffServerStore('/tmp/deptos-staff-store.json');
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
 
   // Delegated Staff Access & Activity Audit Log API
@@ -221,12 +221,32 @@ async function startServer() {
     if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
       return res.status(403).json({ ok: false, error: 'Missing required admin request header.' });
     }
+    const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : '';
+    if (secFetchSite === 'cross-site') {
+      return res.status(403).json({ ok: false, error: 'Cross-site admin request rejected.' });
+    }
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : '';
-    if (originHeader && hostHeader) {
+    if (originHeader) {
       try {
         const parsedOrigin = new URL(originHeader);
-        if (parsedOrigin.host !== hostHeader) {
+        const allowedHosts = new Set<string>();
+        const addHosts = (raw: unknown) => {
+          if (typeof raw !== 'string') return;
+          for (const part of raw.split(',')) {
+            const clean = part.trim().toLowerCase();
+            if (clean) allowedHosts.add(clean);
+          }
+        };
+        addHosts(req.headers.host);
+        addHosts(req.headers['x-forwarded-host']);
+        addHosts(req.headers['x-original-host']);
+        const originHost = parsedOrigin.host.toLowerCase();
+        const originHostname = parsedOrigin.hostname.toLowerCase();
+        const isCloudRunPreview =
+          originHostname.endsWith('.run.app') ||
+          originHostname === 'localhost' ||
+          originHostname === '127.0.0.1';
+        if (allowedHosts.size > 0 && !allowedHosts.has(originHost) && !isCloudRunPreview) {
           return res.status(403).json({ ok: false, error: 'Cross-origin admin request rejected.' });
         }
       } catch {
@@ -243,6 +263,67 @@ async function startServer() {
     }
     const syncedCount = staffStore.syncAccounts(rawAccounts.slice(0, 100));
     return res.json({ ok: true, count: syncedCount });
+  });
+
+  app.post('/api/staff/sync-workspace', requireAdminStaffControl, (req, res) => {
+    const result = staffStore.syncWorkspaceSnapshot({
+      forms: Array.isArray(req.body?.forms) ? req.body.forms : undefined,
+      minimalRecords: Array.isArray(req.body?.minimalRecords)
+        ? req.body.minimalRecords
+        : undefined,
+      branding:
+        req.body?.branding && typeof req.body.branding === 'object'
+          ? req.body.branding
+          : undefined,
+    });
+    return res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/staff/workspace', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ ok: false, error: 'Valid staff session token required.' });
+    }
+    const workspace = staffStore.getWorkspaceForSession(token);
+    if (!workspace) {
+      return res.status(403).json({ ok: false, error: 'Staff session is invalid or expired.' });
+    }
+    return res.json({ ok: true, ...workspace });
+  });
+
+  app.post('/api/staff/attendance', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ ok: false, error: 'Valid staff session token required.' });
+    }
+    const update = staffStore.recordAttendanceForSession(token, {
+      recordId: req.body?.recordId,
+      formId: req.body?.formId,
+      status: req.body?.status,
+      method: req.body?.method,
+      checkedInAt: req.body?.checkedInAt,
+    });
+    if (!update) {
+      return res.status(403).json({ ok: false, error: 'Not authorized to update this attendance record.' });
+    }
+    return res.json({ ok: true, update });
+  });
+
+  app.post('/api/staff/forms', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ ok: false, error: 'Valid staff session token required.' });
+    }
+    const saved = staffStore.upsertFormForSession(token, req.body?.form);
+    if (!saved) {
+      return res.status(403).json({ ok: false, error: 'Not authorized to save this form.' });
+    }
+    return res.json({ ok: true, form: saved });
+  });
+
+  app.get('/api/staff/pending-updates', requireAdminStaffControl, (_req, res) => {
+    const updates = staffStore.consumePendingUpdates();
+    return res.json({ ok: true, ...updates });
   });
 
   app.post('/api/staff/login', (req, res) => {

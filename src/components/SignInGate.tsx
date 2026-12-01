@@ -29,7 +29,7 @@ interface SignInGateProps {
 }
 
 const LOGIN_LOGO_IMAGE = '/assets/aistudio/small_logo_3a03b7a5.png';
-const LOGIN_CAMPUS_IMAGE = '/assets/aistudio/CS_BLOCK__2__df0dbb68.png';
+const LOGIN_CAMPUS_IMAGE = '/assets/aistudio/CS_BLOCK__2___1__3dd9864a.png';
 
 const SUITE_CAPABILITIES = [
   {
@@ -160,7 +160,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setLocalError('Enter a valid email address.');
+      setLocalError(
+        trimmedEmail && !trimmedEmail.includes('@')
+          ? 'Enter a valid admin email address — or switch to the Staff Portal tab above to sign in with a Staff Username.'
+          : 'Enter a valid email address.'
+      );
       return;
     }
     if (!password) {
@@ -253,6 +257,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             <img
               src={LOGIN_CAMPUS_IMAGE}
               alt={`${settings.departmentName} campus building`}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
               referrerPolicy="no-referrer"
               onError={() => setHeroImageFailed(true)}
               className="absolute inset-0 w-full h-full object-cover object-[center_48%] select-none pointer-events-none"
@@ -378,16 +385,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
         {/* Right / Main Sculpted Sign-In Sanctuary */}
         <main className="login-form-panel relative z-10 -mt-5 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_30px_rgba(4,10,24,0.22)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh lg:border-l lg:border-slate-200/75 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
-          {/* Desktop Top Context Line */}
-          <div className="hidden lg:flex items-center justify-between pb-3 border-b border-slate-200/70 text-[11.5px] text-slate-500 shrink-0">
-            <span className="font-semibold tracking-[0.01em] text-slate-800">
-              {loginSection === 'admin' ? 'Admin Portal' : 'Staff Role Portal'}
-            </span>
-            <span className="text-slate-400">
-              {loginSection === 'admin' ? 'Full Control Access' : 'Role-Scoped Access'}
-            </span>
-          </div>
-
           {/* Core Sign-In Composition */}
           <div className="w-full max-w-[376px] mx-auto my-auto py-2 sm:py-3">
             {/* Same Login Page — Portal Section Switcher (Admin vs Delegated Staff Roles) */}
@@ -437,11 +434,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               <h1 className="font-display text-[24px] sm:text-[26px] lg:text-[28px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
                 {loginSection === 'admin' ? 'Welcome back' : 'Staff Portal Sign-In'}
               </h1>
-              {loginSection === 'staff' && (
-                <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                  Sign in with the Staff Username &amp; Passcode issued by your Department Admin for Attendance Check-In or Form Creation.
-                </p>
-              )}
             </div>
 
             {loginSection === 'admin' ? (

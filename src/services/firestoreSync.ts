@@ -27,8 +27,26 @@ import type {
   NoteColor,
   RecordAttachment,
   RecordStatus,
+  StaffAccount,
+  StaffAuditActionType,
+  StaffAuditLogEntry,
+  StaffRoleId,
 } from '../types';
 import { getRecordVerificationCode } from '../utils/deptLogic';
+import {
+  computeStaffAccessDocId,
+  isValidStaffRole,
+  normalizeStaffUsername,
+  STAFF_ACCESS_DOC_PREFIX,
+  STAFF_PORTAL_DOC_PREFIX,
+  STAFF_ROLE_DEFINITIONS,
+  verifyStaffPasscode,
+} from '../utils/staffRoles';
+import {
+  ATTENDANCE_AT_KEY,
+  ATTENDANCE_METHOD_KEY,
+  ATTENDANCE_STATUS_KEY,
+} from '../utils/attendanceEngine';
 import {
   encodePaymentConfigMeta,
   encodePaymentMeta,
@@ -316,10 +334,19 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
 } | null> {
   if (!isFirestoreConfigured || !db) return null;
   const safeFormId = sanitizeFirestoreId(formId, 'form');
+  if (
+    safeFormId.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
+    safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX)
+  ) {
+    return null;
+  }
   try {
     const snap = await getDoc(doc(db, 'publicForms', safeFormId));
     if (!snap.exists()) return null;
     const d = snap.data();
+    if (d.category === '__staff_access__' || d.category === '__staff_portal__') {
+      return null;
+    }
     const brandingRaw = (d.branding || {}) as Record<string, unknown>;
     const branding: PublicBrandingSnapshot = {
       universityName: String(brandingRaw.universityName || ''),
@@ -503,41 +530,52 @@ export function subscribeToLivePublicForms(
   return onSnapshot(
     q,
     (snap) => {
-      const items: DeptForm[] = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: String(d.formId || docSnap.id),
-          title: String(d.title || 'Untitled Form'),
-          description: String(d.description || ''),
-          category: String(d.category || 'General'),
-          status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
-            ? d.status
-            : 'Active') as DeptForm['status'],
-          deadline: String(d.deadline || ''),
-          venue: String(d.venue || ''),
-          maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
-          preventDuplicates: Boolean(d.preventDuplicates),
-          openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
-          closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
-          closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
-          certificateConfig:
-            d.certificateConfig && typeof d.certificateConfig === 'object'
-              ? (d.certificateConfig as DeptForm['certificateConfig'])
-              : undefined,
-          paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
-          createdAt:
-            typeof d.createdAt?.toDate === 'function'
-              ? d.createdAt.toDate().toISOString()
-              : typeof d.createdAt === 'string' && d.createdAt.trim()
-                ? d.createdAt
-                : '',
-          fields: sanitizeFormFields(d.fields as FormField[]),
-          announcements:
-            d.announcements && typeof d.announcements === 'object'
-              ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
-              : { formal: '', friendly: '', urgent: '' },
-        };
-      });
+      const items: DeptForm[] = snap.docs
+        .filter((docSnap) => {
+          if (
+            docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
+            docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX)
+          ) {
+            return false;
+          }
+          const cat = docSnap.data()?.category;
+          return cat !== '__staff_access__' && cat !== '__staff_portal__';
+        })
+        .map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.formId || docSnap.id),
+            title: String(d.title || 'Untitled Form'),
+            description: String(d.description || ''),
+            category: String(d.category || 'General'),
+            status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
+              ? d.status
+              : 'Active') as DeptForm['status'],
+            deadline: String(d.deadline || ''),
+            venue: String(d.venue || ''),
+            maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
+            preventDuplicates: Boolean(d.preventDuplicates),
+            openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
+            closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
+            closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
+            certificateConfig:
+              d.certificateConfig && typeof d.certificateConfig === 'object'
+                ? (d.certificateConfig as DeptForm['certificateConfig'])
+                : undefined,
+            paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
+            createdAt:
+              typeof d.createdAt?.toDate === 'function'
+                ? d.createdAt.toDate().toISOString()
+                : typeof d.createdAt === 'string' && d.createdAt.trim()
+                  ? d.createdAt
+                  : '',
+            fields: sanitizeFormFields(d.fields as FormField[]),
+            announcements:
+              d.announcements && typeof d.announcements === 'object'
+                ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
+                : { formal: '', friendly: '', urgent: '' },
+          };
+        });
       onForms(items);
     },
     (error) => {
@@ -553,7 +591,11 @@ export function subscribeToLivePublicForms(
  */
 export function subscribeToLiveSubmissions(
   onRecords: (records: FormRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  staffCallbacks?: {
+    onStaffAuditEvents?: (logs: StaffAuditLogEntry[]) => void;
+    onStaffActions?: (actions: FirestoreStaffActionDoc[]) => void;
+  }
 ): Unsubscribe {
   if (!isFirestoreConfigured || !db) {
     return () => {};
@@ -562,42 +604,157 @@ export function subscribeToLiveSubmissions(
   return onSnapshot(
     q,
     (snap) => {
-      const items: FormRecord[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(
-            d.data,
-            d.payment
-          );
-          return {
-            id: String(d.recordId || docSnap.id),
-            formId: String(d.formId || ''),
-            submittedAt: String(d.submittedAt || new Date().toISOString()),
-            status: (['Verified', 'Pending', 'Flagged'].includes(String(d.status))
-              ? d.status
-              : 'Pending') as RecordStatus,
-            syncState: (['Synced', 'Local Only', 'Sync Pending'].includes(String(d.syncState))
-              ? d.syncState
-              : 'Synced') as FormRecord['syncState'],
-            source: (['local', 'public-link'].includes(String(d.source))
-              ? d.source
-              : 'public-link') as FormRecord['source'],
-            data: dataMap,
-            attachments: sanitizeAttachmentsForFirestore(d.attachments as RecordAttachment[]),
-            notes: typeof d.notes === 'string' ? d.notes : undefined,
-            verificationCode:
-              typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
-            certificateStatus: (['Sent', 'Pending', 'Failed', 'Not Enabled'].includes(
-              String(d.certificateStatus)
-            )
-              ? d.certificateStatus
-              : 'Not Enabled') as FormRecord['certificateStatus'],
-            certificateId: typeof d.certificateId === 'string' ? d.certificateId : undefined,
-            payment,
-          };
-        })
-        .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+      const items: FormRecord[] = [];
+      const staffAuditLogs: StaffAuditLogEntry[] = [];
+      const staffActions: FirestoreStaffActionDoc[] = [];
+
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        const rawData = (d.data && typeof d.data === 'object' ? d.data : {}) as Record<
+          string,
+          unknown
+        >;
+        const channel = typeof rawData.__staffChannel === 'string' ? rawData.__staffChannel : '';
+
+        if (docSnap.id.startsWith('stfevt-') || channel === 'audit') {
+          const actorRole =
+            rawData.actorRole === 'admin' || isValidStaffRole(rawData.actorRole)
+              ? rawData.actorRole
+              : 'attendance_officer';
+          const action: StaffAuditActionType = VALID_AUDIT_ACTIONS.includes(
+            rawData.action as StaffAuditActionType
+          )
+            ? (rawData.action as StaffAuditActionType)
+            : 'portal_open';
+          let parsedMeta: Record<string, string> | undefined;
+          if (typeof rawData.metaJson === 'string' && rawData.metaJson.trim()) {
+            try {
+              const obj = JSON.parse(rawData.metaJson) as Record<string, unknown>;
+              if (obj && typeof obj === 'object') {
+                parsedMeta = Object.fromEntries(
+                  Object.entries(obj).map(([k, v]) => [k, String(v ?? '')])
+                );
+              }
+            } catch {
+              // Ignore malformed meta
+            }
+          }
+          staffAuditLogs.push({
+            id: String(rawData.eventId || docSnap.id),
+            timestamp: String(rawData.timestamp || d.submittedAt || new Date().toISOString()),
+            actorId: String(rawData.actorId || ''),
+            actorName: String(rawData.actorName || 'Staff'),
+            actorUsername: String(rawData.actorUsername || ''),
+            actorRole,
+            portal: String(rawData.portal || 'Staff Portal'),
+            action,
+            summary: String(rawData.summary || ''),
+            targetId: typeof rawData.targetId === 'string' && rawData.targetId ? rawData.targetId : undefined,
+            targetName:
+              typeof rawData.targetName === 'string' && rawData.targetName
+                ? rawData.targetName
+                : undefined,
+            meta: parsedMeta,
+          });
+          continue;
+        }
+
+        if (docSnap.id.startsWith('stfact-') || channel === 'action') {
+          const paymentRaw =
+            d.payment && typeof d.payment === 'object'
+              ? (d.payment as Record<string, unknown>)
+              : null;
+          const formRaw =
+            paymentRaw?.__staffFormPayload && typeof paymentRaw.__staffFormPayload === 'object'
+              ? (paymentRaw.__staffFormPayload as Record<string, unknown>)
+              : null;
+          const formPayload: DeptForm | undefined = formRaw
+            ? {
+                id: String(formRaw.id || rawData.formId || ''),
+                title: String(formRaw.title || 'Untitled Form'),
+                description: String(formRaw.description || ''),
+                category: String(formRaw.category || 'General'),
+                status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(formRaw.status))
+                  ? formRaw.status
+                  : 'Active') as DeptForm['status'],
+                deadline: String(formRaw.deadline || ''),
+                venue: String(formRaw.venue || ''),
+                maxResponses:
+                  typeof formRaw.maxResponses === 'number' ? formRaw.maxResponses : null,
+                preventDuplicates: Boolean(formRaw.preventDuplicates),
+                openAt: typeof formRaw.openAt === 'string' ? formRaw.openAt : undefined,
+                closeAt: typeof formRaw.closeAt === 'string' ? formRaw.closeAt : undefined,
+                closedMessage:
+                  typeof formRaw.closedMessage === 'string' ? formRaw.closedMessage : undefined,
+                paymentConfig:
+                  formRaw.paymentConfig && typeof formRaw.paymentConfig === 'object'
+                    ? (formRaw.paymentConfig as DeptForm['paymentConfig'])
+                    : undefined,
+                createdAt: String(formRaw.createdAt || new Date().toISOString()),
+                fields: sanitizeFormFields(formRaw.fields as FormField[]),
+                announcements: sanitizeAnnouncementsForFirestore(
+                  formRaw.announcements as DeptForm['announcements']
+                ),
+              }
+            : undefined;
+          staffActions.push({
+            actionId: docSnap.id,
+            accessId: String(d.formId || ''),
+            actionType: rawData.actionType === 'form_upsert' ? 'form_upsert' : 'attendance_mark',
+            actorId: String(rawData.actorId || ''),
+            actorUsername: String(rawData.actorUsername || ''),
+            recordId: typeof rawData.recordId === 'string' ? rawData.recordId : undefined,
+            formId: typeof rawData.formId === 'string' ? rawData.formId : undefined,
+            attendanceStatus:
+              rawData.attendanceStatus === 'Present' || rawData.attendanceStatus === 'Absent'
+                ? rawData.attendanceStatus
+                : undefined,
+            attendanceMethod:
+              rawData.attendanceMethod === 'qr' || rawData.attendanceMethod === 'manual'
+                ? rawData.attendanceMethod
+                : undefined,
+            checkedInAt: typeof rawData.checkedInAt === 'string' ? rawData.checkedInAt : undefined,
+            formPayload,
+          });
+          continue;
+        }
+
+        const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(d.data, d.payment);
+        items.push({
+          id: String(d.recordId || docSnap.id),
+          formId: String(d.formId || ''),
+          submittedAt: String(d.submittedAt || new Date().toISOString()),
+          status: (['Verified', 'Pending', 'Flagged'].includes(String(d.status))
+            ? d.status
+            : 'Pending') as RecordStatus,
+          syncState: (['Synced', 'Local Only', 'Sync Pending'].includes(String(d.syncState))
+            ? d.syncState
+            : 'Synced') as FormRecord['syncState'],
+          source: (['local', 'public-link'].includes(String(d.source))
+            ? d.source
+            : 'public-link') as FormRecord['source'],
+          data: dataMap,
+          attachments: sanitizeAttachmentsForFirestore(d.attachments as RecordAttachment[]),
+          notes: typeof d.notes === 'string' ? d.notes : undefined,
+          verificationCode: typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
+          certificateStatus: (['Sent', 'Pending', 'Failed', 'Not Enabled'].includes(
+            String(d.certificateStatus)
+          )
+            ? d.certificateStatus
+            : 'Not Enabled') as FormRecord['certificateStatus'],
+          certificateId: typeof d.certificateId === 'string' ? d.certificateId : undefined,
+          payment,
+        });
+      }
+
+      items.sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
       onRecords(items);
+      if (staffCallbacks?.onStaffAuditEvents) {
+        staffCallbacks.onStaffAuditEvents(staffAuditLogs);
+      }
+      if (staffCallbacks?.onStaffActions && staffActions.length > 0) {
+        staffCallbacks.onStaffActions(staffActions);
+      }
     },
     (error) => {
       const wrapped = new Error(error.message || 'Live submissions subscription failed.');
@@ -940,6 +1097,40 @@ export async function saveWorkspaceConfigToFirestore(
   }
   if (settings.authorizedSignatureDataUrl && settings.authorizedSignatureDataUrl.length <= 180_000) {
     cleanSettings.authorizedSignatureDataUrl = settings.authorizedSignatureDataUrl;
+  }
+  if (settings.staffPortalKey && typeof settings.staffPortalKey === 'string') {
+    cleanSettings.staffPortalKey = sanitizeFirestoreId(settings.staffPortalKey, 'portal_default');
+  }
+  if (Array.isArray(settings.staffAccounts)) {
+    cleanSettings.staffAccounts = settings.staffAccounts.slice(0, 60).map((acct) => ({
+      id: truncateString(acct.id || '', 80),
+      name: truncateString(acct.name || '', 100),
+      username: truncateString(acct.username || '', 64),
+      role: acct.role,
+      passcodeHash: truncateString(acct.passcodeHash || '', 128),
+      passcodeSalt: truncateString(acct.passcodeSalt || '', 128),
+      assignedFormIds: Array.isArray(acct.assignedFormIds)
+        ? acct.assignedFormIds.slice(0, 50).map((fid) => truncateString(String(fid || ''), 120))
+        : [],
+      active: acct.active !== false,
+      createdAt: truncateString(acct.createdAt || '', 40),
+      ...(acct.lastLoginAt ? { lastLoginAt: truncateString(acct.lastLoginAt, 40) } : {}),
+    }));
+  }
+  if (Array.isArray(settings.staffAuditLogs)) {
+    cleanSettings.staffAuditLogs = settings.staffAuditLogs.slice(0, 200).map((log) => ({
+      id: truncateString(log.id || '', 80),
+      actorId: truncateString(log.actorId || '', 80),
+      actorName: truncateString(log.actorName || '', 100),
+      actorUsername: truncateString(log.actorUsername || '', 64),
+      actorRole: log.actorRole,
+      portal: truncateString(log.portal || '', 80),
+      action: log.action,
+      summary: truncateString(log.summary || '', 260),
+      timestamp: truncateString(log.timestamp || '', 40),
+      ...(log.targetId ? { targetId: truncateString(log.targetId, 120) } : {}),
+      ...(log.targetName ? { targetName: truncateString(log.targetName, 140) } : {}),
+    }));
   }
 
   try {
@@ -1374,3 +1565,597 @@ export function subscribeToCloudImageCreations(
     }
   );
 }
+
+// ============================================================================
+// DELEGATED STAFF CROSS-DEVICE AUTH, PORTAL SNAPSHOT, AUDIT & ACTION SYNC
+// ============================================================================
+
+export type FirestoreStaffAuthResult =
+  | {
+      ok: true;
+      account: StaffAccount;
+      accessId: string;
+      portalKey: string;
+    }
+  | {
+      ok: false;
+      reason: 'not_configured' | 'unreachable' | 'not_found' | 'paused' | 'invalid_passcode';
+      error: string;
+    };
+
+export interface FirestoreStaffActionDoc {
+  actionId: string;
+  accessId: string;
+  actionType: 'attendance_mark' | 'form_upsert';
+  actorId: string;
+  actorUsername: string;
+  recordId?: string;
+  formId?: string;
+  attendanceStatus?: 'Present' | 'Absent';
+  attendanceMethod?: 'qr' | 'manual';
+  checkedInAt?: string;
+  formPayload?: DeptForm;
+}
+
+const VALID_AUDIT_ACTIONS: StaffAuditActionType[] = [
+  'portal_open',
+  'portal_close',
+  'form_create',
+  'form_edit',
+  'form_status_change',
+  'attendance_mark',
+];
+
+function sanitizeFormForStaffPortal(form: DeptForm): Record<string, unknown> {
+  const clean: Record<string, unknown> = {
+    id: truncateString(form.id || '', 120),
+    title: truncateString(form.title || 'Untitled Form', 200),
+    description: truncateString(form.description || '', 1000),
+    category: truncateString(form.category || 'General', 80),
+    status: ['Active', 'Paused', 'Closed', 'Draft'].includes(form.status) ? form.status : 'Active',
+    deadline: truncateString(form.deadline || '', 40),
+    venue: truncateString(form.venue || '', 200),
+    maxResponses:
+      typeof form.maxResponses === 'number' && Number.isFinite(form.maxResponses)
+        ? Math.floor(form.maxResponses)
+        : null,
+    preventDuplicates: Boolean(form.preventDuplicates),
+    createdAt: truncateString(form.createdAt || new Date().toISOString(), 64),
+    fields: sanitizeFormFields(form.fields),
+    announcements: sanitizeAnnouncementsForFirestore(form.announcements),
+  };
+  if (form.openAt) clean.openAt = truncateString(form.openAt, 64);
+  if (form.closeAt) clean.closeAt = truncateString(form.closeAt, 64);
+  if (form.closedMessage) clean.closedMessage = truncateString(form.closedMessage, 400);
+  if (form.paymentConfig && typeof form.paymentConfig === 'object') {
+    clean.paymentConfig = {
+      enabled: Boolean(form.paymentConfig.enabled),
+      amount: Number(form.paymentConfig.amount) || 0,
+      currency: truncateString(form.paymentConfig.currency || 'PKR', 16),
+      refundable: Boolean(form.paymentConfig.refundable),
+      ...(form.paymentConfig.instructions
+        ? { instructions: truncateString(form.paymentConfig.instructions, 300) }
+        : {}),
+    };
+  }
+  return clean;
+}
+
+function sanitizeMinimalRecordForStaffPortal(rec: FormRecord): Record<string, unknown> {
+  const safeData: Record<string, string> = {
+    fullName: truncateString(rec.data?.fullName || '', 140),
+    regNo: truncateString(rec.data?.regNo || '', 80),
+    semester: truncateString(rec.data?.semester || '', 60),
+    department: truncateString(rec.data?.department || '', 140),
+    [ATTENDANCE_STATUS_KEY]: rec.data?.[ATTENDANCE_STATUS_KEY] === 'Present' ? 'Present' : 'Absent',
+  };
+  if (rec.data?.[ATTENDANCE_AT_KEY]) {
+    safeData[ATTENDANCE_AT_KEY] = truncateString(rec.data[ATTENDANCE_AT_KEY], 64);
+  }
+  if (rec.data?.[ATTENDANCE_METHOD_KEY] === 'qr' || rec.data?.[ATTENDANCE_METHOD_KEY] === 'manual') {
+    safeData[ATTENDANCE_METHOD_KEY] = rec.data[ATTENDANCE_METHOD_KEY];
+  }
+  return {
+    id: truncateString(rec.id || '', 120),
+    formId: truncateString(rec.formId || '', 120),
+    submittedAt: truncateString(rec.submittedAt || '', 64),
+    status: ['Verified', 'Pending', 'Flagged'].includes(rec.status) ? rec.status : 'Pending',
+    syncState: 'Synced',
+    verificationCode: truncateString(rec.verificationCode || '', 80),
+    data: safeData,
+  };
+}
+
+/**
+ * Publishes or updates a delegated staff member's salted-hash credential in /publicForms/{staffacc_hash}
+ * so the staff member can sign in immediately from any browser, phone, or shared URL
+ * using already-deployed Firestore security rules (zero manual rule deployment required).
+ */
+export async function syncStaffAccountToFirestore(
+  account: StaffAccount,
+  ownerId: string,
+  portalKey: string
+): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const normalizedUsername = normalizeStaffUsername(account.username);
+  if (!normalizedUsername || !account.passcodeHash || !account.passcodeSalt) return;
+  const accessId = await computeStaffAccessDocId(normalizedUsername);
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
+  const safePortalKey = sanitizeFirestoreId(portalKey, `${STAFF_PORTAL_DOC_PREFIX}default`);
+  const docPath = `publicForms/${accessId}`;
+
+  const cleanAssignedFormIds = Array.isArray(account.assignedFormIds)
+    ? account.assignedFormIds
+        .slice(0, 50)
+        .map((fid) => truncateString(String(fid || ''), 120))
+        .filter(Boolean)
+    : [];
+
+  const isActive = account.active !== false;
+  const mutableFields: Record<string, unknown> = {
+    title: 'Staff Access',
+    category: '__staff_access__',
+    status: isActive ? 'Active' : 'Paused',
+    fields: [],
+    branding: {
+      __kind: 'staff_access_v1',
+      staffId: truncateString(account.id || accessId, 128),
+      name: truncateString(account.name || normalizedUsername, 120, 'Staff Member'),
+      username: truncateString(normalizedUsername, 64),
+      role: isValidStaffRole(account.role) ? account.role : 'attendance_officer',
+      passcodeHash: truncateString(account.passcodeHash, 128),
+      passcodeSalt: truncateString(account.passcodeSalt, 128),
+      active: isActive ? '1' : '0',
+      portalKey: safePortalKey,
+    },
+    certificateConfig: {
+      __kind: 'staff_access_scope_v1',
+      assignedFormIds: cleanAssignedFormIds,
+    },
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const ref = doc(db, 'publicForms', accessId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        formId: accessId,
+        ownerId: safeOwnerId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function deleteStaffAccountFromFirestore(username: string): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const normalized = normalizeStaffUsername(username);
+  if (!normalized) return;
+  try {
+    const accessId = await computeStaffAccessDocId(normalized);
+    await deleteDoc(doc(db, 'publicForms', accessId));
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
+/**
+ * Publishes a strictly privacy-stripped workspace snapshot (forms + ONLY Name/RegNo/Semester/Dept records + branding)
+ * to /publicForms/{staffptl_key} (status Draft) so cross-device staff portals immediately load events & minimal rosters.
+ */
+export async function syncStaffPortalSnapshotToFirestore(
+  portalKey: string,
+  ownerId: string,
+  payload: {
+    forms: DeptForm[];
+    minimalRecords: FormRecord[];
+    branding: Partial<DeptSettings>;
+  }
+): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const safePortalKey = sanitizeFirestoreId(portalKey, `${STAFF_PORTAL_DOC_PREFIX}default`);
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
+  const docPath = `publicForms/${safePortalKey}`;
+
+  const safeForms = (payload.forms || []).slice(0, 60).map(sanitizeFormForStaffPortal);
+  const safeMinimalRecords = (payload.minimalRecords || [])
+    .slice(0, 300)
+    .map(sanitizeMinimalRecordForStaffPortal);
+
+  const safeBranding: Record<string, string> = {
+    __kind: 'staff_portal_v1',
+    universityName: truncateString(payload.branding.universityName || '', 160),
+    universityShortName: truncateString(payload.branding.universityShortName || '', 40),
+    departmentName: truncateString(payload.branding.departmentName || '', 160),
+    refPrefix: truncateString(payload.branding.refPrefix || 'DEPT', 24),
+    accentColor: truncateString(payload.branding.accentColor || '#1B3B8C', 32),
+  };
+  if (payload.branding.logoDataUrl && payload.branding.logoDataUrl.length <= 90_000) {
+    safeBranding.logoDataUrl = payload.branding.logoDataUrl;
+  }
+  if (
+    payload.branding.universityLogoDataUrl &&
+    payload.branding.universityLogoDataUrl.length <= 90_000
+  ) {
+    safeBranding.universityLogoDataUrl = payload.branding.universityLogoDataUrl;
+  }
+
+  const mutableFields: Record<string, unknown> = {
+    title: 'Staff Portal Snapshot',
+    category: '__staff_portal__',
+    status: 'Draft',
+    fields: [],
+    branding: safeBranding,
+    certificateConfig: {
+      __kind: 'staff_portal_v1',
+      forms: safeForms,
+      minimalRecords: safeMinimalRecords,
+    },
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const ref = doc(db, 'publicForms', safePortalKey);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        formId: safePortalKey,
+        ownerId: safeOwnerId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+/**
+ * Verifies a delegated staff member's username + passcode directly against /publicForms/{staffacc_hash}.
+ * Works across all devices, browsers, Incognito windows, and both Dev & Shared App URLs without requiring Firebase Auth.
+ */
+export async function authenticateStaffViaFirestore(
+  usernameInput: string,
+  passcodeInput: string
+): Promise<FirestoreStaffAuthResult> {
+  if (!isFirestoreConfigured || !db) {
+    return { ok: false, reason: 'not_configured', error: 'Cloud sign-in is not configured.' };
+  }
+  const normalized = normalizeStaffUsername(usernameInput);
+  if (!normalized) {
+    return {
+      ok: false,
+      reason: 'not_found',
+      error: 'Enter your assigned Staff Username or ID.',
+    };
+  }
+  if (!passcodeInput.trim()) {
+    return {
+      ok: false,
+      reason: 'invalid_passcode',
+      error: 'Enter your assigned Staff Passcode.',
+    };
+  }
+
+  try {
+    const accessId = await computeStaffAccessDocId(normalized);
+    const snap = await getDoc(doc(db, 'publicForms', accessId));
+    if (!snap.exists()) {
+      return {
+        ok: false,
+        reason: 'not_found',
+        error: 'Invalid staff username or passcode.',
+      };
+    }
+
+    const d = snap.data();
+    const b = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+      string,
+      unknown
+    >;
+    if (b.__kind !== 'staff_access_v1') {
+      return {
+        ok: false,
+        reason: 'not_found',
+        error: 'Invalid staff username or passcode.',
+      };
+    }
+
+    if (d.status !== 'Active' || b.active === '0' || b.active === false) {
+      return {
+        ok: false,
+        reason: 'paused',
+        error: 'This staff account has been paused by the Department Admin.',
+      };
+    }
+
+    const salt = typeof b.passcodeSalt === 'string' ? b.passcodeSalt : '';
+    const hash = typeof b.passcodeHash === 'string' ? b.passcodeHash : '';
+    const valid = await verifyStaffPasscode(passcodeInput, salt, hash);
+    if (!valid) {
+      return {
+        ok: false,
+        reason: 'invalid_passcode',
+        error: 'Invalid staff username or passcode.',
+      };
+    }
+
+    const scopeObj = (
+      d.certificateConfig && typeof d.certificateConfig === 'object' ? d.certificateConfig : {}
+    ) as Record<string, unknown>;
+    const role: StaffRoleId = isValidStaffRole(b.role) ? b.role : 'attendance_officer';
+    const account: StaffAccount = {
+      id: String(b.staffId || accessId),
+      name: String(b.name || normalized),
+      username: normalizeStaffUsername(String(b.username || normalized)),
+      role,
+      passcodeHash: hash,
+      passcodeSalt: salt,
+      assignedFormIds: Array.isArray(scopeObj.assignedFormIds)
+        ? scopeObj.assignedFormIds.map((fid) => String(fid)).filter(Boolean)
+        : [],
+      active: true,
+      createdAt:
+        typeof d.createdAt?.toDate === 'function'
+          ? d.createdAt.toDate().toISOString()
+          : new Date().toISOString(),
+    };
+
+    return {
+      ok: true,
+      account,
+      accessId,
+      portalKey: typeof b.portalKey === 'string' ? b.portalKey : '',
+    };
+  } catch {
+    return {
+      ok: false,
+      reason: 'unreachable',
+      error: 'Cloud authentication temporarily unavailable.',
+    };
+  }
+}
+
+export async function fetchStaffPortalSnapshotFromFirestore(
+  portalKey: string,
+  role: StaffRoleId
+): Promise<{
+  forms: DeptForm[];
+  records: FormRecord[];
+  branding: Partial<DeptSettings>;
+} | null> {
+  if (!isFirestoreConfigured || !db || !portalKey) return null;
+  const safePortalKey = sanitizeFirestoreId(portalKey, `${STAFF_PORTAL_DOC_PREFIX}default`);
+  try {
+    const snap = await getDoc(doc(db, 'publicForms', safePortalKey));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    const payload = (
+      d.certificateConfig && typeof d.certificateConfig === 'object' ? d.certificateConfig : {}
+    ) as Record<string, unknown>;
+    const roleDef = STAFF_ROLE_DEFINITIONS[role];
+
+    const forms: DeptForm[] = Array.isArray(payload.forms)
+      ? (payload.forms as Record<string, unknown>[]).map((raw) => ({
+          id: String(raw.id || ''),
+          title: String(raw.title || 'Untitled Form'),
+          description: String(raw.description || ''),
+          category: String(raw.category || 'General'),
+          status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(raw.status))
+            ? raw.status
+            : 'Active') as DeptForm['status'],
+          deadline: String(raw.deadline || ''),
+          venue: String(raw.venue || ''),
+          maxResponses: typeof raw.maxResponses === 'number' ? raw.maxResponses : null,
+          preventDuplicates: Boolean(raw.preventDuplicates),
+          openAt: typeof raw.openAt === 'string' ? raw.openAt : undefined,
+          closeAt: typeof raw.closeAt === 'string' ? raw.closeAt : undefined,
+          closedMessage: typeof raw.closedMessage === 'string' ? raw.closedMessage : undefined,
+          paymentConfig:
+            raw.paymentConfig && typeof raw.paymentConfig === 'object'
+              ? (raw.paymentConfig as DeptForm['paymentConfig'])
+              : undefined,
+          createdAt: String(raw.createdAt || new Date().toISOString()),
+          fields: sanitizeFormFields(raw.fields as FormField[]),
+          announcements: sanitizeAnnouncementsForFirestore(
+            raw.announcements as DeptForm['announcements']
+          ),
+        }))
+      : [];
+
+    // Privacy invariant: Form Creator NEVER receives participant records
+    const records: FormRecord[] =
+      roleDef.canTakeAttendance && Array.isArray(payload.minimalRecords)
+        ? (payload.minimalRecords as Record<string, unknown>[]).map((raw) => ({
+            id: String(raw.id || ''),
+            formId: String(raw.formId || ''),
+            submittedAt: String(raw.submittedAt || new Date().toISOString()),
+            status: (['Verified', 'Pending', 'Flagged'].includes(String(raw.status))
+              ? raw.status
+              : 'Pending') as RecordStatus,
+            syncState: 'Synced',
+            verificationCode:
+              typeof raw.verificationCode === 'string' ? raw.verificationCode : undefined,
+            data:
+              raw.data && typeof raw.data === 'object'
+                ? (raw.data as Record<string, string>)
+                : {},
+          }))
+        : [];
+
+    const brandingRaw =
+      d.branding && typeof d.branding === 'object'
+        ? (d.branding as Record<string, unknown>)
+        : {};
+    const branding: Partial<DeptSettings> = {
+      universityName:
+        typeof brandingRaw.universityName === 'string' ? brandingRaw.universityName : undefined,
+      universityShortName:
+        typeof brandingRaw.universityShortName === 'string'
+          ? brandingRaw.universityShortName
+          : undefined,
+      departmentName:
+        typeof brandingRaw.departmentName === 'string' ? brandingRaw.departmentName : undefined,
+      refPrefix: typeof brandingRaw.refPrefix === 'string' ? brandingRaw.refPrefix : undefined,
+      accentColor:
+        typeof brandingRaw.accentColor === 'string' ? brandingRaw.accentColor : undefined,
+      logoDataUrl:
+        typeof brandingRaw.logoDataUrl === 'string' ? brandingRaw.logoDataUrl : undefined,
+      universityLogoDataUrl:
+        typeof brandingRaw.universityLogoDataUrl === 'string'
+          ? brandingRaw.universityLogoDataUrl
+          : undefined,
+    };
+
+    return { forms, records, branding };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeStaffAuditEventToFirestore(
+  accessId: string,
+  entry: StaffAuditLogEntry
+): Promise<void> {
+  if (!isFirestoreConfigured || !db || !accessId) return;
+  const safeAccessId = sanitizeFirestoreId(accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
+  const safeSuffix = sanitizeFirestoreId(
+    entry.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    `${Date.now()}`
+  );
+  const recordId = safeSuffix.startsWith('stfevt-')
+    ? safeSuffix.slice(0, 120)
+    : `stfevt-${safeSuffix}`.slice(0, 120);
+  const safeAction: StaffAuditActionType = VALID_AUDIT_ACTIONS.includes(entry.action)
+    ? entry.action
+    : 'portal_open';
+  const safeActorRole =
+    entry.actorRole === 'admin' || isValidStaffRole(entry.actorRole)
+      ? entry.actorRole
+      : 'attendance_officer';
+  const timestamp = truncateString(entry.timestamp || new Date().toISOString(), 64);
+
+  const dataMap: Record<string, string> = {
+    __staffChannel: 'audit',
+    eventId: truncateString(entry.id || recordId, 120),
+    actorId: truncateString(entry.actorId || safeAccessId, 120),
+    actorName: truncateString(entry.actorName || 'Staff', 120, 'Staff'),
+    actorUsername: truncateString(entry.actorUsername || 'staff', 64, 'staff'),
+    actorRole: safeActorRole,
+    portal: truncateString(entry.portal || 'Staff Portal', 100, 'Staff Portal'),
+    action: safeAction,
+    summary: truncateString(entry.summary || safeAction, 300, safeAction),
+    timestamp,
+  };
+  if (entry.targetId) dataMap.targetId = truncateString(entry.targetId, 120);
+  if (entry.targetName) dataMap.targetName = truncateString(entry.targetName, 160);
+  if (entry.meta && typeof entry.meta === 'object' && Object.keys(entry.meta).length > 0) {
+    dataMap.metaJson = truncateString(JSON.stringify(entry.meta), 600);
+  }
+
+  try {
+    await setDoc(doc(db, 'submissions', recordId), {
+      recordId,
+      formId: safeAccessId,
+      submittedAt: timestamp,
+      status: 'Pending',
+      syncState: 'Synced',
+      source: 'public-link',
+      data: dataMap,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking: local/server audit log still captures the event
+  }
+}
+
+export async function clearStaffAuditEventsInFirestore(eventDocIds: string[]): Promise<void> {
+  if (!isFirestoreConfigured || !db || eventDocIds.length === 0) return;
+  for (const rawId of eventDocIds.slice(0, 300)) {
+    const safeId = sanitizeFirestoreId(rawId, '');
+    if (!safeId) continue;
+    const docId = safeId.startsWith('stfevt-') ? safeId : `stfevt-${safeId}`;
+    try {
+      await deleteDoc(doc(db, 'submissions', docId));
+    } catch {
+      // Ignore already-deleted or non-cloud entries
+    }
+  }
+}
+
+export async function writeStaffActionToFirestore(params: {
+  accessId: string;
+  actorId: string;
+  actorUsername: string;
+  actionType: 'attendance_mark' | 'form_upsert';
+  recordId?: string;
+  formId?: string;
+  attendanceStatus?: 'Present' | 'Absent';
+  attendanceMethod?: 'qr' | 'manual';
+  checkedInAt?: string;
+  formPayload?: DeptForm;
+}): Promise<void> {
+  if (!isFirestoreConfigured || !db || !params.accessId) return;
+  const safeAccessId = sanitizeFirestoreId(params.accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
+  const docId = sanitizeFirestoreId(
+    `stfact-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    `stfact-${Date.now()}`
+  );
+  const nowIso = new Date().toISOString();
+  const dataMap: Record<string, string> = {
+    __staffChannel: 'action',
+    actionType: params.actionType,
+    actorId: truncateString(params.actorId || safeAccessId, 120),
+    actorUsername: truncateString(params.actorUsername || 'staff', 64),
+  };
+  if (params.recordId) dataMap.recordId = truncateString(params.recordId, 120);
+  if (params.formId) dataMap.formId = truncateString(params.formId, 120);
+  if (params.attendanceStatus) dataMap.attendanceStatus = params.attendanceStatus;
+  if (params.attendanceMethod) dataMap.attendanceMethod = params.attendanceMethod;
+  if (params.checkedInAt) dataMap.checkedInAt = truncateString(params.checkedInAt, 64);
+
+  const payload: Record<string, unknown> = {
+    recordId: docId,
+    formId: safeAccessId,
+    submittedAt: nowIso,
+    status: 'Pending',
+    syncState: 'Synced',
+    source: 'public-link',
+    data: dataMap,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.formPayload) {
+    payload.payment = {
+      __staffFormPayload: sanitizeFormForStaffPortal(params.formPayload),
+    };
+  }
+
+  try {
+    await setDoc(doc(db, 'submissions', docId), payload);
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+export async function deleteStaffActionFromFirestore(actionId: string): Promise<void> {
+  if (!isFirestoreConfigured || !db || !actionId) return;
+  const safeId = sanitizeFirestoreId(actionId, '');
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'submissions', safeId));
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
+

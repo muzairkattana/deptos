@@ -104,6 +104,7 @@ export function isValidStaffRole(value: unknown): value is StaffRoleId {
 export function normalizeStaffUsername(raw: string): string {
   return raw
     .trim()
+    .replace(/^@+/, '')
     .toLowerCase()
     .replace(/\s+/g, '.')
     .replace(/[^a-z0-9._@-]/g, '')
@@ -251,6 +252,37 @@ export function generateSaltHex(byteLength = 16): string {
     }
   }
   return bytesToHex(bytes);
+}
+
+export const STAFF_ACCESS_DOC_PREFIX = 'staffacc_';
+export const STAFF_PORTAL_DOC_PREFIX = 'staffptl_';
+
+/**
+ * Generates an unguessable high-entropy portal snapshot ID for scoped staff workspace sync.
+ */
+export function generateStaffPortalKey(): string {
+  return `${STAFF_PORTAL_DOC_PREFIX}${generateSaltHex(16)}`;
+}
+
+/**
+ * Deterministic Firestore document ID derived from normalized staff username.
+ * Allows exact single-document credential lookup across any device without listing accounts.
+ */
+export async function computeStaffAccessDocId(usernameInput: string): Promise<string> {
+  const normalized = normalizeStaffUsername(usernameInput);
+  if (!normalized) {
+    throw new Error('Staff username is required.');
+  }
+  const encoder = new TextEncoder();
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Secure cryptographic hashing is unavailable in this environment.');
+  }
+  const digest = await subtle.digest(
+    'SHA-256',
+    encoder.encode(`deptos-staff-user-v1:${normalized}`)
+  );
+  return `${STAFF_ACCESS_DOC_PREFIX}${bytesToHex(new Uint8Array(digest)).slice(0, 40)}`;
 }
 
 /**

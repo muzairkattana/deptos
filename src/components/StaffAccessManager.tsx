@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   FilePlus2,
@@ -428,9 +429,18 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-bold text-slate-900 truncate">{acct.name}</p>
-                          <span className="text-xs font-mono-tabular text-slate-500">
-                            @{acct.username}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(acct.username).catch(() => {});
+                              onToast(`Copied Staff Username "${acct.username}".`, 'info');
+                            }}
+                            title="Copy exact Staff Username"
+                            className="inline-flex items-center gap-1 text-xs font-mono-tabular text-slate-600 hover:text-[var(--brand-primary)] transition-colors"
+                          >
+                            <span>{acct.username}</span>
+                            <Copy className="w-3 h-3 opacity-70" />
+                          </button>
                           <span
                             className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
                               acct.active

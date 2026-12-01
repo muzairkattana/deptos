@@ -1,18 +1,28 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import type {
+  DeptForm,
+  FormRecord,
   StaffAccount,
   StaffAuditActionType,
   StaffAuditLogEntry,
-  StaffRoleId,
   StaffSession,
 } from '../types';
 import {
   STAFF_ROLE_DEFINITIONS,
+  canStaffAccessForm,
   createStaffAuditLogEntry,
   formatSessionDuration,
   isValidStaffRole,
   normalizeStaffUsername,
 } from './staffRoles';
+import {
+  ATTENDANCE_AT_KEY,
+  ATTENDANCE_METHOD_KEY,
+  ATTENDANCE_STATUS_KEY,
+  applyRecordAttendance,
+  getRecordAttendance,
+} from './attendanceEngine';
 
 const VALID_AUDIT_ACTIONS = new Set<StaffAuditActionType>([
   'portal_open',
@@ -22,6 +32,35 @@ const VALID_AUDIT_ACTIONS = new Set<StaffAuditActionType>([
   'form_status_change',
   'attendance_mark',
 ]);
+
+export interface StaffWorkspaceBranding {
+  universityName?: string;
+  universityShortName?: string;
+  departmentName?: string;
+  refPrefix?: string;
+  accentColor?: string;
+  logoDataUrl?: string;
+  universityLogoDataUrl?: string;
+}
+
+export interface StaffPendingAttendanceUpdate {
+  recordId: string;
+  formId: string;
+  status: 'Present' | 'Absent';
+  method: 'qr' | 'manual';
+  checkedInAt?: string;
+  updatedAt: string;
+}
+
+interface PersistedStaffStoreSnapshot {
+  accounts: StaffAccount[];
+  auditLogs: StaffAuditLogEntry[];
+  forms: DeptForm[];
+  minimalRecords: FormRecord[];
+  branding: StaffWorkspaceBranding;
+  pendingAttendanceUpdates: StaffPendingAttendanceUpdate[];
+  pendingStaffForms: DeptForm[];
+}
 
 function computeSaltedPasscodeHashNode(passcode: string, salt: string): string {
   const clean = passcode.trim();
@@ -47,13 +86,126 @@ function timingSafeHexMatch(a: string, b: string): boolean {
   }
 }
 
+function sanitizeMinimalRecordInput(raw: unknown): FormRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 120) : '';
+  const formId = typeof obj.formId === 'string' ? obj.formId.trim().slice(0, 120) : '';
+  if (!id || !formId) return null;
+  const rawData =
+    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : {};
+  // Strictly whitelist ONLY the 4 approved identity fields + attendance keys (zero email/phone/payment)
+  const safeData: Record<string, string> = {
+    fullName: typeof rawData.fullName === 'string' ? rawData.fullName.slice(0, 140) : '',
+    regNo: typeof rawData.regNo === 'string' ? rawData.regNo.slice(0, 80) : '',
+    semester: typeof rawData.semester === 'string' ? rawData.semester.slice(0, 60) : '',
+    department: typeof rawData.department === 'string' ? rawData.department.slice(0, 140) : '',
+    [ATTENDANCE_STATUS_KEY]:
+      rawData[ATTENDANCE_STATUS_KEY] === 'Present' ? 'Present' : 'Absent',
+  };
+  if (typeof rawData[ATTENDANCE_AT_KEY] === 'string' && rawData[ATTENDANCE_AT_KEY]) {
+    safeData[ATTENDANCE_AT_KEY] = String(rawData[ATTENDANCE_AT_KEY]).slice(0, 64);
+  }
+  if (rawData[ATTENDANCE_METHOD_KEY] === 'qr' || rawData[ATTENDANCE_METHOD_KEY] === 'manual') {
+    safeData[ATTENDANCE_METHOD_KEY] = rawData[ATTENDANCE_METHOD_KEY];
+  }
+  return {
+    id,
+    formId,
+    submittedAt:
+      typeof obj.submittedAt === 'string' ? obj.submittedAt.slice(0, 64) : new Date().toISOString(),
+    status:
+      obj.status === 'Verified' || obj.status === 'Flagged' ? obj.status : 'Pending',
+    syncState: 'Synced',
+    verificationCode:
+      typeof obj.verificationCode === 'string' ? obj.verificationCode.slice(0, 80) : undefined,
+    data: safeData,
+  };
+}
+
 export class StaffServerStore {
   private accountsById = new Map<string, StaffAccount>();
   private sessionsByToken = new Map<string, StaffSession>();
   private auditLogs: StaffAuditLogEntry[] = [];
+  private formsById = new Map<string, DeptForm>();
+  private minimalRecordsById = new Map<string, FormRecord>();
+  private branding: StaffWorkspaceBranding = {};
+  private pendingAttendanceByRecordId = new Map<string, StaffPendingAttendanceUpdate>();
+  private pendingFormsById = new Map<string, DeptForm>();
   private readonly maxLogs = 500;
+  private readonly storagePath?: string;
 
-  syncAccounts(rawAccounts: unknown[]): number {
+  constructor(storagePath?: string) {
+    this.storagePath = storagePath;
+    if (storagePath) {
+      this.loadFromDisk();
+    }
+  }
+
+  private loadFromDisk(): void {
+    if (!this.storagePath) return;
+    try {
+      if (!fs.existsSync(this.storagePath)) return;
+      const raw = fs.readFileSync(this.storagePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedStaffStoreSnapshot>;
+      if (Array.isArray(parsed.accounts)) {
+        this.syncAccounts(parsed.accounts, true);
+      }
+      if (Array.isArray(parsed.auditLogs)) {
+        this.auditLogs = parsed.auditLogs.slice(0, this.maxLogs);
+      }
+      if (Array.isArray(parsed.forms)) {
+        for (const form of parsed.forms) {
+          if (form && typeof form.id === 'string') {
+            this.formsById.set(form.id, form);
+          }
+        }
+      }
+      if (Array.isArray(parsed.minimalRecords)) {
+        for (const rec of parsed.minimalRecords) {
+          const clean = sanitizeMinimalRecordInput(rec);
+          if (clean) this.minimalRecordsById.set(clean.id, clean);
+        }
+      }
+      if (parsed.branding && typeof parsed.branding === 'object') {
+        this.branding = parsed.branding;
+      }
+      if (Array.isArray(parsed.pendingAttendanceUpdates)) {
+        for (const u of parsed.pendingAttendanceUpdates) {
+          if (u?.recordId) this.pendingAttendanceByRecordId.set(u.recordId, u);
+        }
+      }
+      if (Array.isArray(parsed.pendingStaffForms)) {
+        for (const f of parsed.pendingStaffForms) {
+          if (f?.id) this.pendingFormsById.set(f.id, f);
+        }
+      }
+    } catch {
+      // Ignore corrupt/unreadable cache file; fresh store starts cleanly
+    }
+  }
+
+  private saveToDisk(): void {
+    if (!this.storagePath) return;
+    try {
+      const payload: PersistedStaffStoreSnapshot = {
+        accounts: Array.from(this.accountsById.values()),
+        auditLogs: this.auditLogs.slice(0, this.maxLogs),
+        forms: Array.from(this.formsById.values()),
+        minimalRecords: Array.from(this.minimalRecordsById.values()),
+        branding: this.branding,
+        pendingAttendanceUpdates: Array.from(this.pendingAttendanceByRecordId.values()),
+        pendingStaffForms: Array.from(this.pendingFormsById.values()),
+      };
+      const tmpPath = `${this.storagePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+      fs.renameSync(tmpPath, this.storagePath);
+    } catch {
+      // Non-fatal in read-only environments
+    }
+  }
+
+  syncAccounts(rawAccounts: unknown[], skipDiskWrite = false): number {
     const nextMap = new Map<string, StaffAccount>();
     for (const item of rawAccounts) {
       if (!item || typeof item !== 'object') continue;
@@ -105,7 +257,210 @@ export class StaffServerStore {
       }
     }
 
+    if (!skipDiskWrite) {
+      this.saveToDisk();
+    }
     return this.accountsById.size;
+  }
+
+  syncWorkspaceSnapshot(payload: {
+    forms?: unknown[];
+    minimalRecords?: unknown[];
+    branding?: StaffWorkspaceBranding;
+  }): { forms: number; records: number } {
+    if (Array.isArray(payload.forms)) {
+      const nextForms = new Map<string, DeptForm>();
+      for (const f of payload.forms.slice(0, 120)) {
+        if (!f || typeof f !== 'object') continue;
+        const form = f as DeptForm;
+        if (typeof form.id === 'string' && form.id.trim()) {
+          nextForms.set(form.id.trim(), form);
+        }
+      }
+      // Keep any pending staff-created forms that haven't been consumed by Admin yet
+      for (const [fid, pendingForm] of this.pendingFormsById.entries()) {
+        if (!nextForms.has(fid)) {
+          nextForms.set(fid, pendingForm);
+        }
+      }
+      this.formsById = nextForms;
+    }
+
+    if (Array.isArray(payload.minimalRecords)) {
+      const nextRecords = new Map<string, FormRecord>();
+      for (const rawRec of payload.minimalRecords.slice(0, 2000)) {
+        const clean = sanitizeMinimalRecordInput(rawRec);
+        if (!clean) continue;
+        // Overlay any pending staff attendance update if it hasn't been synced to Admin yet
+        const pendingAtt = this.pendingAttendanceByRecordId.get(clean.id);
+        if (pendingAtt) {
+          nextRecords.set(
+            clean.id,
+            applyRecordAttendance(
+              clean,
+              pendingAtt.status,
+              pendingAtt.method,
+              pendingAtt.checkedInAt || pendingAtt.updatedAt
+            )
+          );
+        } else {
+          nextRecords.set(clean.id, clean);
+        }
+      }
+      this.minimalRecordsById = nextRecords;
+    }
+
+    if (payload.branding && typeof payload.branding === 'object') {
+      this.branding = {
+        universityName:
+          typeof payload.branding.universityName === 'string'
+            ? payload.branding.universityName.slice(0, 160)
+            : undefined,
+        universityShortName:
+          typeof payload.branding.universityShortName === 'string'
+            ? payload.branding.universityShortName.slice(0, 40)
+            : undefined,
+        departmentName:
+          typeof payload.branding.departmentName === 'string'
+            ? payload.branding.departmentName.slice(0, 160)
+            : undefined,
+        refPrefix:
+          typeof payload.branding.refPrefix === 'string'
+            ? payload.branding.refPrefix.slice(0, 24)
+            : undefined,
+        accentColor:
+          typeof payload.branding.accentColor === 'string'
+            ? payload.branding.accentColor.slice(0, 32)
+            : undefined,
+        logoDataUrl:
+          typeof payload.branding.logoDataUrl === 'string' &&
+          payload.branding.logoDataUrl.length <= 220_000
+            ? payload.branding.logoDataUrl
+            : undefined,
+        universityLogoDataUrl:
+          typeof payload.branding.universityLogoDataUrl === 'string' &&
+          payload.branding.universityLogoDataUrl.length <= 220_000
+            ? payload.branding.universityLogoDataUrl
+            : undefined,
+      };
+    }
+
+    this.saveToDisk();
+    return { forms: this.formsById.size, records: this.minimalRecordsById.size };
+  }
+
+  getWorkspaceForSession(token: string): {
+    forms: DeptForm[];
+    records: FormRecord[];
+    branding: StaffWorkspaceBranding;
+  } | null {
+    const session = this.verifySession(token);
+    if (!session) return null;
+    const roleDef = STAFF_ROLE_DEFINITIONS[session.role];
+    const scopedForms = Array.from(this.formsById.values()).filter((f) =>
+      canStaffAccessForm(session.assignedFormIds, f.id)
+    );
+    // Strict server-side privacy boundary: Form Creator NEVER receives participant records
+    const scopedRecords = roleDef.canTakeAttendance
+      ? Array.from(this.minimalRecordsById.values()).filter((r) =>
+          canStaffAccessForm(session.assignedFormIds, r.formId)
+        )
+      : [];
+    return {
+      forms: scopedForms,
+      records: scopedRecords,
+      branding: this.branding,
+    };
+  }
+
+  recordAttendanceForSession(
+    token: string,
+    payload: {
+      recordId?: unknown;
+      formId?: unknown;
+      status?: unknown;
+      method?: unknown;
+      checkedInAt?: unknown;
+    }
+  ): StaffPendingAttendanceUpdate | null {
+    const session = this.verifySession(token);
+    if (!session) return null;
+    const roleDef = STAFF_ROLE_DEFINITIONS[session.role];
+    if (!roleDef.canTakeAttendance) return null;
+
+    const recordId = typeof payload.recordId === 'string' ? payload.recordId.trim().slice(0, 120) : '';
+    const formId = typeof payload.formId === 'string' ? payload.formId.trim().slice(0, 120) : '';
+    if (!recordId || !formId || !canStaffAccessForm(session.assignedFormIds, formId)) {
+      return null;
+    }
+    const status: 'Present' | 'Absent' = payload.status === 'Present' ? 'Present' : 'Absent';
+    const method: 'qr' | 'manual' = payload.method === 'qr' ? 'qr' : 'manual';
+    const checkedInAt =
+      status === 'Present'
+        ? typeof payload.checkedInAt === 'string' && payload.checkedInAt
+          ? payload.checkedInAt.slice(0, 64)
+          : new Date().toISOString()
+        : undefined;
+
+    const update: StaffPendingAttendanceUpdate = {
+      recordId,
+      formId,
+      status,
+      method,
+      checkedInAt,
+      updatedAt: new Date().toISOString(),
+    };
+    this.pendingAttendanceByRecordId.set(recordId, update);
+
+    const existing = this.minimalRecordsById.get(recordId);
+    if (existing) {
+      this.minimalRecordsById.set(
+        recordId,
+        applyRecordAttendance(existing, status, method, checkedInAt || update.updatedAt)
+      );
+    }
+    this.saveToDisk();
+    return update;
+  }
+
+  upsertFormForSession(token: string, rawForm: unknown): DeptForm | null {
+    const session = this.verifySession(token);
+    if (!session) return null;
+    const roleDef = STAFF_ROLE_DEFINITIONS[session.role];
+    if (!roleDef.canManageForms) return null;
+    if (!rawForm || typeof rawForm !== 'object') return null;
+
+    const form = rawForm as DeptForm;
+    if (typeof form.id !== 'string' || !form.id.trim()) return null;
+    const cleanId = form.id.trim().slice(0, 120);
+    // Allow creating a brand-new form OR editing an assigned form
+    const isExisting = this.formsById.has(cleanId);
+    if (isExisting && !canStaffAccessForm(session.assignedFormIds, cleanId)) {
+      return null;
+    }
+    const safeForm: DeptForm = {
+      ...form,
+      id: cleanId,
+      title: typeof form.title === 'string' ? form.title.slice(0, 200) : 'Untitled Form',
+    };
+    this.formsById.set(cleanId, safeForm);
+    this.pendingFormsById.set(cleanId, safeForm);
+    this.saveToDisk();
+    return safeForm;
+  }
+
+  consumePendingUpdates(): {
+    attendanceUpdates: StaffPendingAttendanceUpdate[];
+    staffForms: DeptForm[];
+  } {
+    const attendanceUpdates = Array.from(this.pendingAttendanceByRecordId.values());
+    const staffForms = Array.from(this.pendingFormsById.values());
+    if (attendanceUpdates.length > 0 || staffForms.length > 0) {
+      this.pendingAttendanceByRecordId.clear();
+      this.pendingFormsById.clear();
+      this.saveToDisk();
+    }
+    return { attendanceUpdates, staffForms };
   }
 
   login(
@@ -166,6 +521,7 @@ export class StaffServerStore {
       timestamp: nowIso,
     });
     this.pushAuditLog(auditEntry);
+    this.saveToDisk();
 
     return { ok: true, session, auditEntry };
   }
@@ -204,6 +560,7 @@ export class StaffServerStore {
       timestamp: closedAt,
     });
     this.pushAuditLog(auditEntry);
+    this.saveToDisk();
     return auditEntry;
   }
 
@@ -259,36 +616,34 @@ export class StaffServerStore {
       entry.id = payload.id.trim();
     }
     this.pushAuditLog(entry);
+    this.saveToDisk();
     return entry;
   }
 
-  pushAuditLog(entry: StaffAuditLogEntry): void {
-    if (!entry?.id) return;
-    if (this.auditLogs.some((existing) => existing.id === entry.id)) return;
-    this.auditLogs.unshift(entry);
-    if (this.auditLogs.length > this.maxLogs) {
-      this.auditLogs.length = this.maxLogs;
-    }
-  }
-
   getAuditLogs(limit = 250): StaffAuditLogEntry[] {
-    const safeLimit = Math.max(1, Math.min(this.maxLogs, Number(limit) || 250));
+    const safeLimit = Math.min(Math.max(Number(limit) || 250, 1), this.maxLogs);
     return this.auditLogs.slice(0, safeLimit);
   }
 
   clearAuditLogs(): void {
     this.auditLogs = [];
+    this.saveToDisk();
   }
 
-  getAccountCount(): number {
-    return this.accountsById.size;
+  private pushAuditLog(entry: StaffAuditLogEntry): void {
+    this.auditLogs = [entry, ...this.auditLogs.filter((e) => e.id !== entry.id)].slice(
+      0,
+      this.maxLogs
+    );
   }
 }
 
-export function extractBearerToken(authHeader: unknown): string {
-  if (typeof authHeader !== 'string') return '';
-  const match = authHeader.match(/^Bearer\s+([a-zA-Z0-9._-]+)$/i);
+export function extractBearerToken(authHeader: string | undefined): string {
+  if (!authHeader || typeof authHeader !== 'string') return '';
+  const match = authHeader.trim().match(/^Bearer\s+([a-zA-Z0-9._-]+)$/);
   return match ? match[1] : '';
 }
 
-export type StaffRoleExport = StaffRoleId;
+export function getMinimalAttendanceSnapshotCount(records: FormRecord[]): number {
+  return records.filter((r) => getRecordAttendance(r).status === 'Present').length;
+}

@@ -260,6 +260,8 @@ export interface StaffSession {
   assignedFormIds: string[];
   openedAt: string;
   portalName: string;
+  accessId?: string;
+  portalKey?: string;
 }
 
 export type StaffAuditActionType =
@@ -329,6 +331,7 @@ export interface DeptSettings {
   members: WorkspaceMember[];
   staffAccounts?: StaffAccount[];
   staffAuditLogs?: StaffAuditLogEntry[];
+  staffPortalKey?: string;
 }
 
 export interface AuthUser {

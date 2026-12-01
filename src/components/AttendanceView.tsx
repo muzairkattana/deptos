@@ -57,17 +57,30 @@ import {
   downloadAttendancePdfSheet,
 } from '../services/attendanceExport';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import { projectMinimalAttendanceStudent } from '../utils/staffRoles';
+
+export interface AttendanceMarkedEvent {
+  recordId: string;
+  studentName: string;
+  regNo: string;
+  formId: string;
+  formTitle: string;
+  status: 'Present' | 'Absent';
+  method: 'qr' | 'manual';
+}
 
 interface AttendanceViewProps {
   forms: DeptForm[];
   records: FormRecord[];
   selectedFormId: string;
   settings: DeptSettings;
+  restrictedMode?: boolean;
   isSyncingCloud?: boolean;
   onSyncCloud?: () => void;
   onSelectForm: (formId: string) => void;
   onUpdateRecord: (updated: FormRecord) => void;
   onBulkUpdateRecords: (updatedRecords: FormRecord[]) => void;
+  onAttendanceMarked?: (event: AttendanceMarkedEvent) => void;
   onToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -100,11 +113,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   records,
   selectedFormId,
   settings,
+  restrictedMode = false,
   isSyncingCloud = false,
   onSyncCloud,
   onSelectForm,
   onUpdateRecord,
   onBulkUpdateRecords,
+  onAttendanceMarked,
   onToast,
 }) => {
   const orderedForms = useMemo(() => sortFormsForAttendance(forms), [forms]);
@@ -184,6 +199,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     refPrefix: settings.refPrefix,
     soundMuted,
     onUpdateRecord,
+    onAttendanceMarked,
   });
   latestRef.current = {
     activeFormId,
@@ -192,6 +208,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     refPrefix: settings.refPrefix,
     soundMuted,
     onUpdateRecord,
+    onAttendanceMarked,
   };
 
   // Clear reset confirmation and cooldown map when switching forms
@@ -290,6 +307,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       if (outcome.kind === 'checked-in' && outcome.updatedRecord) {
         persistRecord(outcome.updatedRecord);
+        const targetForm = curForms.find((f) => f.id === curFormId);
+        latestRef.current.onAttendanceMarked?.({
+          recordId: outcome.updatedRecord.id,
+          studentName: outcome.participantName || extractParticipantName(outcome.updatedRecord, targetForm),
+          regNo: outcome.regNo || extractParticipantRegNo(outcome.updatedRecord, targetForm) || '',
+          formId: curFormId,
+          formTitle: targetForm?.title || 'Event Form',
+          status: 'Present',
+          method: 'qr',
+        });
         playAttendanceSound('success', muted);
         setRecentlyUpdatedRecordId(outcome.updatedRecord.id);
         if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
@@ -466,6 +493,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     const nextStatus = current.status === 'Present' ? 'Absent' : 'Present';
     const updated = applyRecordAttendance(record, nextStatus, 'manual');
     onUpdateRecord(updated);
+    onAttendanceMarked?.({
+      recordId: record.id,
+      studentName: extractParticipantName(record, activeForm),
+      regNo: extractParticipantRegNo(record, activeForm) || '',
+      formId: activeFormId,
+      formTitle: activeForm?.title || 'Event Form',
+      status: nextStatus,
+      method: 'manual',
+    });
     if (nextStatus === 'Present') {
       playAttendanceSound('success', soundMuted);
       setRecentlyUpdatedRecordId(record.id);
@@ -549,11 +585,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   const filteredRecords = useMemo(() => {
-    const list = filterAttendanceRecords(formRecords, activeForm, {
-      search: searchQuery,
-      filter: attendanceFilter,
-      refPrefix: settings.refPrefix,
-    });
+    const list = restrictedMode
+      ? formRecords.filter((rec) => {
+          const att = getRecordAttendance(rec);
+          if (attendanceFilter === 'present' && att.status !== 'Present') return false;
+          if (attendanceFilter === 'absent' && att.status !== 'Absent') return false;
+          const q = searchQuery.trim().toLowerCase();
+          if (!q) return true;
+          const minimal = projectMinimalAttendanceStudent(
+            rec,
+            activeForm,
+            settings.departmentName,
+            settings.refPrefix
+          );
+          return [
+            minimal.name,
+            minimal.regNo,
+            minimal.semester,
+            minimal.department,
+            minimal.verificationCode,
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q);
+        })
+      : filterAttendanceRecords(formRecords, activeForm, {
+          search: searchQuery,
+          filter: attendanceFilter,
+          refPrefix: settings.refPrefix,
+        });
 
     if (sortMode === 'name') {
       return [...list].sort((a, b) =>
@@ -623,50 +683,54 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               )}
             </div>
             <h1 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-slate-900 leading-tight">
-              Live Event Attendance
+              {restrictedMode ? 'Attendance Check-In Portal' : 'Live Event Attendance'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-              Scan badges continuously hands-free, toggle participants manually, and download official attendance sheets as PDF or Excel.
+              {restrictedMode
+                ? 'Scan student QR badges or mark attendance manually. Privacy mode shows Student Name, Registration No, Semester, and Department only.'
+                : 'Scan badges continuously hands-free, toggle participants manually, and download official attendance sheets as PDF or Excel.'}
             </p>
           </div>
 
           {/* Primary Export & Utility Actions */}
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
-            <div className="grid grid-cols-2 sm:flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handleExportPdf()}
-                disabled={exportDisabled || exportingPdf}
-                aria-label="Download attendance sheet as PDF"
-                data-testid="download-attendance-pdf-btn"
-                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                ) : (
-                  <FileText className="w-4 h-4 shrink-0" />
-                )}
-                <span>{exportingPdf ? 'Building PDF…' : 'Download PDF'}</span>
-              </button>
+            {!restrictedMode && (
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExportPdf()}
+                  disabled={exportDisabled || exportingPdf}
+                  aria-label="Download attendance sheet as PDF"
+                  data-testid="download-attendance-pdf-btn"
+                  className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {exportingPdf ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <FileText className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{exportingPdf ? 'Building PDF…' : 'Download PDF'}</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => void handleExportExcel()}
-                disabled={exportDisabled || exportingExcel}
-                aria-label="Download attendance sheet as Excel workbook"
-                data-testid="download-attendance-excel-btn"
-                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {exportingExcel ? (
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                ) : (
-                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                )}
-                <span>{exportingExcel ? 'Exporting…' : 'Download Excel'}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportExcel()}
+                  disabled={exportDisabled || exportingExcel}
+                  aria-label="Download attendance sheet as Excel workbook"
+                  data-testid="download-attendance-excel-btn"
+                  className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {exportingExcel ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{exportingExcel ? 'Exporting…' : 'Download Excel'}</span>
+                </button>
+              </div>
+            )}
 
-            <div className="grid grid-cols-3 sm:flex items-center gap-2">
+            <div className={`${restrictedMode ? 'flex' : 'grid grid-cols-3 sm:flex'} items-center gap-2`}>
               <button
                 type="button"
                 onClick={() => {
@@ -706,17 +770,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => void handleExportCsv()}
-                disabled={exportDisabled}
-                aria-label="Download raw CSV"
-                title="Download raw CSV file"
-                className="min-h-[40px] px-2.5 sm:px-3 py-2 rounded-xl bg-white/95 border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>CSV</span>
-              </button>
+              {!restrictedMode && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportCsv()}
+                  disabled={exportDisabled}
+                  aria-label="Download raw CSV"
+                  title="Download raw CSV file"
+                  className="min-h-[40px] px-2.5 sm:px-3 py-2 rounded-xl bg-white/95 border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>CSV</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1269,7 +1335,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </p>
               </div>
 
-              {formRecords.length > 0 && (
+              {!restrictedMode && formRecords.length > 0 && (
                 <div className="grid grid-cols-[1fr_auto] sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
                   {!confirmResetOpen ? (
                     <>
@@ -1326,7 +1392,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   aria-label="Search participants"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name, reg no, phone, email, or code..."
+                  placeholder={
+                    restrictedMode
+                      ? 'Search student name, reg no, semester, or department...'
+                      : 'Search name, reg no, phone, email, or code...'
+                  }
                   className="w-full min-h-[42px] pl-9 pr-8 py-2 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[var(--brand-primary)] transition-colors"
                 />
                 {searchQuery && (
@@ -1432,10 +1502,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               {filteredRecords.map((rec, index) => {
                 const att = getRecordAttendance(rec);
                 const isPresent = att.status === 'Present';
-                const name = extractParticipantName(rec, activeForm);
-                const regNo = extractParticipantRegNo(rec, activeForm);
-                const email = extractRecordEmail(rec);
-                const phone = extractRecordPhone(rec, activeForm);
+                const minimal = projectMinimalAttendanceStudent(
+                  rec,
+                  activeForm,
+                  settings.departmentName,
+                  settings.refPrefix
+                );
+                const name = restrictedMode ? minimal.name : extractParticipantName(rec, activeForm);
+                const regNo = restrictedMode
+                  ? minimal.regNo
+                  : extractParticipantRegNo(rec, activeForm);
+                const email = restrictedMode ? '' : extractRecordEmail(rec);
+                const phone = restrictedMode ? '' : extractRecordPhone(rec, activeForm);
                 const code = getRecordVerificationCode(rec, settings.refPrefix);
                 const isHighlighted = recentlyUpdatedRecordId === rec.id;
 
@@ -1467,30 +1545,53 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                            {phone && (
-                              <span className="max-w-full sm:max-w-[180px] inline-flex">
-                                <ParticipantFieldValue
-                                  field={{ id: 'whatsapp', label: 'WhatsApp', type: 'phone' }}
-                                  value={phone}
-                                />
+                          {restrictedMode ? (
+                            <div
+                              data-testid="restricted-student-meta"
+                              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <span className="text-slate-400">Semester:</span>
+                                <strong className="font-semibold text-slate-800">{minimal.semester}</strong>
                               </span>
-                            )}
-                            {email && (
-                              <span className="max-w-full sm:max-w-[235px] inline-flex">
-                                <ParticipantFieldValue
-                                  field={{ id: 'email', label: 'Email', type: 'email' }}
-                                  value={email}
-                                />
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span className="inline-flex items-center gap-1">
+                                <span className="text-slate-400">Dept:</span>
+                                <strong className="font-semibold text-slate-800">{minimal.department}</strong>
                               </span>
-                            )}
-                            {isPresent && (
-                              <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
-                                {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
-                                {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
-                              </span>
-                            )}
-                          </div>
+                              {isPresent && (
+                                <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
+                                  · {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
+                                  {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                              {phone && (
+                                <span className="max-w-full sm:max-w-[180px] inline-flex">
+                                  <ParticipantFieldValue
+                                    field={{ id: 'whatsapp', label: 'WhatsApp', type: 'phone' }}
+                                    value={phone}
+                                  />
+                                </span>
+                              )}
+                              {email && (
+                                <span className="max-w-full sm:max-w-[235px] inline-flex">
+                                  <ParticipantFieldValue
+                                    field={{ id: 'email', label: 'Email', type: 'email' }}
+                                    value={email}
+                                  />
+                                </span>
+                              )}
+                              {isPresent && (
+                                <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
+                                  {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
+                                  {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 

@@ -15,6 +15,7 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  LogOut,
   QrCode,
   Search,
   Settings,
@@ -34,6 +35,10 @@ import type {
   FormRecord,
   RecordAttachment,
   RecordStatus,
+  StaffAccount,
+  StaffAuditActionType,
+  StaffAuditLogEntry,
+  StaffSession,
   TabId,
   ToastItem,
   WorkspacePersistedData,
@@ -104,11 +109,27 @@ import type { FormsLaunchTab } from './components/FormsView';
 import type { ToolSubTab } from './components/ToolsView';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate } from './components/SignInGate';
-import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallUI';
+import { OfflineIndicator } from './components/PWAInstallUI';
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
+import type { AttendanceMarkedEvent } from './components/AttendanceView';
+import {
+  applyRecordAttendance,
+  getRecordAttendance,
+} from './utils/attendanceEngine';
+import {
+  STAFF_ROLE_DEFINITIONS,
+  authenticateStaffLocally,
+  canRoleAccessTab,
+  canStaffAccessForm,
+  createStaffAuditLogEntry,
+  formatSessionDuration,
+  getAllowedTabsForStaffRole,
+  mergeAuditLogs,
+  sanitizeRecordForAttendanceRole,
+} from './utils/staffRoles';
 
 const loadFormsView = () => import('./components/FormsView').then((m) => ({ default: m.FormsView }));
 const loadRecordsView = () => import('./components/RecordsView').then((m) => ({ default: m.RecordsView }));
@@ -239,6 +260,15 @@ export default function App() {
 
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
+
+  // Delegated Staff Role Session (kept strictly in React memory — never persisted to localStorage)
+  const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
+  const [loginOverlaySection, setLoginOverlaySection] = useState<'admin' | 'staff' | null>(null);
+  const [serverAuditLogs, setServerAuditLogs] = useState<StaffAuditLogEntry[]>([]);
+  const [isRefreshingAuditLogs, setIsRefreshingAuditLogs] = useState(false);
+  const staffSessionRef = useRef<StaffSession | null>(null);
+  staffSessionRef.current = staffSession;
+  const lastFormEditAuditRef = useRef<Map<string, number>>(new Map());
 
   // Firebase Auth (Admin Login) & Live Firestore Cloud Sync
   const {
@@ -922,8 +952,17 @@ export default function App() {
   }, [booting, publicParams, verifyParams]);
 
   // === Navigation & Swipe Transitions ===
+  const visibleNavItems = useMemo(() => {
+    if (!staffSession) return NAV_ITEMS;
+    const allowed = getAllowedTabsForStaffRole(staffSession.role);
+    return NAV_ITEMS.filter((item) => allowed.includes(item.id));
+  }, [staffSession]);
+
   const navigateTab = useCallback(
     (nextTab: TabId) => {
+      if (staffSession && !canRoleAccessTab(staffSession.role, nextTab)) {
+        return;
+      }
       if (nextTab === activeTab) return;
       const prevIdx = TAB_ORDER.indexOf(activeTab);
       const nextIdx = TAB_ORDER.indexOf(nextTab);
@@ -935,26 +974,27 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [activeTab]
+    [activeTab, staffSession]
   );
 
   // Keyboard Alt+ArrowLeft / Alt+ArrowRight page switching
   useEffect(() => {
     if (!session) return;
+    const order = staffSession ? getAllowedTabsForStaffRole(staffSession.role) : TAB_ORDER;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-      const idx = TAB_ORDER.indexOf(activeTab);
-      if (e.key === 'ArrowRight' && idx < TAB_ORDER.length - 1) {
+      const idx = order.indexOf(activeTab);
+      if (e.key === 'ArrowRight' && idx >= 0 && idx < order.length - 1) {
         e.preventDefault();
-        navigateTab(TAB_ORDER[idx + 1]);
+        navigateTab(order[idx + 1]);
       } else if (e.key === 'ArrowLeft' && idx > 0) {
         e.preventDefault();
-        navigateTab(TAB_ORDER[idx - 1]);
+        navigateTab(order[idx - 1]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, navigateTab, session]);
+  }, [activeTab, navigateTab, session, staffSession]);
 
   const shouldIgnoreSwipeStart = (target: EventTarget | null): boolean => {
     if (!(target instanceof HTMLElement)) return false;
@@ -989,11 +1029,16 @@ export default function App() {
     const start = touchStartRef.current;
     touchStartRef.current = null;
     if (!start || start.ignored || e.changedTouches.length === 0) return;
+    if (staffSession && getAllowedTabsForStaffRole(staffSession.role).length <= 1) return;
     const t = e.changedTouches[0];
     const deltaX = t.clientX - start.x;
     const deltaY = t.clientY - start.y;
     const result = resolveSwipeTab(activeTab, deltaX, deltaY);
-    if (result.direction !== 0 && result.nextTab !== activeTab) {
+    if (
+      result.direction !== 0 &&
+      result.nextTab !== activeTab &&
+      (!staffSession || canRoleAccessTab(staffSession.role, result.nextTab))
+    ) {
       setSwipeDir(result.direction);
       setActiveTab(result.nextTab);
     }
@@ -1108,6 +1153,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (staffSessionRef.current) return;
         e.preventDefault();
         setSearchOpen((prev) => {
           if (prev) setGlobalSearch('');
@@ -1124,8 +1170,364 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [searchOpen]);
 
+  // === Delegated Staff Access Sync & Audit Log Management ===
+  const staffAccounts = useMemo(
+    () => (Array.isArray(settings.staffAccounts) ? settings.staffAccounts : []),
+    [settings.staffAccounts]
+  );
+
+  const combinedStaffAuditLogs = useMemo(
+    () =>
+      mergeAuditLogs(
+        Array.isArray(settings.staffAuditLogs) ? settings.staffAuditLogs : [],
+        serverAuditLogs
+      ),
+    [settings.staffAuditLogs, serverAuditLogs]
+  );
+
+  const appendStaffAuditLog = useCallback(
+    (entry: StaffAuditLogEntry, options?: { skipServer?: boolean }) => {
+      setSettings((prev) => {
+        const existing = Array.isArray(prev.staffAuditLogs) ? prev.staffAuditLogs : [];
+        return {
+          ...prev,
+          staffAuditLogs: mergeAuditLogs([entry], existing, 400),
+        };
+      });
+      setServerAuditLogs((prev) => mergeAuditLogs([entry], prev, 400));
+
+      const activeStaff = staffSessionRef.current;
+      if (
+        !options?.skipServer &&
+        activeStaff &&
+        activeStaff.token &&
+        !activeStaff.token.startsWith('local-') &&
+        entry.action !== 'portal_open' &&
+        entry.action !== 'portal_close'
+      ) {
+        void fetch('/api/staff/audit-logs', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeStaff.token}`,
+          },
+          body: JSON.stringify({
+            id: entry.id,
+            action: entry.action,
+            summary: entry.summary,
+            targetId: entry.targetId,
+            targetName: entry.targetName,
+            meta: entry.meta,
+          }),
+        }).catch(() => {
+          // Local audit log already saved
+        });
+      }
+    },
+    []
+  );
+
+  const logCurrentStaffActivity = useCallback(
+    (params: {
+      action: StaffAuditActionType;
+      summary: string;
+      targetId?: string;
+      targetName?: string;
+      meta?: Record<string, string>;
+    }) => {
+      const current = staffSessionRef.current;
+      if (!current) return;
+      const entry = createStaffAuditLogEntry({
+        actorId: current.staffId,
+        actorName: current.name,
+        actorUsername: current.username,
+        actorRole: current.role,
+        portal: current.portalName,
+        action: params.action,
+        summary: params.summary,
+        targetId: params.targetId,
+        targetName: params.targetName,
+        meta: params.meta,
+      });
+      appendStaffAuditLog(entry);
+    },
+    [appendStaffAuditLog]
+  );
+
+  // Keep server staff store synced with hashed staff accounts so other browsers/devices can sign in
+  useEffect(() => {
+    if (booting || staffSession) return;
+    if (staffAccounts.length === 0) return;
+    void fetch('/api/staff/sync-accounts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'DeptOS-Admin',
+      },
+      body: JSON.stringify({ accounts: staffAccounts }),
+    }).catch(() => {
+      // Offline / dev fallback handled locally
+    });
+  }, [booting, staffSession, staffAccounts]);
+
+  const handleRefreshAuditLogs = useCallback(async () => {
+    setIsRefreshingAuditLogs(true);
+    try {
+      const res = await fetch('/api/staff/audit-logs?limit=250', {
+        headers: {
+          'X-Requested-With': 'DeptOS-Admin',
+        },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; logs?: StaffAuditLogEntry[] };
+        if (Array.isArray(data.logs)) {
+          setServerAuditLogs(data.logs);
+        }
+      }
+    } catch {
+      // Offline mode — local audit logs remain visible
+    } finally {
+      setIsRefreshingAuditLogs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (booting || staffSession) return;
+    void handleRefreshAuditLogs();
+  }, [booting, staffSession, handleRefreshAuditLogs]);
+
+  const handleSaveStaffAccounts = useCallback(
+    (nextAccounts: StaffAccount[]) => {
+      setSettings((prev) => ({ ...prev, staffAccounts: nextAccounts }));
+      void fetch('/api/staff/sync-accounts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'DeptOS-Admin',
+        },
+        body: JSON.stringify({ accounts: nextAccounts }),
+      }).catch(() => {
+        // Saved locally in workspace settings
+      });
+    },
+    []
+  );
+
+  const handleClearAuditLogs = useCallback(() => {
+    setSettings((prev) => ({ ...prev, staffAuditLogs: [] }));
+    setServerAuditLogs([]);
+    void fetch('/api/staff/audit-logs', {
+      method: 'DELETE',
+      headers: {
+        'X-Requested-With': 'DeptOS-Admin',
+      },
+    }).catch(() => {});
+    showToast('Cleared activity audit log.', 'info');
+  }, [showToast]);
+
+  const handleStaffLogin = useCallback(
+    async (usernameInput: string, passcodeInput: string): Promise<{ ok: boolean; error?: string }> => {
+      const currentAccounts = Array.isArray(settingsRef.current.staffAccounts)
+        ? settingsRef.current.staffAccounts
+        : [];
+
+      // Ensure latest hashed accounts are synced to server before login attempt
+      if (currentAccounts.length > 0) {
+        try {
+          await fetch('/api/staff/sync-accounts', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'DeptOS-Admin',
+            },
+            body: JSON.stringify({ accounts: currentAccounts }),
+          });
+        } catch {
+          // Proceed to local fallback if offline
+        }
+      }
+
+      // 1. Try server-verified staff login first
+      try {
+        const res = await fetch('/api/staff/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: usernameInput, passcode: passcodeInput }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          session?: StaffSession;
+          auditEntry?: StaffAuditLogEntry;
+          error?: string;
+        };
+        if (res.ok && payload.ok && payload.session) {
+          const newSession = payload.session;
+          setStaffSession(newSession);
+          setLoginOverlaySection(null);
+          const roleDef = STAFF_ROLE_DEFINITIONS[newSession.role];
+          setActiveTab(roleDef.defaultTab);
+          if (roleDef.defaultTab === 'forms') {
+            setFormsLaunchTab('editor');
+          }
+          setSettings((prev) => ({
+            ...prev,
+            staffAccounts: (prev.staffAccounts || []).map((a) =>
+              a.id === newSession.staffId ? { ...a, lastLoginAt: newSession.openedAt } : a
+            ),
+          }));
+          if (payload.auditEntry) {
+            appendStaffAuditLog(payload.auditEntry, { skipServer: true });
+          }
+          showToast(`Signed in to ${roleDef.portalName} as ${newSession.name}.`, 'success');
+          return { ok: true };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, error: payload.error || 'Invalid staff username or passcode.' };
+        }
+      } catch {
+        // Offline / local fallback below
+      }
+
+      // 2. Offline / single-device cryptographic fallback
+      const localResult = await authenticateStaffLocally(
+        currentAccounts,
+        usernameInput,
+        passcodeInput
+      );
+      if (!localResult.ok) {
+        return { ok: false, error: localResult.error };
+      }
+
+      const acct = localResult.account;
+      const roleDef = STAFF_ROLE_DEFINITIONS[acct.role];
+      const openedAt = new Date().toISOString();
+      const offlineSession: StaffSession = {
+        token: `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        staffId: acct.id,
+        name: acct.name,
+        username: acct.username,
+        role: acct.role,
+        assignedFormIds: [...acct.assignedFormIds],
+        openedAt,
+        portalName: roleDef.portalName,
+      };
+      setStaffSession(offlineSession);
+      setLoginOverlaySection(null);
+      setActiveTab(roleDef.defaultTab);
+      if (roleDef.defaultTab === 'forms') {
+        setFormsLaunchTab('editor');
+      }
+      setSettings((prev) => ({
+        ...prev,
+        staffAccounts: (prev.staffAccounts || []).map((a) =>
+          a.id === acct.id ? { ...a, lastLoginAt: openedAt } : a
+        ),
+      }));
+      appendStaffAuditLog(
+        createStaffAuditLogEntry({
+          actorId: acct.id,
+          actorName: acct.name,
+          actorUsername: acct.username,
+          actorRole: acct.role,
+          portal: roleDef.portalName,
+          action: 'portal_open',
+          summary: `Opened ${roleDef.portalName}`,
+          timestamp: openedAt,
+        }),
+        { skipServer: true }
+      );
+      showToast(`Signed in to ${roleDef.portalName} as ${acct.name}.`, 'success');
+      return { ok: true };
+    },
+    [appendStaffAuditLog, showToast]
+  );
+
+  const handleStaffSignOut = useCallback(
+    async (options?: { returnToAdmin?: boolean }) => {
+      const current = staffSessionRef.current;
+      if (!current) return;
+      const closedAt = new Date().toISOString();
+      const duration = formatSessionDuration(current.openedAt, closedAt);
+
+      let serverEntry: StaffAuditLogEntry | null = null;
+      if (current.token && !current.token.startsWith('local-')) {
+        try {
+          const res = await fetch('/api/staff/logout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${current.token}`,
+            },
+            body: JSON.stringify({ token: current.token }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            auditEntry?: StaffAuditLogEntry | null;
+          };
+          if (data?.auditEntry) {
+            serverEntry = data.auditEntry;
+          }
+        } catch {
+          // Local close log below
+        }
+      }
+
+      const closeEntry =
+        serverEntry ||
+        createStaffAuditLogEntry({
+          actorId: current.staffId,
+          actorName: current.name,
+          actorUsername: current.username,
+          actorRole: current.role,
+          portal: current.portalName,
+          action: 'portal_close',
+          summary: `Closed ${current.portalName} · Active for ${duration}`,
+          meta: { duration },
+          timestamp: closedAt,
+        });
+
+      appendStaffAuditLog(closeEntry, { skipServer: true });
+      setStaffSession(null);
+      if (options?.returnToAdmin && (firebaseUser || isLocalAutostart)) {
+        setLoginOverlaySection(null);
+        setActiveTab('settings');
+      } else {
+        setLoginOverlaySection('staff');
+      }
+      showToast(`Closed ${current.portalName}. Session logged.`, 'info');
+    },
+    [appendStaffAuditLog, firebaseUser, isLocalAutostart, showToast]
+  );
+
+  // Automatically record portal_close if staff closes browser tab or navigates away
+  useEffect(() => {
+    if (!staffSession) return;
+    const handlePageHide = () => {
+      const current = staffSessionRef.current;
+      if (!current) return;
+      if (
+        current.token &&
+        !current.token.startsWith('local-') &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.sendBeacon === 'function'
+      ) {
+        const blob = new Blob(
+          [JSON.stringify({ token: current.token, reason: 'tab_close' })],
+          { type: 'application/json' }
+        );
+        navigator.sendBeacon('/api/staff/logout', blob);
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [staffSession]);
+
   const handleWorkspaceSignOut = async () => {
+    if (staffSession) {
+      await handleStaffSignOut();
+      return;
+    }
     await firebaseSignOut();
+    setLoginOverlaySection('admin');
     setLastFirestoreSyncLabel(null);
     setFirestorePermissionError(null);
     showToast('Signed out.', 'info');
@@ -1152,6 +1554,14 @@ export default function App() {
     lastLocalFormEditRef.current.set(form.id, Date.now());
     setForms((prev) => [form, ...prev]);
     setSelectedFormId(form.id);
+    if (staffSessionRef.current) {
+      logCurrentStaffActivity({
+        action: 'form_create',
+        summary: `Created new form "${form.title || 'Untitled Form'}" (${form.fields.length} fields)`,
+        targetId: form.id,
+        targetName: form.title,
+      });
+    }
     if (isFirestoreConfigured && firebaseUser && form.title.trim()) {
       publishPublicFormToFirestore(
         form,
@@ -1163,8 +1573,41 @@ export default function App() {
   };
 
   const handleUpdateForm = (updated: DeptForm) => {
+    const previous = formsRef.current.find((f) => f.id === updated.id);
     lastLocalFormEditRef.current.set(updated.id, Date.now());
     setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+    if (staffSessionRef.current && previous) {
+      if (previous.status !== updated.status) {
+        logCurrentStaffActivity({
+          action: 'form_status_change',
+          summary: `Changed form "${updated.title}" status from ${previous.status} to ${updated.status}`,
+          targetId: updated.id,
+          targetName: updated.title,
+          meta: { from: previous.status, to: updated.status },
+        });
+      } else {
+        const now = Date.now();
+        const lastLogged = lastFormEditAuditRef.current.get(updated.id) || 0;
+        if (now - lastLogged > 4000) {
+          lastFormEditAuditRef.current.set(updated.id, now);
+          const fieldDelta = updated.fields.length - previous.fields.length;
+          const detail =
+            fieldDelta > 0
+              ? `added field (now ${updated.fields.length} fields)`
+              : fieldDelta < 0
+                ? `removed field (now ${updated.fields.length} fields)`
+                : previous.title !== updated.title
+                  ? `renamed to "${updated.title}"`
+                  : 'updated form fields or settings';
+          logCurrentStaffActivity({
+            action: 'form_edit',
+            summary: `Edited form "${updated.title || previous.title}" — ${detail}`,
+            targetId: updated.id,
+            targetName: updated.title,
+          });
+        }
+      }
+    }
   };
 
   const handleCommitNewTable = (newForm: DeptForm, newRecords: FormRecord[]) => {
@@ -2368,8 +2811,11 @@ export default function App() {
     );
   }
 
-  // === Protected Admin Login Gate (Email & Password via Firebase Auth; bypassed for public ?form= & ?verify= links) ===
-  if (!firebaseUser && !isLocalAutostart) {
+  // === Protected Admin & Delegated Staff Login Gate (Same Login Page, Two Sections) ===
+  const showLoginGate =
+    !staffSession && ((!firebaseUser && !isLocalAutostart) || loginOverlaySection !== null);
+
+  if (showLoginGate) {
     return (
       <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
         <SignInGate
@@ -2378,12 +2824,75 @@ export default function App() {
           universityLogoUrl={universityLogoUrl}
           isSigningIn={isFirebaseSigningIn || isSigningIn}
           authError={firebaseAuthError}
-          onLogin={handleEmailPasswordLogin}
+          initialSection={loginOverlaySection || 'admin'}
+          onLogin={async (emailVal, passVal) => {
+            if (isLocalAutostart && loginOverlaySection !== null) {
+              setLoginOverlaySection(null);
+              return;
+            }
+            await handleEmailPasswordLogin(emailVal, passVal);
+            setLoginOverlaySection(null);
+          }}
+          onStaffLogin={handleStaffLogin}
           onClearError={clearFirebaseAuthError}
         />
       </BrandingProvider>
     );
   }
+
+  const isStaffPortal = Boolean(staffSession);
+  const activeStaffRoleDef = staffSession ? STAFF_ROLE_DEFINITIONS[staffSession.role] : null;
+  const staffScopedForms = staffSession
+    ? forms.filter((f) => canStaffAccessForm(staffSession.assignedFormIds, f.id))
+    : forms;
+  const staffScopedAttendanceRecords = staffSession
+    ? records
+        .filter((r) => canStaffAccessForm(staffSession.assignedFormIds, r.formId))
+        .map((r) =>
+          sanitizeRecordForAttendanceRole(
+            r,
+            forms.find((f) => f.id === r.formId),
+            settings.departmentName,
+            settings.refPrefix
+          )
+        )
+    : records;
+
+  const handleStaffAttendanceRecordUpdate = (updatedMinimal: FormRecord) => {
+    const realRecord = recordsRef.current.find((r) => r.id === updatedMinimal.id);
+    if (!realRecord) return;
+    const nextAttendance = getRecordAttendance(updatedMinimal);
+    const updatedRealRecord = applyRecordAttendance(
+      realRecord,
+      nextAttendance.status,
+      nextAttendance.method || 'manual',
+      nextAttendance.checkedInAt || new Date().toISOString()
+    );
+    handleUpdateRecord(updatedRealRecord);
+  };
+
+  const handleAttendanceMarkedAudit = (evt: AttendanceMarkedEvent) => {
+    if (!staffSessionRef.current) return;
+    const methodLabel = evt.method === 'qr' ? 'QR Scan' : 'Manual';
+    logCurrentStaffActivity({
+      action: 'attendance_mark',
+      summary: `Marked ${evt.studentName}${evt.regNo ? ` (${evt.regNo})` : ''} ${evt.status} via ${methodLabel} in "${evt.formTitle}"`,
+      targetId: evt.recordId,
+      targetName: evt.studentName,
+      meta: {
+        status: evt.status,
+        method: evt.method,
+        form: evt.formTitle,
+      },
+    });
+  };
+
+  const mobileDockGridColsClass =
+    visibleNavItems.length <= 1
+      ? 'grid-cols-2'
+      : visibleNavItems.length === 2
+        ? 'grid-cols-3'
+        : 'grid-cols-6';
 
   return (
     <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
@@ -2391,7 +2900,7 @@ export default function App() {
         Skip to main content
       </a>
       <div className="min-h-screen text-[#0F172A] app-shell-layout">
-        {/* Fixed Desktop Left Side Menu Bar — Matches Mobile Bottom Dock Design (Circulating Orbit Border + Rounded Pills) */}
+        {/* Fixed Desktop Left Side Menu Bar — Movable Rounded-Circle Orbit Border */}
         <aside
           data-testid="desktop-sidebar"
           className="desktop-left-nav"
@@ -2416,16 +2925,16 @@ export default function App() {
                     {appShortName}
                   </span>
                   <span className="text-xs font-semibold text-[var(--brand-text-on-soft)] block truncate mt-0.5">
-                    {settings.departmentName}
+                    {activeStaffRoleDef ? activeStaffRoleDef.label : settings.departmentName}
                   </span>
                 </div>
               </div>
 
               <nav aria-label="Primary desktop navigation" className="p-3 space-y-2">
                 <p className="px-2.5 pt-1 pb-0.5 text-[11px] font-semibold tracking-wide text-slate-400">
-                  Workspace
+                  {isStaffPortal ? 'Assigned Portal' : 'Workspace'}
                 </p>
-                {NAV_ITEMS.map((item) => {
+                {visibleNavItems.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
                   return (
@@ -2456,7 +2965,25 @@ export default function App() {
               </nav>
 
               <div className="p-3.5 border-t border-slate-100/90 space-y-2.5">
-                {appLockEnabled ? (
+                {isStaffPortal && staffSession ? (
+                  <div className="space-y-2">
+                    <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
+                      <p className="text-xs font-bold text-slate-900 truncate">{staffSession.name}</p>
+                      <p className="text-[11px] font-mono-tabular text-slate-500 truncate">
+                        @{staffSession.username}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="staff-close-portal-btn"
+                      onClick={() => void handleStaffSignOut()}
+                      className="w-full min-h-[40px] px-4 rounded-[18px] bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Close Portal &amp; Sign Out
+                    </button>
+                  </div>
+                ) : appLockEnabled ? (
                   <button
                     type="button"
                     onClick={() => setLocked(true)}
@@ -2486,7 +3013,7 @@ export default function App() {
           {/* Sticky Brand-Tinted Banner Header (3-zone single-row contract) */}
           <header className="sticky top-0 z-30 pt-safe bg-brand-header-banner">
             <div className="w-full max-w-[1360px] mx-auto min-h-[62px] sm:min-h-[68px] py-2 px-4 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-8">
-              {/* Zone 1: Clean Page Title + Department Subtitle */}
+              {/* Zone 1: Clean Page Title + Department / Staff Role Subtitle */}
               <div className="flex items-center gap-3 min-w-0">
                 <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
                   <img
@@ -2499,63 +3026,87 @@ export default function App() {
                 </div>
                 <div className="min-w-0">
                   <div className="font-display text-base sm:text-[19px] font-extrabold tracking-tight text-slate-900 leading-tight truncate">
-                    {activeNavLabel}
+                    {activeStaffRoleDef ? activeStaffRoleDef.portalName : activeNavLabel}
                   </div>
                   <p
                     data-testid="header-app-name"
                     className="text-[11px] sm:text-xs font-medium text-[var(--brand-text-on-soft)] truncate leading-snug mt-0.5"
                   >
-                    <span className="header-brand-compact-text">
-                      {appShortName} · {settings.departmentName}
-                    </span>
-                    <span className="header-brand-desktop-text">
-                      {settings.departmentName}
-                    </span>
+                    {isStaffPortal && staffSession ? (
+                      <span>
+                        {staffSession.name} · {activeStaffRoleDef?.label}
+                      </span>
+                    ) : (
+                      <>
+                        <span className="header-brand-compact-text">
+                          {appShortName} · {settings.departmentName}
+                        </span>
+                        <span className="header-brand-desktop-text">
+                          {settings.departmentName}
+                        </span>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
 
-              {/* Zone 2: Frosted Global Quick Search */}
-              <div className="flex-1 max-w-md hidden md:block">
-                <button
-                  type="button"
-                  onClick={() => setSearchOpen(true)}
-                  className="group w-full h-10 px-3.5 rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white hover:border-[var(--brand-primary)]/45 shadow-[0_1px_2px_rgba(15,23,42,0.04)] text-[13px] text-slate-500 hover:text-slate-700 flex items-center justify-between gap-3 text-left transition-all duration-150"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Search className="w-4 h-4 text-[var(--brand-primary)]/75 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
-                    <span className="truncate">Search forms, participants, or contacts…</span>
-                  </span>
-                  <kbd className="font-mono-tabular text-[11px] font-medium text-slate-400 shrink-0 whitespace-nowrap">
-                    {searchShortcutLabel}
-                  </kbd>
-                </button>
-              </div>
+              {/* Zone 2: Frosted Global Quick Search (Admin Only) */}
+              {!isStaffPortal && (
+                <div className="flex-1 max-w-md hidden md:block">
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    className="group w-full h-10 px-3.5 rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white hover:border-[var(--brand-primary)]/45 shadow-[0_1px_2px_rgba(15,23,42,0.04)] text-[13px] text-slate-500 hover:text-slate-700 flex items-center justify-between gap-3 text-left transition-all duration-150"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Search className="w-4 h-4 text-[var(--brand-primary)]/75 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
+                      <span className="truncate">Search forms, participants, or contacts…</span>
+                    </span>
+                    <kbd className="font-mono-tabular text-[11px] font-medium text-slate-400 shrink-0 whitespace-nowrap">
+                      {searchShortcutLabel}
+                    </kbd>
+                  </button>
+                </div>
+              )}
 
-              {/* Zone 3: Quick Search (mobile) + Primary Scan QR Action */}
+              {/* Zone 3: Primary Action (Admin: Search + Scan QR; Staff: Close Portal) */}
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSearchOpen(true)}
-                  aria-label="Open quick search"
-                  className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white text-slate-700 shadow-2xs transition-colors"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
+                {isStaffPortal ? (
+                  <button
+                    type="button"
+                    data-testid="header-staff-signout-btn"
+                    onClick={() => void handleStaffSignOut()}
+                    className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>Close Portal</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSearchOpen(true)}
+                      aria-label="Open quick search"
+                      className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white text-slate-700 shadow-2xs transition-colors"
+                    >
+                      <Search className="w-4 h-4" />
+                    </button>
 
-                <button
-                  type="button"
-                  data-testid="header-qr-scanner-btn"
-                  onClick={() => {
-                    setToolsSubTab('qr-scanner');
-                    navigateTab('tools');
-                  }}
-                  aria-label="Open QR Verification Scanner"
-                  className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
-                >
-                  <QrCode className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">Scan QR</span>
-                </button>
+                    <button
+                      type="button"
+                      data-testid="header-qr-scanner-btn"
+                      onClick={() => {
+                        setToolsSubTab('qr-scanner');
+                        navigateTab('tools');
+                      }}
+                      aria-label="Open QR Verification Scanner"
+                      className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0" />
+                      <span className="hidden sm:inline">Scan QR</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </header>
@@ -2567,7 +3118,7 @@ export default function App() {
             onTouchEnd={handleTouchEnd}
             className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
           >
-            {firestorePermissionError && (
+            {!isStaffPortal && firestorePermissionError && (
               <div
                 role="alert"
                 className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 space-y-2.5 text-xs text-amber-950"
@@ -2627,13 +3178,6 @@ export default function App() {
               </div>
             )}
 
-            <PWAInstallBanner
-              appShortName={appShortName}
-              universityName={settings.universityName}
-              logoUrl={universityLogoUrl}
-              onToast={showToast}
-            />
-
             <div
               key={activeTab}
               className={
@@ -2645,7 +3189,7 @@ export default function App() {
               }
             >
               <Suspense fallback={<ViewLoadingFallback />}>
-              {activeTab === 'home' && (
+              {!isStaffPortal && activeTab === 'home' && (
                 <HomeView
                   forms={forms}
                   records={records}
@@ -2701,40 +3245,48 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'forms' && (
+              {activeTab === 'forms' && (!isStaffPortal || Boolean(activeStaffRoleDef?.canManageForms)) && (
                 <FormsView
                   forms={forms}
-                  records={records}
+                  records={isStaffPortal ? [] : records}
                   selectedFormId={selectedFormId}
                   settings={settings}
                   workspaceId={activeWorkspaceId}
                   role="Admin"
-                  initialLaunchTab={formsLaunchTab}
+                  restrictedCreatorMode={isStaffPortal}
+                  initialLaunchTab={isStaffPortal ? 'editor' : formsLaunchTab}
                   launchTabTrigger={formsLaunchTrigger}
                   isSyncingCloud={isSyncingFirestore}
-                  onSyncCloud={handleSyncFirestoreNow}
+                  onSyncCloud={isStaffPortal ? undefined : handleSyncFirestoreNow}
                   onSelectForm={setSelectedFormId}
                   onAddForm={handleAddForm}
                   onUpdateForm={handleUpdateForm}
                   onDeleteForm={handleDeleteForm}
                   onSubmitRecord={(formId, data, attachments) =>
-                    handleAddRecord(formId, data, 'Pending', undefined, attachments)
+                    isStaffPortal
+                      ? undefined
+                      : handleAddRecord(formId, data, 'Pending', undefined, attachments)
                   }
-                  onUpdateRecord={handleUpdateRecord}
+                  onUpdateRecord={isStaffPortal ? () => {} : handleUpdateRecord}
                   onOpenRecordsForForm={(formId) => {
+                    if (isStaffPortal) return;
                     setSelectedFormId(formId);
                     navigateTab('records');
                   }}
-                  onOpenFileImporter={() => setFileImporterOpen(true)}
-                  onOpenPageScanner={() => {
-                    setToolsSubTab('page-scanner');
-                    navigateTab('tools');
-                  }}
+                  onOpenFileImporter={isStaffPortal ? undefined : () => setFileImporterOpen(true)}
+                  onOpenPageScanner={
+                    isStaffPortal
+                      ? undefined
+                      : () => {
+                          setToolsSubTab('page-scanner');
+                          navigateTab('tools');
+                        }
+                  }
                   onToast={showToast}
                 />
               )}
 
-              {activeTab === 'records' && (
+              {!isStaffPortal && activeTab === 'records' && (
                 <RecordsView
                   forms={forms}
                   records={records}
@@ -2762,22 +3314,28 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'attendance' && (
+              {activeTab === 'attendance' && (!isStaffPortal || Boolean(activeStaffRoleDef?.canTakeAttendance)) && (
                 <AttendanceView
-                  forms={forms}
-                  records={records}
+                  forms={isStaffPortal ? staffScopedForms : forms}
+                  records={isStaffPortal ? staffScopedAttendanceRecords : records}
                   selectedFormId={selectedFormId}
                   settings={settings}
+                  restrictedMode={isStaffPortal}
                   isSyncingCloud={isSyncingFirestore}
-                  onSyncCloud={handleSyncFirestoreNow}
+                  onSyncCloud={isStaffPortal ? undefined : handleSyncFirestoreNow}
                   onSelectForm={setSelectedFormId}
-                  onUpdateRecord={handleUpdateRecord}
-                  onBulkUpdateRecords={handleBulkUpdateRecords}
+                  onUpdateRecord={
+                    isStaffPortal ? handleStaffAttendanceRecordUpdate : handleUpdateRecord
+                  }
+                  onBulkUpdateRecords={
+                    isStaffPortal ? () => {} : handleBulkUpdateRecords
+                  }
+                  onAttendanceMarked={handleAttendanceMarkedAudit}
                   onToast={showToast}
                 />
               )}
 
-              {activeTab === 'tools' && (
+              {!isStaffPortal && activeTab === 'tools' && (
                 <ToolsView
                   activeSubTab={toolsSubTab}
                   onChangeSubTab={setToolsSubTab}
@@ -2804,9 +3362,13 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'settings' && (
+              {!isStaffPortal && activeTab === 'settings' && (
                 <SettingsView
                   settings={settings}
+                  forms={forms}
+                  staffAccounts={staffAccounts}
+                  staffAuditLogs={combinedStaffAuditLogs}
+                  isRefreshingAuditLogs={isRefreshingAuditLogs}
                   workspaceUser={
                     firebaseUser
                       ? {
@@ -2817,6 +3379,10 @@ export default function App() {
                   }
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onUpdateSettings={handleUpdateSettings}
+                  onSaveStaffAccounts={handleSaveStaffAccounts}
+                  onRefreshAuditLogs={handleRefreshAuditLogs}
+                  onClearAuditLogs={handleClearAuditLogs}
+                  onOpenStaffLoginPreview={() => setLoginOverlaySection('staff')}
                   onSignOut={handleWorkspaceSignOut}
                   onSyncCloudSnapshot={handleSyncFirestoreNow}
                   onExportBackup={handleExportBackup}
@@ -2830,7 +3396,7 @@ export default function App() {
           </main>
         </div>
 
-        {/* Floating Rounded Bottom Menu Bar with Circulating Border Orbit (Tablet & Mobile Only) */}
+        {/* Floating Rounded Bottom Menu Bar with Movable Rounded-Circle Orbit Border (Tablet & Mobile Only) */}
         <nav
           aria-label="Primary mobile and tablet navigation"
           data-dock-visible="true"
@@ -2838,8 +3404,8 @@ export default function App() {
           className="mobile-tablet-bottom-nav fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pb-3 pb-safe bg-gradient-to-t from-[#F3F5F9]/95 via-[#F3F5F9]/75 to-transparent pointer-events-none"
         >
           <div className="dock-orbit-frame max-w-md mx-auto pointer-events-auto">
-            <div className="dock-orbit-surface p-1.5 grid grid-cols-6 gap-1">
-              {NAV_ITEMS.map((item) => {
+            <div className={`dock-orbit-surface p-1.5 grid ${mobileDockGridColsClass} gap-1`}>
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -2862,6 +3428,17 @@ export default function App() {
                   </button>
                 );
               })}
+              {isStaffPortal && (
+                <button
+                  type="button"
+                  onClick={() => void handleStaffSignOut()}
+                  aria-label="Close Portal"
+                  className="min-h-[54px] py-1.5 px-0.5 rounded-[18px] bg-slate-900 text-white font-semibold flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95"
+                >
+                  <LogOut className="w-[17px] h-[17px] shrink-0" />
+                  <span className="text-[10px] leading-none tracking-tight">Exit</span>
+                </button>
+              )}
             </div>
           </div>
         </nav>

@@ -4,10 +4,13 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
   ShieldCheck,
+  UserCheck,
+  UserCog,
   X,
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
@@ -20,6 +23,8 @@ interface SignInGateProps {
   isSigningIn: boolean;
   authError: string | null;
   onLogin: (email: string, password: string) => Promise<void>;
+  onStaffLogin?: (username: string, passcode: string) => Promise<{ ok: boolean; error?: string }>;
+  initialSection?: 'admin' | 'staff';
   onClearError?: () => void;
 }
 
@@ -125,17 +130,30 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   isSigningIn,
   authError,
   onLogin,
+  onStaffLogin,
+  initialSection = 'admin',
   onClearError,
 }) => {
+  const [loginSection, setLoginSection] = useState<'admin' | 'staff'>(initialSection);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPasscode, setStaffPasscode] = useState('');
+  const [staffSubmitting, setStaffSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showStaffPasscode, setShowStaffPasscode] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [logoSrc, setLogoSrc] = useState(LOGIN_LOGO_IMAGE);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSwitchSection = (next: 'admin' | 'staff') => {
+    setLoginSection(next);
+    setLocalError(null);
+    onClearError?.();
+  };
+
+  const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
     onClearError?.();
@@ -153,7 +171,39 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     try {
       await onLogin(trimmedEmail, password);
     } catch {
-      // Error surfaced via authError from FirebaseContext
+      // Error surfaced via authError from context
+    }
+  };
+
+  const handleStaffSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    onClearError?.();
+
+    const trimmedUser = staffUsername.trim();
+    if (!trimmedUser) {
+      setLocalError('Enter your assigned Staff Username or ID.');
+      return;
+    }
+    if (!staffPasscode.trim()) {
+      setLocalError('Enter your assigned Staff Passcode.');
+      return;
+    }
+    if (!onStaffLogin) {
+      setLocalError('Staff portal sign-in is not available right now.');
+      return;
+    }
+
+    setStaffSubmitting(true);
+    try {
+      const result = await onStaffLogin(trimmedUser, staffPasscode);
+      if (!result.ok) {
+        setLocalError(result.error || 'Invalid staff username or passcode.');
+      }
+    } catch {
+      setLocalError('Unable to sign in right now. Please try again.');
+    } finally {
+      setStaffSubmitting(false);
     }
   };
 
@@ -163,7 +213,8 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     }
   };
 
-  const displayError = localError || authError;
+  const displayError = localError || (loginSection === 'admin' ? authError : null);
+  const busy = loginSection === 'admin' ? isSigningIn : staffSubmitting;
 
   return (
     <div
@@ -195,7 +246,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
       />
 
       {/* Viewport-Locked Sculpted Architectural Split-Stage Pavilion */}
-      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1140px] lg:h-[min(656px,calc(100dvh-3rem))] xl:h-[min(684px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-white/15 shadow-[0_38px_100px_-22px_rgba(2,6,23,0.9)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
+      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1140px] lg:h-[min(672px,calc(100dvh-3rem))] xl:h-[min(696px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-white/15 shadow-[0_38px_100px_-22px_rgba(2,6,23,0.9)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
         {/* Left Sunlit Campus Showcase (Desktop) */}
         <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#08152C] text-white flex-col justify-between p-8 xl:p-10 min-h-0 h-full">
           {!heroImageFailed ? (
@@ -213,7 +264,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             />
           )}
 
-          {/* Surgical Top Edge Scrim (keeps sky, flag & building crystal clear) */}
+          {/* Surgical Top Edge Scrim */}
           <div
             aria-hidden="true"
             className="absolute inset-x-0 top-0 h-[34%] pointer-events-none"
@@ -223,7 +274,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             }}
           />
 
-          {/* Surgical Bottom Edge Scrim (anchors overview bar cleanly over lower lawn) */}
+          {/* Surgical Bottom Edge Scrim */}
           <div
             aria-hidden="true"
             className="absolute inset-x-0 bottom-0 h-[42%] pointer-events-none"
@@ -233,7 +284,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             }}
           />
 
-          {/* Top Institutional Crest (Zero Background) & Title Lockup */}
+          {/* Top Institutional Crest & Title Lockup */}
           <header className="relative z-10">
             <InstitutionalBrandLockup
               logoSrc={logoSrc}
@@ -253,10 +304,10 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             )}
           </header>
 
-          {/* Bottom Compact Architectural Overview Bar (leaves building facade 100% unobstructed) */}
+          {/* Bottom Compact Architectural Overview Bar */}
           <div className="relative z-10 space-y-3 mt-auto">
             <p className="login-desktop-lead max-w-[520px] text-[13.5px] xl:text-[14.5px] font-medium leading-relaxed text-white/95 drop-shadow-[0_1px_6px_rgba(2,6,23,0.7)] [text-wrap:balance]">
-              Centralized registrations, isolated record tables, and instant verification passes.
+              Centralized registrations, role-scoped staff check-in portals, and instant verification passes.
             </p>
 
             <div className="login-desktop-panel rounded-2xl bg-[#051024]/74 backdrop-blur-xl border border-white/16 px-4 py-3.5 shadow-[0_20px_48px_-18px_rgba(2,6,23,0.82)] grid grid-cols-3 divide-x divide-white/14">
@@ -283,7 +334,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         </aside>
 
         {/* Mobile & Tablet Sunlit Campus Showcase Crown (< lg) */}
-        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#08152C] text-white px-5 pt-5 pb-10 sm:px-7 sm:pt-6 sm:pb-10 h-[228px] sm:h-[238px] flex flex-col justify-start shrink-0">
+        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#08152C] text-white px-5 pt-5 pb-10 sm:px-7 sm:pt-6 sm:pb-10 h-[212px] sm:h-[228px] flex flex-col justify-start shrink-0">
           {!heroImageFailed ? (
             <img
               src={LOGIN_CAMPUS_IMAGE}
@@ -298,7 +349,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               className="absolute inset-0 bg-gradient-to-br from-[#0A1733] via-[#132956] to-[#060D1E]"
             />
           )}
-          {/* Top-focused scrim keeps logo & title crisp while letting the flag & CS Department building shine below */}
           <div
             aria-hidden="true"
             className="absolute inset-x-0 top-0 h-[62%] pointer-events-none"
@@ -329,154 +379,326 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         {/* Right / Main Sculpted Sign-In Sanctuary */}
         <main className="login-form-panel relative z-10 -mt-5 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_30px_rgba(4,10,24,0.22)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh lg:border-l lg:border-slate-200/75 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
           {/* Desktop Top Context Line */}
-          <div className="hidden lg:flex items-center justify-between pb-3.5 border-b border-slate-200/70 text-[11.5px] text-slate-500 shrink-0">
-            <span className="font-semibold tracking-[0.01em] text-slate-800">Admin Portal</span>
-            <span className="text-slate-400">Authorized Sign-In</span>
+          <div className="hidden lg:flex items-center justify-between pb-3 border-b border-slate-200/70 text-[11.5px] text-slate-500 shrink-0">
+            <span className="font-semibold tracking-[0.01em] text-slate-800">
+              {loginSection === 'admin' ? 'Admin Portal' : 'Staff Role Portal'}
+            </span>
+            <span className="text-slate-400">
+              {loginSection === 'admin' ? 'Full Control Access' : 'Role-Scoped Access'}
+            </span>
           </div>
 
           {/* Core Sign-In Composition */}
-          <div className="w-full max-w-[372px] mx-auto my-auto py-2 sm:py-3">
+          <div className="w-full max-w-[376px] mx-auto my-auto py-2 sm:py-3">
+            {/* Same Login Page — Portal Section Switcher (Admin vs Delegated Staff Roles) */}
+            <div
+              role="tablist"
+              aria-label="Choose sign-in portal section"
+              data-testid="login-section-switcher"
+              className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 mb-5"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="login-tab-admin"
+                aria-selected={loginSection === 'admin'}
+                onClick={() => handleSwitchSection('admin')}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                  loginSection === 'admin'
+                    ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <span>Admin Login</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="login-tab-staff"
+                aria-selected={loginSection === 'staff'}
+                onClick={() => handleSwitchSection('staff')}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                  loginSection === 'staff'
+                    ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <span>Staff Portal</span>
+              </button>
+            </div>
+
             {/* Editorial Heading */}
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--brand-primary)] mb-1">
-                Department Workspace
+                {loginSection === 'admin' ? 'Department Workspace' : 'Assigned Role Access'}
               </p>
-              <h1 className="font-display text-[25px] sm:text-[27px] lg:text-[29px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
-                Welcome back
+              <h1 className="font-display text-[24px] sm:text-[26px] lg:text-[28px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
+                {loginSection === 'admin' ? 'Welcome back' : 'Staff Portal Sign-In'}
               </h1>
+              {loginSection === 'staff' && (
+                <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                  Sign in with the Staff Username &amp; Passcode issued by your Department Admin for Attendance Check-In or Form Creation.
+                </p>
+              )}
             </div>
 
-            <form
-              onSubmit={handleSubmit}
-              className="login-form-stack mt-5 sm:mt-6 space-y-4"
-              noValidate
-            >
-              {/* Email Field */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="admin-login-email"
-                  className="block text-[12.5px] font-semibold text-slate-700"
-                >
-                  Email Address
-                </label>
-                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
-                  <Mail className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
-                  <input
-                    id="admin-login-email"
-                    data-testid="login-email-input"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (localError) setLocalError(null);
-                      if (authError) onClearError?.();
-                    }}
-                    placeholder="admin@uetm.edu.pk"
-                    className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
-                  />
-                  {email.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmail('');
-                        if (localError) setLocalError(null);
-                      }}
-                      aria-label="Clear email address"
-                      className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Password Field */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+            {loginSection === 'admin' ? (
+              <form
+                onSubmit={handleAdminSubmit}
+                className="login-form-stack mt-5 space-y-4"
+                noValidate
+              >
+                {/* Email Field */}
+                <div className="space-y-1.5">
                   <label
-                    htmlFor="admin-login-password"
+                    htmlFor="admin-login-email"
                     className="block text-[12.5px] font-semibold text-slate-700"
                   >
-                    Password
+                    Email Address
                   </label>
-                  {capsLockOn && (
-                    <span className="text-[11px] font-semibold text-amber-700">
-                      Caps Lock is on
-                    </span>
-                  )}
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <Mail className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="admin-login-email"
+                      data-testid="login-email-input"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (localError) setLocalError(null);
+                        if (authError) onClearError?.();
+                      }}
+                      placeholder="admin@uetm.edu.pk"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    {email.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmail('');
+                          if (localError) setLocalError(null);
+                        }}
+                        aria-label="Clear email address"
+                        className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
-                  <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
-                  <input
-                    id="admin-login-password"
-                    data-testid="login-password-input"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onKeyDown={handlePasswordKeyEvent}
-                    onKeyUp={handlePasswordKeyEvent}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (localError) setLocalError(null);
-                      if (authError) onClearError?.();
-                    }}
-                    placeholder="Enter your password"
-                    className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+
+                {/* Password Field */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-login-password"
+                      className="block text-[12.5px] font-semibold text-slate-700"
+                    >
+                      Password
+                    </label>
+                    {capsLockOn && (
+                      <span className="text-[11px] font-semibold text-amber-700">
+                        Caps Lock is on
+                      </span>
+                    )}
+                  </div>
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <Lock className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="admin-login-password"
+                      data-testid="login-password-input"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onKeyDown={handlePasswordKeyEvent}
+                      onKeyUp={handlePasswordKeyEvent}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (localError) setLocalError(null);
+                        if (authError) onClearError?.();
+                      }}
+                      placeholder="Enter your password"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Accessible Error Alert */}
+                {displayError && (
+                  <div
+                    role="alert"
+                    data-testid="login-error-alert"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{displayError}</span>
+                  </div>
+                )}
+
+                {/* Primary Sign-In Button */}
+                <div className="pt-0.5">
+                  <button
+                    type="submit"
+                    data-testid="login-submit-btn"
+                    disabled={busy}
+                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Signing in…
+                      </>
+                    ) : (
+                      <>
+                        Sign In to Workspace
+                        <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
+                      </>
+                    )}
                   </button>
                 </div>
-              </div>
 
-              {/* Accessible Error Alert */}
-              {displayError && (
-                <div
-                  role="alert"
-                  data-testid="login-error-alert"
-                  className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                  <span>{displayError}</span>
+                {/* Quiet Security Assurance Line */}
+                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                  <span>Protected by Encrypted Cloud Security</span>
                 </div>
-              )}
+              </form>
+            ) : (
+              <form
+                onSubmit={handleStaffSubmit}
+                data-testid="staff-login-form"
+                className="login-form-stack mt-4 space-y-4"
+                noValidate
+              >
+                {/* Staff Username / ID Field */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="staff-login-username"
+                    className="block text-[12.5px] font-semibold text-slate-700"
+                  >
+                    Staff Username / ID
+                  </label>
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <UserCog className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="staff-login-username"
+                      data-testid="staff-username-input"
+                      type="text"
+                      autoComplete="username"
+                      required
+                      value={staffUsername}
+                      onChange={(e) => {
+                        setStaffUsername(e.target.value);
+                        if (localError) setLocalError(null);
+                      }}
+                      placeholder="e.g. gate.ali or form.sara"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    {staffUsername.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStaffUsername('');
+                          if (localError) setLocalError(null);
+                        }}
+                        aria-label="Clear staff username"
+                        className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-              {/* Primary Tactile Sign-In Button */}
-              <div className="pt-0.5">
-                <button
-                  type="submit"
-                  data-testid="login-submit-btn"
-                  disabled={isSigningIn}
-                  className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
-                >
-                  {isSigningIn ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Signing in…
-                    </>
-                  ) : (
-                    <>
-                      Sign In to Workspace
-                      <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
-                    </>
-                  )}
-                </button>
-              </div>
+                {/* Staff Passcode Field */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="staff-login-passcode"
+                    className="block text-[12.5px] font-semibold text-slate-700"
+                  >
+                    Assigned Passcode
+                  </label>
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <KeyRound className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="staff-login-passcode"
+                      data-testid="staff-passcode-input"
+                      type={showStaffPasscode ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={staffPasscode}
+                      onChange={(e) => {
+                        setStaffPasscode(e.target.value);
+                        if (localError) setLocalError(null);
+                      }}
+                      placeholder="Enter staff passcode"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowStaffPasscode((v) => !v)}
+                      aria-label={showStaffPasscode ? 'Hide staff passcode' : 'Show staff passcode'}
+                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      {showStaffPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
 
-              {/* Quiet Security Assurance Line */}
-              <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                <span>Protected by Encrypted Cloud Security</span>
-              </div>
-            </form>
+                {/* Accessible Error Alert */}
+                {displayError && (
+                  <div
+                    role="alert"
+                    data-testid="login-error-alert"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{displayError}</span>
+                  </div>
+                )}
+
+                {/* Primary Staff Sign-In Button */}
+                <div className="pt-0.5">
+                  <button
+                    type="submit"
+                    data-testid="staff-login-submit-btn"
+                    disabled={busy}
+                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Opening Portal…
+                      </>
+                    ) : (
+                      <>
+                        Open Assigned Role Portal
+                        <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Quiet Role Audit Assurance Line */}
+                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                  <span>Privacy-scoped portal · Activity logged for Admin</span>
+                </div>
+              </form>
+            )}
           </div>
 
           {/* Quiet Institutional Footer */}
@@ -492,3 +714,4 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     </div>
   );
 };
+

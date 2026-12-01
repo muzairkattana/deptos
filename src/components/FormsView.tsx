@@ -86,6 +86,7 @@ interface FormsViewProps {
   settings: DeptSettings;
   workspaceId?: string;
   role?: WorkspaceRole;
+  restrictedCreatorMode?: boolean;
   initialLaunchTab?: FormsLaunchTab;
   launchTabTrigger?: number;
   isSyncingCloud?: boolean;
@@ -115,6 +116,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
   settings,
   workspaceId,
   role = 'Admin',
+  restrictedCreatorMode = false,
   initialLaunchTab,
   launchTabTrigger,
   isSyncingCloud = false,
@@ -131,7 +133,13 @@ export const FormsView: React.FC<FormsViewProps> = ({
   onToast,
 }) => {
   const readOnly = role === 'Viewer';
-  const [launchTab, setLaunchTab] = useState<FormsLaunchTab>(initialLaunchTab || 'preview');
+  const [launchTab, setLaunchTab] = useState<FormsLaunchTab>(
+    restrictedCreatorMode
+      ? initialLaunchTab === 'preview'
+        ? 'preview'
+        : 'editor'
+      : initialLaunchTab || 'preview'
+  );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -188,9 +196,19 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
   useEffect(() => {
     if (initialLaunchTab && launchTabTrigger) {
-      setLaunchTab(initialLaunchTab);
+      if (restrictedCreatorMode && (initialLaunchTab === 'responses' || initialLaunchTab === 'certificates')) {
+        setLaunchTab('editor');
+      } else {
+        setLaunchTab(initialLaunchTab);
+      }
     }
-  }, [initialLaunchTab, launchTabTrigger]);
+  }, [initialLaunchTab, launchTabTrigger, restrictedCreatorMode]);
+
+  useEffect(() => {
+    if (restrictedCreatorMode && (launchTab === 'responses' || launchTab === 'certificates')) {
+      setLaunchTab('editor');
+    }
+  }, [restrictedCreatorMode, launchTab]);
 
   useEffect(() => {
     if (!activeForm) return;
@@ -428,10 +446,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-balance">
-              Form Studio
+              {restrictedCreatorMode ? 'Form Creator Portal' : 'Form Studio'}
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Build live online registration forms — every mobile submission streams straight into your dashboard in real time.
+              {restrictedCreatorMode
+                ? 'Create new forms, edit fields and schedules, open or close forms, and copy shareable links. Submitted participant responses stay private to the Admin.'
+                : 'Build live online registration forms — every mobile submission streams straight into your dashboard in real time.'}
             </p>
           </div>
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
@@ -445,7 +465,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
               <Plus className="w-4 h-4 shrink-0" />
               Create Blank Form
             </button>
-            {onOpenFileImporter && (
+            {!restrictedCreatorMode && onOpenFileImporter && (
               <button
                 type="button"
                 disabled={readOnly}
@@ -456,7 +476,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 Import File
               </button>
             )}
-            {onOpenPageScanner && (
+            {!restrictedCreatorMode && onOpenPageScanner && (
               <button
                 type="button"
                 disabled={readOnly}
@@ -516,9 +536,17 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500 font-mono-tabular">
-                  {count}
-                  {form.maxResponses ? `/${form.maxResponses}` : ''} responses · {form.status}
-                  {form.certificateConfig?.enabled ? ' · Certs ON' : ''}
+                  {restrictedCreatorMode ? (
+                    <>
+                      {form.fields.length} fields · {form.status}
+                    </>
+                  ) : (
+                    <>
+                      {count}
+                      {form.maxResponses ? `/${form.maxResponses}` : ''} responses · {form.status}
+                      {form.certificateConfig?.enabled ? ' · Certs ON' : ''}
+                    </>
+                  )}
                 </p>
               </button>
             );
@@ -552,9 +580,11 @@ export const FormsView: React.FC<FormsViewProps> = ({
                       }`}
                     >
                       {availability.canAccept
-                        ? activeForm.maxResponses
-                          ? `Accepting (${activeFormRecords.length}/${activeForm.maxResponses})`
-                          : 'Accepting Unlimited'
+                        ? restrictedCreatorMode
+                          ? 'Accepting Responses'
+                          : activeForm.maxResponses
+                            ? `Accepting (${activeFormRecords.length}/${activeForm.maxResponses})`
+                            : 'Accepting Unlimited'
                         : availability.title}
                     </span>
                   )}
@@ -648,14 +678,20 @@ export const FormsView: React.FC<FormsViewProps> = ({
             <div
               role="tablist"
               aria-label="Form Launch Card views"
-              className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 w-full sm:w-auto"
+              className={`grid ${restrictedCreatorMode ? 'grid-cols-2' : 'grid-cols-2'} sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 w-full sm:w-auto`}
             >
-              {[
-                { id: 'preview', label: 'Preview & Entry', desktopLabel: 'Live Preview & Entry' },
-                { id: 'responses', label: `Records (${activeFormRecords.length})`, desktopLabel: `Candidate Records (${activeFormRecords.length})` },
-                { id: 'editor', label: 'Schema & Limits', desktopLabel: 'Schema & Limits' },
-                { id: 'certificates', label: 'Certificates', desktopLabel: 'Certificates' },
-              ].map((t) => (
+              {(restrictedCreatorMode
+                ? [
+                    { id: 'editor', label: 'Schema & Limits', desktopLabel: 'Form Builder & Limits' },
+                    { id: 'preview', label: 'Preview & Share', desktopLabel: 'Form Preview & Share Link' },
+                  ]
+                : [
+                    { id: 'preview', label: 'Preview & Entry', desktopLabel: 'Live Preview & Entry' },
+                    { id: 'responses', label: `Records (${activeFormRecords.length})`, desktopLabel: `Candidate Records (${activeFormRecords.length})` },
+                    { id: 'editor', label: 'Schema & Limits', desktopLabel: 'Schema & Limits' },
+                    { id: 'certificates', label: 'Certificates', desktopLabel: 'Certificates' },
+                  ]
+              ).map((t) => (
                 <button
                   key={t.id}
                   type="button"
@@ -772,25 +808,31 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   })}
                 </div>
 
-                <div className="pt-2 grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewValues({});
-                      setPreviewErrors({});
-                    }}
-                    className="min-h-[46px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 active:scale-[0.98] transition-all"
-                  >
-                    Reset
-                  </button>
-                  <button
-                    type="submit"
-                    className="min-h-[46px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shadow-xs"
-                  >
-                    <Send className="w-4 h-4 shrink-0" />
-                    <span>Submit Candidate Entry</span>
-                  </button>
-                </div>
+                {restrictedCreatorMode ? (
+                  <div className="pt-2 rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600">
+                    Layout preview only. Copy the short link or QR code on the right to share this form with participants. Submitted responses are accessible only to the Main Admin.
+                  </div>
+                ) : (
+                  <div className="pt-2 grid grid-cols-[auto_1fr] sm:flex sm:items-center sm:justify-end gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewValues({});
+                        setPreviewErrors({});
+                      }}
+                      className="min-h-[46px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 active:scale-[0.98] transition-all"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="submit"
+                      className="min-h-[46px] px-5 py-2 rounded-xl bg-[var(--dept-accent)] hover:bg-[var(--dept-accent-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] whitespace-nowrap shadow-xs"
+                    >
+                      <Send className="w-4 h-4 shrink-0" />
+                      <span>Submit Candidate Entry</span>
+                    </button>
+                  </div>
+                )}
               </form>
 
               {/* Share & QR Sidebar */}
@@ -883,7 +925,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
               </div>
               </div>
 
-              {/* Live Generated Form Records Feed (updates immediately when candidates enter data) */}
+              {/* Live Generated Form Records Feed (Hidden completely in restrictedCreatorMode) */}
+              {!restrictedCreatorMode && (
               <div
                 ref={liveRecordsRef}
                 data-testid="generated-form-records-panel"
@@ -1054,11 +1097,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </div>
           )}
 
-          {/* Tab 2: Dedicated Complete Candidate Records Table for Active Form */}
-          {launchTab === 'responses' && (
+          {/* Tab 2: Dedicated Complete Candidate Records Table for Active Form (Hidden in restrictedCreatorMode) */}
+          {!restrictedCreatorMode && launchTab === 'responses' && (
             <div className="p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -1898,8 +1942,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
             </div>
           )}
 
-          {/* Tab 4: Automated Certificate Studio */}
-          {launchTab === 'certificates' && (
+          {/* Tab 4: Automated Certificate Studio (Hidden in restrictedCreatorMode) */}
+          {!restrictedCreatorMode && launchTab === 'certificates' && (
             <CertificateStudio
               form={activeForm}
               records={records}

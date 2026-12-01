@@ -16,7 +16,10 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  DeptForm,
   DeptSettings,
+  StaffAccount,
+  StaffAuditLogEntry,
   TabId,
 } from '../types';
 import {
@@ -38,12 +41,22 @@ import {
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { StudioCreditBadge } from './StudioCreditBadge';
+import { StaffAccessManager } from './StaffAccessManager';
+import { AdminAuditLogPanel } from './AdminAuditLogPanel';
 
 interface SettingsViewProps {
   settings: DeptSettings;
+  forms?: DeptForm[];
+  staffAccounts?: StaffAccount[];
+  staffAuditLogs?: StaffAuditLogEntry[];
+  isRefreshingAuditLogs?: boolean;
   workspaceUser: { displayName: string | null; email: string | null } | null;
   lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
+  onSaveStaffAccounts?: (accounts: StaffAccount[]) => void;
+  onRefreshAuditLogs?: () => void;
+  onClearAuditLogs?: () => void;
+  onOpenStaffLoginPreview?: () => void;
   onSignOut: () => void;
   onSyncCloudSnapshot: () => Promise<void>;
   onExportBackup: () => void;
@@ -63,9 +76,17 @@ const ACCENT_PRESETS = [
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  forms = [],
+  staffAccounts = [],
+  staffAuditLogs = [],
+  isRefreshingAuditLogs = false,
   workspaceUser,
   lastCloudSyncLabel = null,
   onUpdateSettings,
+  onSaveStaffAccounts,
+  onRefreshAuditLogs,
+  onClearAuditLogs,
+  onOpenStaffLoginPreview,
   onSignOut,
   onSyncCloudSnapshot,
   onExportBackup,
@@ -1057,11 +1078,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </label>
       </section>
 
-      {/* 4. Announcements & Signature Defaults */}
+      {/* 4. Delegated Staff Roles & Portal Access */}
+      {onSaveStaffAccounts && (
+        <StaffAccessManager
+          accounts={staffAccounts}
+          forms={forms}
+          onSaveAccounts={onSaveStaffAccounts}
+          onOpenStaffLoginPreview={onOpenStaffLoginPreview}
+          onToast={onToast}
+        />
+      )}
+
+      {/* 5. Admin Activity & Staff Portal Audit Log */}
+      <AdminAuditLogPanel
+        logs={staffAuditLogs}
+        isRefreshing={isRefreshingAuditLogs}
+        onRefresh={onRefreshAuditLogs}
+        onClearLogs={onClearAuditLogs}
+      />
+
+      {/* 6. Announcements & Signature Defaults */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Sliders className="w-4 h-4 text-[var(--brand-primary)]" />
-          <h2 className="text-base font-bold text-slate-900">4. Announcements &amp; Defaults</h2>
+          <h2 className="text-base font-bold text-slate-900">6. Announcements &amp; Defaults</h2>
         </div>
 
         <div>
@@ -1082,11 +1122,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* 5. Data & IndexedDB Storage Management */}
+      {/* 7. Data & IndexedDB Storage Management */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Shield className="w-4 h-4 text-[var(--brand-primary)]" />
-          <h2 className="text-base font-bold text-slate-900">5. Data &amp; IndexedDB Backup</h2>
+          <h2 className="text-base font-bold text-slate-900">7. Data &amp; IndexedDB Backup</h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex items-center gap-2.5">
@@ -1127,11 +1167,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* 6. UI Preferences */}
+      {/* 8. UI Preferences */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Palette className="w-4 h-4 text-[var(--brand-primary)]" />
-          <h2 className="text-base font-bold text-slate-900">6. UI Preferences</h2>
+          <h2 className="text-base font-bold text-slate-900">8. UI Preferences</h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -42,6 +42,10 @@ import {
   validateShortenedUrl,
   type ShortLinkProvider,
 } from './src/utils/linkShortener.ts';
+import {
+  StaffServerStore,
+  extractBearerToken,
+} from './src/utils/staffServerStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -203,7 +207,111 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
+  const staffStore = new StaffServerStore();
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
+
+  // Delegated Staff Access & Activity Audit Log API
+  const staffLoginFailures = new Map<string, { count: number; resetAt: number }>();
+
+  const requireAdminStaffControl: express.RequestHandler = (req, res, next) => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer && staffStore.verifySession(bearer)) {
+      return res.status(403).json({ ok: false, error: 'Staff sessions cannot access admin controls.' });
+    }
+    if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
+      return res.status(403).json({ ok: false, error: 'Missing required admin request header.' });
+    }
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : '';
+    if (originHeader && hostHeader) {
+      try {
+        const parsedOrigin = new URL(originHeader);
+        if (parsedOrigin.host !== hostHeader) {
+          return res.status(403).json({ ok: false, error: 'Cross-origin admin request rejected.' });
+        }
+      } catch {
+        return res.status(403).json({ ok: false, error: 'Invalid origin header.' });
+      }
+    }
+    return next();
+  };
+
+  app.post('/api/staff/sync-accounts', requireAdminStaffControl, (req, res) => {
+    const rawAccounts = Array.isArray(req.body?.accounts) ? req.body.accounts : null;
+    if (!rawAccounts) {
+      return res.status(400).json({ ok: false, error: 'accounts array is required.' });
+    }
+    const syncedCount = staffStore.syncAccounts(rawAccounts.slice(0, 100));
+    return res.json({ ok: true, count: syncedCount });
+  });
+
+  app.post('/api/staff/login', (req, res) => {
+    const clientIp = (req.ip || req.socket.remoteAddress || 'local').slice(0, 80);
+    const now = Date.now();
+    const record = staffLoginFailures.get(clientIp);
+    if (record && record.resetAt > now && record.count >= 15) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many failed staff login attempts. Please wait a few minutes and try again.',
+      });
+    }
+
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    const result = staffStore.login(username, passcode);
+    if (!result.ok) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      staffLoginFailures.set(clientIp, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
+      return res.status(result.status).json({ ok: false, error: result.error });
+    }
+    staffLoginFailures.delete(clientIp);
+    return res.json({
+      ok: true,
+      session: result.session,
+      auditEntry: result.auditEntry,
+    });
+  });
+
+  app.post('/api/staff/logout', (req, res) => {
+    const headerToken = extractBearerToken(req.headers.authorization);
+    const bodyToken = typeof req.body?.token === 'string' ? req.body.token : '';
+    const token = headerToken || bodyToken;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const auditEntry = staffStore.logout(token, reason);
+    return res.json({ ok: true, auditEntry });
+  });
+
+  app.get('/api/staff/audit-logs', requireAdminStaffControl, (req, res) => {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 500);
+    return res.json({
+      ok: true,
+      logs: staffStore.getAuditLogs(limit),
+    });
+  });
+
+  app.post('/api/staff/audit-logs', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ ok: false, error: 'Valid staff session token required.' });
+    }
+    const entry = staffStore.recordActivityForSession(token, {
+      id: req.body?.id,
+      action: req.body?.action,
+      summary: req.body?.summary,
+      targetId: req.body?.targetId,
+      targetName: req.body?.targetName,
+      meta: req.body?.meta,
+    });
+    if (!entry) {
+      return res.status(403).json({ ok: false, error: 'Invalid session or audit payload.' });
+    }
+    return res.json({ ok: true, entry });
+  });
+
+  app.delete('/api/staff/audit-logs', requireAdminStaffControl, (_req, res) => {
+    staffStore.clearAuditLogs();
+    return res.json({ ok: true });
+  });
 
   // Auto Link Shortener for participant form links (TinyURL -> is.gd -> built-in /f/:formId)
   app.post('/api/shorten-link', async (req, res) => {

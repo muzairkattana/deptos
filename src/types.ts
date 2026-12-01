@@ -233,6 +233,58 @@ export type ExternalConnectorType =
   | 'firebase_rest'
   | 'supabase_rest';
 
+export type StaffRoleId =
+  | 'attendance_officer'
+  | 'form_creator'
+  | 'event_coordinator';
+
+export interface StaffAccount {
+  id: string;
+  name: string;
+  username: string;
+  role: StaffRoleId;
+  passcodeHash: string;
+  passcodeSalt: string;
+  assignedFormIds: string[];
+  active: boolean;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+export interface StaffSession {
+  token: string;
+  staffId: string;
+  name: string;
+  username: string;
+  role: StaffRoleId;
+  assignedFormIds: string[];
+  openedAt: string;
+  portalName: string;
+}
+
+export type StaffAuditActionType =
+  | 'portal_open'
+  | 'portal_close'
+  | 'form_create'
+  | 'form_edit'
+  | 'form_status_change'
+  | 'attendance_mark';
+
+export interface StaffAuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  actorUsername: string;
+  actorRole: StaffRoleId | 'admin';
+  portal: string;
+  action: StaffAuditActionType;
+  summary: string;
+  targetId?: string;
+  targetName?: string;
+  meta?: Record<string, string>;
+}
+
 export interface DeptSettings {
   departmentName: string;
   universityName: string;
@@ -275,6 +327,8 @@ export interface DeptSettings {
   defaultLandingTab: TabId;
   accentColor: string;
   members: WorkspaceMember[];
+  staffAccounts?: StaffAccount[];
+  staffAuditLogs?: StaffAuditLogEntry[];
 }
 
 export interface AuthUser {

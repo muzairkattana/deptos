@@ -3958,6 +3958,12 @@ export default function App() {
                 />
               )}
               </Suspense>
+              <footer
+                data-testid={isStaffPortal ? 'staff-portal-footer' : 'workspace-footer'}
+                className="mt-8 pt-4 border-t border-slate-200/80"
+              >
+                <StudioCreditBadge context="system" align="center" />
+              </footer>
             </div>
           </main>
         </div>

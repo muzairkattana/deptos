@@ -2,6 +2,7 @@ import React from 'react';
 import { MessageCircle } from 'lucide-react';
 
 export const UZAIR_STUDIO_NAME = 'UZAIR AI STUDIO';
+export const UZAIR_STUDIO_PROFILE_URL = 'https://share.google/LPHpCAd8RWXVvhFr9';
 export const UZAIR_STUDIO_PHONE_DISPLAY = '+92 343 3885835';
 export const UZAIR_STUDIO_PHONE_RAW = '923433885835';
 
@@ -37,12 +38,19 @@ export const StudioCreditBadge: React.FC<StudioCreditBadgeProps> = ({
       data-testid="uzair-studio-footer"
       className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] sm:text-[11px] leading-relaxed text-slate-400 ${alignmentClass} ${className}`}
     >
-      <span className="whitespace-nowrap">
+      <a
+        href={UZAIR_STUDIO_PROFILE_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="uzair-studio-profile-link"
+        title={`Visit ${UZAIR_STUDIO_NAME} on Google`}
+        className="whitespace-nowrap hover:text-slate-600 hover:underline underline-offset-2 transition-colors"
+      >
         Powered by{' '}
         <span className="font-semibold tracking-[0.03em] text-slate-500">
           {UZAIR_STUDIO_NAME}
         </span>
-      </span>
+      </a>
       <span aria-hidden="true" className="text-slate-300">
         ·
       </span>

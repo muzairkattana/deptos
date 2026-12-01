@@ -772,7 +772,6 @@ export async function buildEntryVerificationPdf(
 
   // Page footer on every page
   const totalPages = doc.getNumberOfPages();
-  const studioFooterText = 'Powered by UZAIR AI STUDIO  ·  +92 343 3885835';
   const studioWaUrl =
     'https://wa.me/923433885835?text=' +
     encodeURIComponent(
@@ -789,11 +788,10 @@ export async function buildEntryVerificationPdf(
       pageHeight - 15,
       { align: 'center' }
     );
-    doc.setFontSize(6.5);
-    doc.setTextColor(148, 163, 184);
-    doc.text(studioFooterText, pageWidth / 2, pageHeight - 10, { align: 'center' });
-    const textW = doc.getTextWidth(studioFooterText);
-    doc.link((pageWidth - textW) / 2, pageHeight - 13, textW, 5, { url: studioWaUrl });
+    drawPdfStudioFooter(doc, pageWidth, pageHeight - 10, {
+      fontSize: 6.5,
+      whatsappUrl: studioWaUrl,
+    });
   }
 
   const fileName = `${slugifyFileName(participantName)}_${slugifyFileName(regNo)}_verification_pass.pdf`;

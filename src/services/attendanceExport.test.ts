@@ -91,19 +91,25 @@ test('buildAttendancePdfDocument produces a valid multi-element Landscape A4 PDF
   const rawPdfLatin1 = Buffer.from(rawBuffer).toString('latin1');
   assert.ok(rawPdfLatin1.includes('Powered by UZAIR AI STUDIO'));
   assert.ok(rawPdfLatin1.includes('+92 343 3885835'));
+  assert.ok(rawPdfLatin1.includes('https://share.google/LPHpCAd8RWXVvhFr9'));
+  assert.ok(rawPdfLatin1.includes('https://wa.me/923433885835'));
 });
 
-test('buildAttendanceSheetPdf and buildOfficialDepartmentPdf include UZAIR AI STUDIO footer', async () => {
+test('buildAttendanceSheetPdf and buildOfficialDepartmentPdf include UZAIR AI STUDIO footer with Google Profile and WhatsApp links', async () => {
   const cleanSettings = { ...demo.settings, logoDataUrl: '', universityLogoDataUrl: '' };
 
   const attSheet = await buildAttendanceSheetPdf(form, records, cleanSettings);
   const attText = Buffer.from(new Uint8Array(attSheet.doc.output('arraybuffer'))).toString('latin1');
   assert.ok(attText.includes('Powered by UZAIR AI STUDIO'));
   assert.ok(attText.includes('+92 343 3885835'));
+  assert.ok(attText.includes('https://share.google/LPHpCAd8RWXVvhFr9'));
+  assert.ok(attText.includes('https://wa.me/923433885835'));
 
   const recordsPdf = await buildOfficialDepartmentPdf(form, records, cleanSettings);
   const recText = Buffer.from(new Uint8Array(recordsPdf.doc.output('arraybuffer'))).toString('latin1');
   assert.ok(recText.includes('Powered by UZAIR AI STUDIO'));
   assert.ok(recText.includes('+92 343 3885835'));
+  assert.ok(recText.includes('https://share.google/LPHpCAd8RWXVvhFr9'));
+  assert.ok(recText.includes('https://wa.me/923433885835'));
 });
 

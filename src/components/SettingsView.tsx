@@ -40,7 +40,6 @@ import {
   type BiometricSupportInfo,
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
-import { StudioCreditBadge } from './StudioCreditBadge';
 import { StaffAccessManager } from './StaffAccessManager';
 import { AdminAuditLogPanel } from './AdminAuditLogPanel';
 
@@ -1213,11 +1212,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </section>
-
-      {/* Subtle Website Footer */}
-      <footer className="pt-4 pb-2 border-t border-slate-200/80">
-        <StudioCreditBadge context="system" align="center" />
-      </footer>
     </div>
   );
 };

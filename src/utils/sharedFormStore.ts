@@ -1,9 +1,10 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { DeptForm, FormRecord } from '../types.ts';
+import type { DeptForm, FormRecord, LiveQuotaUsageSnapshot } from '../types.ts';
 import { getRecordVerificationCode, validateRecordInput } from './deptLogic.ts';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './formLifecycle.ts';
+import { computeQuotaCounts, evaluateQuotaForSubmission } from './formQuotas.ts';
 import {
   sanitizePublicSubmissionPayload,
   type PublicBrandingSnapshot,
@@ -157,6 +158,7 @@ export class SharedFormStore {
     form: DeptForm;
     branding: PublicBrandingSnapshot;
     submissionCount: number;
+    quotaCounts: LiveQuotaUsageSnapshot;
   } | null {
     if (!isValidId(formId)) return null;
     const entry = this.state.forms[formId.trim()];
@@ -164,14 +166,16 @@ export class SharedFormStore {
     if (orgId && isValidId(orgId) && entry.workspaceId !== orgId.trim()) {
       return null;
     }
-    const submissionCount = this.state.submissions.filter(
-      (s) => s.workspaceId === entry.workspaceId && s.record.formId === entry.form.id
-    ).length;
+    const existingForForm = this.state.submissions
+      .filter((s) => s.workspaceId === entry.workspaceId && s.record.formId === entry.form.id)
+      .map((s) => s.record);
+    const quotaCounts = computeQuotaCounts(entry.form, existingForForm);
     return {
       workspaceId: entry.workspaceId,
-      form: entry.form,
+      form: { ...entry.form, liveQuotaCounts: quotaCounts },
       branding: entry.branding,
-      submissionCount,
+      submissionCount: existingForForm.length,
+      quotaCounts,
     };
   }
 
@@ -229,6 +233,15 @@ export class SharedFormStore {
         ok: false,
         status: 409,
         error: `A submission with this ${dup.fieldLabel || 'identifier'} (${dup.matchedValue}) already exists for this form.`,
+      };
+    }
+
+    const quotaCheck = evaluateQuotaForSubmission(entry.form, data, existingForForm);
+    if (!quotaCheck.allowed) {
+      return {
+        ok: false,
+        status: 409,
+        error: quotaCheck.message || 'Seat quota for your selected department or university is full.',
       };
     }
 

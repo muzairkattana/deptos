@@ -55,6 +55,15 @@ import {
   PAYMENT_CONFIG_BRANDING_META_KEY,
   PAYMENT_DATA_META_KEY,
 } from '../utils/paymentLedger';
+import {
+  encodeQuotaConfigMeta,
+  encodeQuotaCountsMeta,
+  extractQuotaConfigFromFormDoc,
+  extractQuotaCountsFromFormDoc,
+  normalizeFormQuotaConfig,
+  QUOTA_CONFIG_BRANDING_META_KEY,
+  QUOTA_COUNTS_BRANDING_META_KEY,
+} from '../utils/formQuotas';
 import type { PublicBrandingSnapshot } from '../utils/formSync';
 import {
   sanitizeAspectRatio,
@@ -268,6 +277,14 @@ export async function publishPublicFormToFirestore(
   if (encodedPaymentCfg) {
     cleanBranding[PAYMENT_CONFIG_BRANDING_META_KEY] = encodedPaymentCfg;
   }
+  const encodedQuotaCfg = encodeQuotaConfigMeta(form.quotaConfig);
+  if (encodedQuotaCfg) {
+    cleanBranding[QUOTA_CONFIG_BRANDING_META_KEY] = encodedQuotaCfg;
+  }
+  const encodedQuotaCounts = encodeQuotaCountsMeta(form.liveQuotaCounts);
+  if (encodedQuotaCounts) {
+    cleanBranding[QUOTA_COUNTS_BRANDING_META_KEY] = encodedQuotaCounts;
+  }
 
   const mutableFields: Record<string, unknown> = {
     workspaceId: safeWorkspaceId,
@@ -382,6 +399,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
           ? (d.certificateConfig as DeptForm['certificateConfig'])
           : undefined,
       paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
+      quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
+      liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
       createdAt:
         typeof d.createdAt?.toDate === 'function'
           ? d.createdAt.toDate().toISOString()
@@ -563,6 +582,8 @@ export function subscribeToLivePublicForms(
                 ? (d.certificateConfig as DeptForm['certificateConfig'])
                 : undefined,
             paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
+            quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
+            liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
             createdAt:
               typeof d.createdAt?.toDate === 'function'
                 ? d.createdAt.toDate().toISOString()
@@ -689,6 +710,10 @@ export function subscribeToLiveSubmissions(
                 paymentConfig:
                   formRaw.paymentConfig && typeof formRaw.paymentConfig === 'object'
                     ? (formRaw.paymentConfig as DeptForm['paymentConfig'])
+                    : undefined,
+                quotaConfig:
+                  formRaw.quotaConfig && typeof formRaw.quotaConfig === 'object'
+                    ? normalizeFormQuotaConfig(formRaw.quotaConfig as Partial<NonNullable<DeptForm['quotaConfig']>>)
                     : undefined,
                 createdAt: String(formRaw.createdAt || new Date().toISOString()),
                 fields: sanitizeFormFields(formRaw.fields as FormField[]),
@@ -1638,6 +1663,9 @@ function sanitizeFormForStaffPortal(form: DeptForm): Record<string, unknown> {
         : {}),
     };
   }
+  if (form.quotaConfig && typeof form.quotaConfig === 'object') {
+    clean.quotaConfig = normalizeFormQuotaConfig(form.quotaConfig);
+  }
   return clean;
 }
 
@@ -1962,6 +1990,10 @@ export async function fetchStaffPortalSnapshotFromFirestore(
           paymentConfig:
             raw.paymentConfig && typeof raw.paymentConfig === 'object'
               ? (raw.paymentConfig as DeptForm['paymentConfig'])
+              : undefined,
+          quotaConfig:
+            raw.quotaConfig && typeof raw.quotaConfig === 'object'
+              ? normalizeFormQuotaConfig(raw.quotaConfig as Partial<NonNullable<DeptForm['quotaConfig']>>)
               : undefined,
           createdAt: String(raw.createdAt || new Date().toISOString()),
           fields: sanitizeFormFields(raw.fields as FormField[]),

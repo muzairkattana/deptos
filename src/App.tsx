@@ -100,6 +100,15 @@ import { saveOrShareBlob } from './utils/mobileFileShare';
 import { parseInternalShortFormPath } from './utils/linkShortener';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './utils/formLifecycle';
 import {
+  buildQuotaSummaryRows,
+  computeQuotaCounts,
+  evaluateQuotaForSubmission,
+  getFieldQuotaOptionStatuses,
+  hasAnyActiveQuota,
+  normalizeFormQuotaConfig,
+  resolveQuotaFieldIds,
+} from './utils/formQuotas';
+import {
   createDefaultCertificateConfig,
   downloadCertificatePdf,
   downloadCertificatePng,
@@ -520,6 +529,60 @@ export default function App() {
             }
           }
 
+          // Also check app server for live per-department/per-university quota counts (works even while Admin tab is closed)
+          if (!isLegacySampleId(publicParams.formId)) {
+            try {
+              const serverRes = await fetch(
+                `/api/public-forms/${encodeURIComponent(publicParams.formId)}${
+                  publicParams.orgId ? `?orgId=${encodeURIComponent(publicParams.orgId)}` : ''
+                }`
+              );
+              if (serverRes.ok) {
+                const serverData = (await serverRes.json()) as {
+                  workspaceId?: string;
+                  form?: DeptForm;
+                  branding?: Partial<DeptSettings>;
+                  submissionCount?: number;
+                  quotaCounts?: DeptForm['liveQuotaCounts'];
+                };
+                if (resolved && serverData.quotaCounts) {
+                  const mergedCounts = computeQuotaCounts(
+                    resolved.form,
+                    resolved.workspaceData.records,
+                    serverData.quotaCounts
+                  );
+                  resolved = {
+                    ...resolved,
+                    form: { ...resolved.form, liveQuotaCounts: mergedCounts },
+                    serverSubmissionCount: Math.max(
+                      resolved.serverSubmissionCount ?? 0,
+                      serverData.submissionCount ?? 0,
+                      mergedCounts.total
+                    ),
+                  };
+                } else if (!resolved && serverData.form) {
+                  resolved = {
+                    workspaceData: {
+                      workspaceId:
+                        serverData.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
+                      forms: [serverData.form],
+                      records: [],
+                      contacts: [],
+                      notes: [],
+                      settings: { ...DEFAULT_SETTINGS, ...(serverData.branding || {}) },
+                      updatedAt: new Date().toISOString(),
+                    },
+                    form: serverData.form,
+                    fromServer: true,
+                    serverSubmissionCount: serverData.submissionCount ?? 0,
+                  };
+                }
+              }
+            } catch {
+              // Non-blocking: Firestore or local IndexedDB fallback continues seamlessly
+            }
+          }
+
           if (!resolved && !isLegacySampleId(publicParams.formId)) {
             const localHit = await OrgDB.findPublicFormAcrossWorkspaces(
               publicParams.formId,
@@ -674,8 +737,9 @@ export default function App() {
       const branding = extractPublicBranding(settings);
       for (const form of forms) {
         if (!form.title.trim()) continue;
+        const liveQuotaCounts = computeQuotaCounts(form, records);
         publishPublicFormToFirestore(
-          form,
+          { ...form, liveQuotaCounts },
           branding,
           session.workspaceId,
           firebaseUser.uid
@@ -686,9 +750,9 @@ export default function App() {
     };
     window.addEventListener('online', handleBackOnline);
     return () => window.removeEventListener('online', handleBackOnline);
-  }, [session, firebaseUser, forms, settings]);
+  }, [session, firebaseUser, forms, records, settings]);
 
-  // Publish forms & safe public branding LIVE to Firebase Firestore so any mobile device can open & submit ?form= links
+  // Publish forms & safe public branding (including live Department/University seat quota counts) LIVE to Cloud
   useEffect(() => {
     if (
       !isFirestoreConfigured ||
@@ -707,8 +771,9 @@ export default function App() {
       for (const form of forms) {
         // Avoid pushing an in-progress form whose title was temporarily cleared while editing
         if (!form.title.trim()) continue;
+        const liveQuotaCounts = computeQuotaCounts(form, records);
         publishPublicFormToFirestore(
-          form,
+          { ...form, liveQuotaCounts },
           branding,
           session.workspaceId,
           firebaseUser.uid
@@ -720,10 +785,20 @@ export default function App() {
             );
           }
         });
+        // Non-blocking mirror to app server so real-time quota counts stay synchronized even when Admin tab closes
+        void fetch(`/api/public-forms/${encodeURIComponent(form.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: session.workspaceId,
+            form: { ...form, liveQuotaCounts },
+            branding,
+          }),
+        }).catch(() => {});
       }
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [session, forms, settings, firebaseUser]);
+  }, [session, forms, records, settings, firebaseUser]);
 
   // Debounced live sync of branding & workspace settings to Firebase Firestore
   useEffect(() => {
@@ -2641,9 +2716,16 @@ export default function App() {
     const publicSettings = publicWs ? { ...DEFAULT_SETTINGS, ...publicWs.settings } : settings;
     const publicFormRecords =
       publicWs && publicForm ? publicWs.records.filter((r) => r.formId === publicForm.id) : [];
+    const publicQuotaCounts = publicForm
+      ? computeQuotaCounts(publicForm, publicFormRecords, publicForm.liveQuotaCounts)
+      : null;
     const effectivePublicCount = publicResolved?.fromServer
-      ? Math.max(publicResolved.serverSubmissionCount ?? 0, publicFormRecords.length)
-      : publicFormRecords.length;
+      ? Math.max(
+          publicResolved.serverSubmissionCount ?? 0,
+          publicQuotaCounts?.total ?? 0,
+          publicFormRecords.length
+        )
+      : Math.max(publicQuotaCounts?.total ?? 0, publicFormRecords.length);
     const availability = publicForm
       ? evaluateFormAvailability(
           publicForm,
@@ -2656,9 +2738,27 @@ export default function App() {
                 syncState: 'Synced' as const,
                 data: {},
               }))
-            : publicFormRecords
+            : publicFormRecords,
+          Date.now(),
+          publicQuotaCounts
         )
       : null;
+    const publicQuotaEval = publicForm
+      ? evaluateQuotaForSubmission(publicForm, publicValues, publicFormRecords, publicQuotaCounts)
+      : null;
+    const publicQuotaActive = Boolean(publicForm && hasAnyActiveQuota(publicForm));
+    const publicQuotaFieldIds = publicForm
+      ? resolveQuotaFieldIds(publicForm)
+      : { departmentFieldId: null, universityFieldId: null };
+    const publicQuotaCfg = publicForm ? normalizeFormQuotaConfig(publicForm.quotaConfig) : null;
+    const publicDeptQuotaRows =
+      publicForm && publicQuotaActive
+        ? buildQuotaSummaryRows(publicForm, publicFormRecords, 'department', publicQuotaCounts)
+        : [];
+    const publicUniQuotaRows =
+      publicForm && publicQuotaActive
+        ? buildQuotaSummaryRows(publicForm, publicFormRecords, 'university', publicQuotaCounts)
+        : [];
 
     const handlePublicSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -2670,6 +2770,20 @@ export default function App() {
         return;
       }
       setPublicErrors({});
+
+      const latestQuotaCheck = evaluateQuotaForSubmission(
+        publicForm,
+        publicValues,
+        publicFormRecords,
+        publicQuotaCounts
+      );
+      if (!latestQuotaCheck.allowed) {
+        setPublicDuplicateError(
+          latestQuotaCheck.message ||
+            'Seat limit reached for your selected department or university (first-come, first-served).'
+        );
+        return;
+      }
 
       if (!publicResolved?.fromServer) {
         const dupCheck = checkDuplicateSubmission(publicForm, publicValues, publicFormRecords);
@@ -2721,6 +2835,16 @@ export default function App() {
           );
           return;
         }
+
+        // Non-blocking mirror to app server so live quota counters increment immediately even while Admin tab is closed
+        void fetch(`/api/public-forms/${encodeURIComponent(publicForm.id)}/submissions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orgId: publicWs.workspaceId,
+            data: publicValues,
+          }),
+        }).catch(() => {});
 
         const verificationCode =
           createdRecord.verificationCode ||
@@ -2784,9 +2908,14 @@ export default function App() {
           records: [createdRecord, ...publicWs.records],
           updatedAt: new Date().toISOString(),
         };
+        const updatedPublicQuotaCounts = computeQuotaCounts(
+          publicForm,
+          [createdRecord, ...publicFormRecords],
+          publicQuotaCounts
+        );
         setPublicResolved({
           workspaceData: updatedPublicWs,
-          form: publicForm,
+          form: { ...publicForm, liveQuotaCounts: updatedPublicQuotaCounts },
           fromServer: publicResolved?.fromServer,
           serverSubmissionCount: nextServerCount,
         });
@@ -2933,6 +3062,59 @@ export default function App() {
                           <p className="text-[11.5px] text-emerald-900/90 leading-relaxed">
                             {publicForm.paymentConfig.instructions}
                           </p>
+                        )}
+                      </div>
+                    )}
+                    {publicQuotaActive && publicQuotaCfg && (
+                      <div
+                        data-testid="public-form-quota-banner"
+                        className="mt-2 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 px-4 py-3 text-xs space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">
+                            First-Come, First-Served Seat Quotas
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-600">
+                            {[
+                              publicQuotaCfg.enforceDepartment &&
+                              publicQuotaCfg.defaultDepartmentLimit
+                                ? `Max ${publicQuotaCfg.defaultDepartmentLimit} / Dept`
+                                : publicQuotaCfg.enforceDepartment
+                                  ? 'Per-Department Caps'
+                                  : null,
+                              publicQuotaCfg.enforceUniversity &&
+                              publicQuotaCfg.defaultUniversityLimit
+                                ? `Max ${publicQuotaCfg.defaultUniversityLimit} / Univ`
+                                : publicQuotaCfg.enforceUniversity
+                                  ? 'Per-University Caps'
+                                  : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                        {(publicDeptQuotaRows.length > 0 || publicUniQuotaRows.length > 0) && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {[...publicDeptQuotaRows, ...publicUniQuotaRows]
+                              .slice(0, 10)
+                              .map((row) => (
+                                <span
+                                  key={`${row.dimension}-${row.normalizedKey}`}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-medium ${
+                                    row.full
+                                      ? 'border-red-200 bg-red-50 text-red-700'
+                                      : 'border-slate-200 bg-white text-slate-700'
+                                  }`}
+                                >
+                                  <span className="truncate max-w-[160px]">{row.name}</span>
+                                  <span className="font-mono-tabular font-bold">
+                                    {row.full
+                                      ? 'FULL'
+                                      : `${row.used}/${row.limit ?? '∞'}`}
+                                  </span>
+                                </span>
+                              ))}
+                          </div>
                         )}
                       </div>
                     )}
@@ -3171,8 +3353,15 @@ export default function App() {
                                 error={publicErrors[field.id]}
                                 defaultVenue={publicForm.venue}
                                 attachment={attachedFieldFile}
+                                optionStatuses={getFieldQuotaOptionStatuses(
+                                  publicForm,
+                                  field,
+                                  publicFormRecords,
+                                  publicQuotaCounts
+                                )}
                                 onChange={(nextValue) => {
                                   setPublicValues((p) => ({ ...p, [field.id]: nextValue }));
+                                  setPublicDuplicateError('');
                                   setPublicErrors((prev) => {
                                     if (!prev[field.id]) return prev;
                                     const next = { ...prev };
@@ -3195,6 +3384,40 @@ export default function App() {
                                   setPublicErrors((prev) => ({ ...prev, [field.id]: msg }))
                                 }
                               />
+
+                              {publicQuotaActive &&
+                                field.id === publicQuotaFieldIds.departmentFieldId &&
+                                publicQuotaEval?.departmentStatus && (
+                                  <p
+                                    data-testid="public-dept-quota-status"
+                                    className={`text-[11.5px] font-semibold mt-1 ${
+                                      publicQuotaEval.departmentStatus.full
+                                        ? 'text-red-600'
+                                        : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {publicQuotaEval.departmentStatus.full
+                                      ? `Seats Full: All ${publicQuotaEval.departmentStatus.limit} first-come, first-served seats for ${publicQuotaEval.departmentStatus.label} have been filled.`
+                                      : `${publicQuotaEval.departmentStatus.label}: ${publicQuotaEval.departmentStatus.remaining} of ${publicQuotaEval.departmentStatus.limit} seats remaining`}
+                                  </p>
+                                )}
+
+                              {publicQuotaActive &&
+                                field.id === publicQuotaFieldIds.universityFieldId &&
+                                publicQuotaEval?.universityStatus && (
+                                  <p
+                                    data-testid="public-uni-quota-status"
+                                    className={`text-[11.5px] font-semibold mt-1 ${
+                                      publicQuotaEval.universityStatus.full
+                                        ? 'text-red-600'
+                                        : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {publicQuotaEval.universityStatus.full
+                                      ? `Seats Full: All ${publicQuotaEval.universityStatus.limit} first-come, first-served seats for ${publicQuotaEval.universityStatus.label} have been filled.`
+                                      : `${publicQuotaEval.universityStatus.label}: ${publicQuotaEval.universityStatus.remaining} of ${publicQuotaEval.universityStatus.limit} seats remaining`}
+                                  </p>
+                                )}
 
                               {publicErrors[field.id] && (
                                 <p className="text-xs text-red-600 font-medium mt-1">
@@ -3268,9 +3491,19 @@ export default function App() {
                       </div>
 
                       <div className="pt-1 space-y-2">
+                        {publicQuotaEval && !publicQuotaEval.allowed && (
+                          <div
+                            role="alert"
+                            data-testid="public-quota-blocked-alert"
+                            className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-semibold text-red-700"
+                          >
+                            {publicQuotaEval.message}
+                          </div>
+                        )}
                         <button
                           type="submit"
-                          disabled={publicSubmitting}
+                          data-testid="public-form-submit-btn"
+                          disabled={publicSubmitting || Boolean(publicQuotaEval && !publicQuotaEval.allowed)}
                           className="w-full min-h-[48px] rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-60 text-white text-sm font-semibold shadow-xs transition-colors inline-flex items-center justify-center gap-2"
                         >
                           {publicSubmitting ? (
@@ -3278,6 +3511,8 @@ export default function App() {
                               <Loader2 className="w-4 h-4 animate-spin" />
                               Submitting &amp; Preparing Verification Badge…
                             </>
+                          ) : publicQuotaEval && !publicQuotaEval.allowed ? (
+                            'Seats Full for Selected Department / University'
                           ) : (
                             'Submit & Download Verification Badge'
                           )}

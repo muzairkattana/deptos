@@ -32,6 +32,7 @@ interface DynamicFormFieldInputProps {
   error?: string;
   defaultVenue?: string;
   attachment?: RecordAttachment;
+  optionStatuses?: Record<string, { used: number; limit: number; remaining: number; full: boolean }>;
   onChange: (nextValue: string) => void;
   onAttachmentChange?: (attachment: RecordAttachment | null) => void;
   onError?: (message: string) => void;
@@ -59,6 +60,7 @@ export const DynamicFormFieldInput: React.FC<DynamicFormFieldInputProps> = ({
   error,
   defaultVenue,
   attachment,
+  optionStatuses,
   onChange,
   onAttachmentChange,
   onError,
@@ -77,11 +79,20 @@ export const DynamicFormFieldInput: React.FC<DynamicFormFieldInputProps> = ({
         className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-soft-bg)]"
       >
         <option value="">Select {field.label || 'an option'}…</option>
-        {options.map((opt, idx) => (
-          <option key={`${opt}-${idx}`} value={opt}>
-            {opt}
-          </option>
-        ))}
+        {options.map((opt, idx) => {
+          const st = optionStatuses?.[opt];
+          const suffix = st
+            ? st.full
+              ? ` (FULL · ${st.used}/${st.limit})`
+              : ` (${st.remaining} of ${st.limit} seats left)`
+            : '';
+          return (
+            <option key={`${opt}-${idx}`} value={opt} disabled={Boolean(st?.full)}>
+              {opt}
+              {suffix}
+            </option>
+          );
+        })}
       </select>
     );
   }
@@ -95,27 +106,51 @@ export const DynamicFormFieldInput: React.FC<DynamicFormFieldInputProps> = ({
       >
         {options.map((opt, idx) => {
           const selected = value === opt;
+          const st = optionStatuses?.[opt];
+          const isFull = Boolean(st?.full);
           return (
             <button
               key={`${opt}-${idx}`}
               type="button"
               role="radio"
               aria-checked={selected}
-              onClick={() => onChange(opt)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-left text-xs font-semibold flex items-center gap-2.5 transition-all active:scale-[0.99] ${
-                selected
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] shadow-2xs'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              disabled={isFull}
+              onClick={() => {
+                if (!isFull) onChange(opt);
+              }}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2.5 transition-all ${
+                isFull
+                  ? 'border-red-200/80 bg-red-50/40 text-slate-400 cursor-not-allowed'
+                  : selected
+                    ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] shadow-2xs active:scale-[0.99]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 active:scale-[0.99]'
               }`}
             >
-              <span
-                className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                  selected ? 'border-[var(--brand-primary)]' : 'border-slate-300'
-                }`}
-              >
-                {selected && <span className="w-2 h-2 rounded-full bg-[var(--brand-primary)]" />}
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                    isFull
+                      ? 'border-slate-200 bg-slate-100'
+                      : selected
+                        ? 'border-[var(--brand-primary)]'
+                        : 'border-slate-300'
+                  }`}
+                >
+                  {selected && !isFull && (
+                    <span className="w-2 h-2 rounded-full bg-[var(--brand-primary)]" />
+                  )}
+                </span>
+                <span className={`break-words ${isFull ? 'line-through' : ''}`}>{opt}</span>
               </span>
-              <span className="break-words">{opt}</span>
+              {st && (
+                <span
+                  className={`text-[10.5px] font-mono-tabular font-bold shrink-0 ${
+                    isFull ? 'text-red-600' : 'text-emerald-700'
+                  }`}
+                >
+                  {isFull ? 'FULL' : `${st.remaining}/${st.limit} left`}
+                </span>
+              )}
             </button>
           );
         })}

@@ -1,4 +1,5 @@
-import type { DeptForm, FormRecord } from '../types';
+import type { DeptForm, FormRecord, LiveQuotaUsageSnapshot } from '../types';
+import { areAllConfiguredQuotasFull } from './formQuotas';
 
 export type AvailabilityReason =
   | 'open'
@@ -21,15 +22,19 @@ export interface FormAvailabilityResult {
 
 /**
  * Pure lifecycle evaluator for every form: checks live status switch (Active / Paused / Closed / Draft),
- * optional open/close schedules, and custom response caps (Unlimited vs Max Limit).
+ * optional open/close schedules, custom overall response caps, and full Department/University quotas.
  */
 export function evaluateFormAvailability(
   form: DeptForm,
   existingRecords: FormRecord[],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  liveQuotaSnapshot?: LiveQuotaUsageSnapshot | null
 ): FormAvailabilityResult {
   const formRecords = existingRecords.filter((r) => r.formId === form.id);
-  const currentCount = formRecords.length;
+  const currentCount = Math.max(
+    formRecords.length,
+    Number(liveQuotaSnapshot?.total ?? form.liveQuotaCounts?.total ?? 0) || 0
+  );
   const maxResponses =
     typeof form.maxResponses === 'number' && form.maxResponses > 0 ? Math.floor(form.maxResponses) : null;
   const remainingSeats = maxResponses !== null ? Math.max(0, maxResponses - currentCount) : null;
@@ -120,6 +125,23 @@ export function evaluateFormAvailability(
       message:
         customClosed ||
         `All ${maxResponses} available seats for "${form.title}" have been filled.`,
+      currentCount,
+      maxResponses,
+      remainingSeats: 0,
+    };
+  }
+
+  const allQuotas = areAllConfiguredQuotasFull(form, existingRecords, liveQuotaSnapshot);
+  if (allQuotas.allFull) {
+    const dimLabel = allQuotas.dimension === 'university' ? 'university' : 'department';
+    return {
+      canAccept: false,
+      reason: 'limit_reached',
+      title: 'Registrations Closed — All Quotas Filled',
+      message:
+        form.quotaConfig?.fullMessage?.trim() ||
+        customClosed ||
+        `All first-come, first-served ${dimLabel} seat quotas for "${form.title}" have been completely filled.`,
       currentCount,
       maxResponses,
       remainingSeats: 0,

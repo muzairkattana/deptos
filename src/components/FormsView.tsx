@@ -51,6 +51,10 @@ import {
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
 import {
+  evaluateQuotaForSubmission,
+  getFieldQuotaOptionStatuses,
+} from '../utils/formQuotas';
+import {
   FIELD_TYPE_OPTIONS,
   isOptionBasedFieldType,
 } from '../utils/formFieldValidation';
@@ -70,6 +74,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { CertificateStudio } from './CertificateStudio';
 import { CertificatePreviewModal } from './CertificatePreviewModal';
 import { DynamicFormFieldInput } from './DynamicFormFieldInput';
+import { FormQuotaConfigPanel } from './FormQuotaConfigPanel';
 import { RecordDetailModal } from './RecordDetailModal';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
 
@@ -359,6 +364,11 @@ export const FormsView: React.FC<FormsViewProps> = ({
         `Duplicate ${dupe.fieldLabel || 'entry'} (${dupe.matchedValue}) blocked.`,
         'warning'
       );
+      return;
+    }
+    const quotaEval = evaluateQuotaForSubmission(activeForm, previewValues, activeFormRecords);
+    if (!quotaEval.allowed) {
+      onToast(quotaEval.message || 'Seat quota for this department or university is full.', 'warning');
       return;
     }
     const attachedList = Object.values(previewAttachments);
@@ -784,6 +794,11 @@ export const FormsView: React.FC<FormsViewProps> = ({
                           error={error}
                           defaultVenue={activeForm.venue}
                           attachment={previewAttachments[field.id]}
+                          optionStatuses={getFieldQuotaOptionStatuses(
+                            activeForm,
+                            field,
+                            activeFormRecords
+                          )}
                           onChange={(nextValue) => {
                             setPreviewValues((p) => ({ ...p, [field.id]: nextValue }));
                             setPreviewErrors((er) => ({ ...er, [field.id]: '' }));
@@ -1488,6 +1503,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </label>
                 </div>
               </div>
+
+              {/* Per-Department & Per-University First-Come-First-Served Seat Quotas */}
+              <FormQuotaConfigPanel
+                form={activeForm}
+                records={activeFormRecords}
+                readOnly={readOnly}
+                hideUsageCounts={restrictedCreatorMode}
+                onUpdateForm={onUpdateForm}
+                onToast={onToast}
+              />
 
               {/* Event Fee, Payment & University Refund (Pay / Repay) Settings */}
               {(() => {

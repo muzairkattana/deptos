@@ -101,6 +101,31 @@ export interface FormPaymentConfig {
   instructions?: string;
 }
 
+export interface FormQuotaRule {
+  name: string;
+  limit: number;
+}
+
+export interface FormQuotaConfig {
+  enabled: boolean;
+  enforceDepartment: boolean;
+  enforceUniversity: boolean;
+  defaultDepartmentLimit: number | null;
+  defaultUniversityLimit: number | null;
+  departmentRules: FormQuotaRule[];
+  universityRules: FormQuotaRule[];
+  departmentFieldId?: string;
+  universityFieldId?: string;
+  fullMessage?: string;
+}
+
+export interface LiveQuotaUsageSnapshot {
+  total: number;
+  byDepartment: Record<string, number>;
+  byUniversity: Record<string, number>;
+  updatedAt?: string;
+}
+
 export interface RecordPaymentInfo {
   status: PaymentStatus;
   amountPaid: number;
@@ -134,6 +159,8 @@ export interface DeptForm {
   announcements: Record<AnnouncementTone, string>;
   certificateConfig?: CertificateConfig;
   paymentConfig?: FormPaymentConfig;
+  quotaConfig?: FormQuotaConfig;
+  liveQuotaCounts?: LiveQuotaUsageSnapshot;
   googleFormUrl?: string;
   googleSheetUrl?: string;
   googleFormId?: string;

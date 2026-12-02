@@ -326,8 +326,28 @@ async function startServer() {
     return res.json({ ok: true, ...updates });
   });
 
+  const resolveClientIp = (req: express.Request): string => {
+    const xff = req.headers['x-forwarded-for'];
+    const raw =
+      typeof xff === 'string' && xff.trim()
+        ? xff.split(',')[0].trim()
+        : Array.isArray(xff) && xff[0]
+          ? xff[0].trim()
+          : req.ip || req.socket.remoteAddress || 'Unknown';
+    if (raw.startsWith('::ffff:')) return raw.slice(7);
+    if (raw === '::1') return '127.0.0.1';
+    return raw.slice(0, 80);
+  };
+
+  app.get('/api/client-device-info', (req, res) => {
+    return res.json({
+      ok: true,
+      ipAddress: resolveClientIp(req),
+    });
+  });
+
   app.post('/api/staff/login', (req, res) => {
-    const clientIp = (req.ip || req.socket.remoteAddress || 'local').slice(0, 80);
+    const clientIp = resolveClientIp(req);
     const now = Date.now();
     const record = staffLoginFailures.get(clientIp);
     if (record && record.resetAt > now && record.count >= 15) {
@@ -339,7 +359,14 @@ async function startServer() {
 
     const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-    const result = staffStore.login(username, passcode);
+    const requestedSessionId =
+      typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const result = staffStore.login(username, passcode, {
+      deviceInfo: req.body?.deviceInfo,
+      clientIp,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '',
+      sessionId: requestedSessionId,
+    });
     if (!result.ok) {
       const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
       staffLoginFailures.set(clientIp, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
@@ -349,8 +376,67 @@ async function startServer() {
     return res.json({
       ok: true,
       session: result.session,
+      device: result.device,
       auditEntry: result.auditEntry,
     });
+  });
+
+  app.post('/api/staff/heartbeat', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({
+        ok: false,
+        revoked: true,
+        error: 'This device was signed out by the Department Admin.',
+      });
+    }
+    const hb = staffStore.heartbeat(
+      token,
+      req.body?.deviceInfo,
+      resolveClientIp(req),
+      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : ''
+    );
+    if (!hb.ok) {
+      return res.status(401).json({
+        ok: false,
+        revoked: true,
+        error: 'This device was signed out by the Department Admin.',
+      });
+    }
+    return res.json({ ok: true, active: true, device: hb.device });
+  });
+
+  app.get('/api/staff/devices', requireAdminStaffControl, (req, res) => {
+    const staffId =
+      typeof req.query.staffId === 'string' && req.query.staffId.trim()
+        ? req.query.staffId.trim().slice(0, 120)
+        : undefined;
+    return res.json({
+      ok: true,
+      devices: staffStore.listActiveDevices(staffId),
+    });
+  });
+
+  app.post('/api/staff/devices/:sessionId/revoke', requireAdminStaffControl, (req, res) => {
+    const sessionId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{6,80}$/.test(sessionId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid device session ID.' });
+    }
+    const adminName =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
+    const result = staffStore.revokeDeviceSession(sessionId, adminName);
+    return res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/staff/accounts/:staffId/revoke-all', requireAdminStaffControl, (req, res) => {
+    const staffId = typeof req.params.staffId === 'string' ? req.params.staffId.trim() : '';
+    if (!/^[a-zA-Z0-9._@-]{2,120}$/.test(staffId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid staff account ID.' });
+    }
+    const adminName =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
+    const result = staffStore.revokeAllDevicesForStaff(staffId, adminName);
+    return res.json({ ok: true, ...result });
   });
 
   app.post('/api/staff/logout', (req, res) => {
@@ -1616,9 +1702,12 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     const orgId = typeof req.query.orgId === 'string' ? req.query.orgId : undefined;
     const found = sharedFormStore.getPublicForm(req.params.formId, orgId);
     if (!found) {
+      if (req.query.optional === '1') {
+        return res.json({ found: false });
+      }
       return res.status(404).json({ error: 'Form not found or not published.' });
     }
-    res.json(found);
+    res.json({ found: true, ...found });
   });
 
   app.post('/api/public-forms/:formId/submissions', (req, res) => {

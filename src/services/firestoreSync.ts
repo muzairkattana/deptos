@@ -28,8 +28,10 @@ import type {
   RecordAttachment,
   RecordStatus,
   StaffAccount,
+  StaffActiveDevice,
   StaffAuditActionType,
   StaffAuditLogEntry,
+  StaffDeviceType,
   StaffRoleId,
 } from '../types';
 import { getRecordVerificationCode } from '../utils/deptLogic';
@@ -42,6 +44,12 @@ import {
   STAFF_ROLE_DEFINITIONS,
   verifyStaffPasscode,
 } from '../utils/staffRoles';
+import {
+  isSessionRevoked,
+  normalizeIpAddress,
+  sanitizeBatteryCharging,
+  sanitizeBatteryLevel,
+} from '../utils/deviceTelemetry';
 import {
   ATTENDANCE_AT_KEY,
   ATTENDANCE_METHOD_KEY,
@@ -616,6 +624,7 @@ export function subscribeToLiveSubmissions(
   staffCallbacks?: {
     onStaffAuditEvents?: (logs: StaffAuditLogEntry[]) => void;
     onStaffActions?: (actions: FirestoreStaffActionDoc[]) => void;
+    onStaffDeviceHeartbeats?: (devices: StaffActiveDevice[], staleDocIds: string[]) => void;
   }
 ): Unsubscribe {
   if (!isFirestoreConfigured || !db) {
@@ -628,6 +637,11 @@ export function subscribeToLiveSubmissions(
       const items: FormRecord[] = [];
       const staffAuditLogs: StaffAuditLogEntry[] = [];
       const staffActions: FirestoreStaffActionDoc[] = [];
+      const latestDeviceBySession = new Map<
+        string,
+        { docId: string; tsMs: number; device: StaffActiveDevice }
+      >();
+      const staleDeviceDocIds: string[] = [];
 
       for (const docSnap of snap.docs) {
         const d = docSnap.data();
@@ -744,6 +758,121 @@ export function subscribeToLiveSubmissions(
           continue;
         }
 
+        if (docSnap.id.startsWith('stfdev-') || channel === 'device_heartbeat') {
+          const sessionId = String(rawData.sessionId || '').trim();
+          if (sessionId) {
+            const lastSeenAt = String(
+              rawData.lastSeenAt || d.submittedAt || new Date().toISOString()
+            );
+            const tsMs = new Date(lastSeenAt).getTime() || 0;
+            const deviceType: StaffDeviceType =
+              rawData.deviceType === 'mobile' || rawData.deviceType === 'tablet'
+                ? rawData.deviceType
+                : 'desktop';
+            const staffRole: StaffRoleId = isValidStaffRole(rawData.staffRole)
+              ? rawData.staffRole
+              : 'attendance_officer';
+            const parsedDevice: StaffActiveDevice = {
+              sessionId,
+              staffId: String(rawData.staffId || ''),
+              staffName: String(rawData.staffName || 'Staff Member'),
+              staffUsername: String(rawData.staffUsername || ''),
+              staffRole,
+              portalName: String(rawData.portalName || 'Staff Portal'),
+              deviceLabel: String(rawData.deviceLabel || 'Device'),
+              deviceType,
+              osName: String(rawData.osName || 'Unknown OS'),
+              browserName: String(rawData.browserName || 'Browser'),
+              browserVersion:
+                typeof rawData.browserVersion === 'string' && rawData.browserVersion
+                  ? rawData.browserVersion
+                  : undefined,
+              ipAddress: normalizeIpAddress(rawData.ipAddress),
+              batteryLevel: sanitizeBatteryLevel(rawData.batteryLevel),
+              batteryCharging: sanitizeBatteryCharging(rawData.batteryCharging),
+              networkType:
+                typeof rawData.networkType === 'string' && rawData.networkType
+                  ? rawData.networkType
+                  : undefined,
+              networkDownlinkMbps:
+                rawData.networkDownlinkMbps && Number.isFinite(Number(rawData.networkDownlinkMbps))
+                  ? Number(rawData.networkDownlinkMbps)
+                  : null,
+              networkRttMs:
+                rawData.networkRttMs && Number.isFinite(Number(rawData.networkRttMs))
+                  ? Number(rawData.networkRttMs)
+                  : null,
+              screenResolution:
+                typeof rawData.screenResolution === 'string' && rawData.screenResolution
+                  ? rawData.screenResolution
+                  : undefined,
+              physicalScreen:
+                typeof rawData.physicalScreen === 'string' && rawData.physicalScreen
+                  ? rawData.physicalScreen
+                  : undefined,
+              orientation:
+                typeof rawData.orientation === 'string' && rawData.orientation
+                  ? rawData.orientation
+                  : undefined,
+              cpuCores:
+                rawData.cpuCores && Number.isFinite(Number(rawData.cpuCores))
+                  ? Number(rawData.cpuCores)
+                  : null,
+              deviceMemoryGb:
+                rawData.deviceMemoryGb && Number.isFinite(Number(rawData.deviceMemoryGb))
+                  ? Number(rawData.deviceMemoryGb)
+                  : null,
+              touchPoints:
+                rawData.touchPoints !== undefined && Number.isFinite(Number(rawData.touchPoints))
+                  ? Number(rawData.touchPoints)
+                  : undefined,
+              appMode:
+                rawData.appMode === 'PWA Installed' || rawData.appMode === 'Web Browser'
+                  ? rawData.appMode
+                  : undefined,
+              timezone:
+                typeof rawData.timezone === 'string' && rawData.timezone
+                  ? rawData.timezone
+                  : undefined,
+              language:
+                typeof rawData.language === 'string' && rawData.language
+                  ? rawData.language
+                  : undefined,
+              platform:
+                typeof rawData.platform === 'string' && rawData.platform
+                  ? rawData.platform
+                  : undefined,
+              userAgent:
+                typeof rawData.userAgent === 'string' && rawData.userAgent
+                  ? rawData.userAgent
+                  : undefined,
+              signedInAt: String(rawData.signedInAt || lastSeenAt),
+              lastSeenAt,
+              status: rawData.eventKind === 'offline' ? 'offline' : 'online',
+              source: 'cloud',
+            };
+
+            const prev = latestDeviceBySession.get(sessionId);
+            if (!prev) {
+              latestDeviceBySession.set(sessionId, {
+                docId: docSnap.id,
+                tsMs,
+                device: parsedDevice,
+              });
+            } else if (tsMs >= prev.tsMs) {
+              staleDeviceDocIds.push(prev.docId);
+              latestDeviceBySession.set(sessionId, {
+                docId: docSnap.id,
+                tsMs,
+                device: parsedDevice,
+              });
+            } else {
+              staleDeviceDocIds.push(docSnap.id);
+            }
+          }
+          continue;
+        }
+
         const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(d.data, d.payment);
         items.push({
           id: String(d.recordId || docSnap.id),
@@ -779,6 +908,10 @@ export function subscribeToLiveSubmissions(
       }
       if (staffCallbacks?.onStaffActions && staffActions.length > 0) {
         staffCallbacks.onStaffActions(staffActions);
+      }
+      if (staffCallbacks?.onStaffDeviceHeartbeats) {
+        const cloudDevices = Array.from(latestDeviceBySession.values()).map((v) => v.device);
+        staffCallbacks.onStaffDeviceHeartbeats(cloudDevices, staleDeviceDocIds);
       }
     },
     (error) => {
@@ -1625,6 +1758,7 @@ export interface FirestoreStaffActionDoc {
 const VALID_AUDIT_ACTIONS: StaffAuditActionType[] = [
   'portal_open',
   'portal_close',
+  'force_logout',
   'form_create',
   'form_edit',
   'form_status_change',
@@ -1747,7 +1881,25 @@ export async function syncStaffAccountToFirestore(
     const ref = doc(db, 'publicForms', accessId);
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await updateDoc(ref, mutableFields);
+      const existingScope = (
+        snap.data()?.certificateConfig && typeof snap.data()?.certificateConfig === 'object'
+          ? snap.data().certificateConfig
+          : {}
+      ) as Record<string, unknown>;
+      const preservedScope: Record<string, unknown> = {
+        __kind: 'staff_access_scope_v1',
+        assignedFormIds: cleanAssignedFormIds,
+      };
+      if (Array.isArray(existingScope.revokedSessionIds)) {
+        preservedScope.revokedSessionIds = existingScope.revokedSessionIds.slice(-50);
+      }
+      if (typeof existingScope.revokedBeforeIso === 'string' && existingScope.revokedBeforeIso) {
+        preservedScope.revokedBeforeIso = existingScope.revokedBeforeIso;
+      }
+      await updateDoc(ref, {
+        ...mutableFields,
+        certificateConfig: preservedScope,
+      });
     } else {
       await setDoc(ref, {
         formId: accessId,
@@ -2189,5 +2341,223 @@ export async function deleteStaffActionFromFirestore(actionId: string): Promise<
     // Non-blocking cleanup
   }
 }
+
+/**
+ * Publishes a live device telemetry heartbeat (device model, OS, IP, battery %, network, screen)
+ * to /submissions/stfdev-... using existing deployed public submission rules.
+ */
+export async function writeStaffDeviceHeartbeatToFirestore(
+  accessId: string,
+  device: StaffActiveDevice,
+  eventKind: 'online' | 'offline' = 'online'
+): Promise<void> {
+  if (!isFirestoreConfigured || !db || !accessId || !device.sessionId) return;
+  const safeAccessId = sanitizeFirestoreId(accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
+  const safeSid = sanitizeFirestoreId(device.sessionId, `sess_${Date.now()}`).slice(0, 48);
+  const recordId = sanitizeFirestoreId(
+    `stfdev-${safeSid}-${Date.now()}`,
+    `stfdev-${Date.now()}`
+  ).slice(0, 120);
+  const nowIso = device.lastSeenAt || new Date().toISOString();
+
+  const dataMap: Record<string, string> = {
+    __staffChannel: 'device_heartbeat',
+    eventKind,
+    sessionId: safeSid,
+    staffId: truncateString(device.staffId || safeAccessId, 120),
+    staffName: truncateString(device.staffName || 'Staff Member', 120),
+    staffUsername: truncateString(device.staffUsername || 'staff', 64),
+    staffRole: isValidStaffRole(device.staffRole) ? device.staffRole : 'attendance_officer',
+    portalName: truncateString(device.portalName || 'Staff Portal', 100),
+    deviceLabel: truncateString(device.deviceLabel || 'Device', 80),
+    deviceType: device.deviceType || 'desktop',
+    osName: truncateString(device.osName || 'Unknown OS', 60),
+    browserName: truncateString(device.browserName || 'Browser', 60),
+    ipAddress: truncateString(normalizeIpAddress(device.ipAddress), 64),
+    signedInAt: truncateString(device.signedInAt || nowIso, 64),
+    lastSeenAt: truncateString(nowIso, 64),
+  };
+  if (device.batteryLevel !== null && device.batteryLevel !== undefined) {
+    dataMap.batteryLevel = String(device.batteryLevel);
+  }
+  if (device.batteryCharging !== null && device.batteryCharging !== undefined) {
+    dataMap.batteryCharging = device.batteryCharging ? '1' : '0';
+  }
+  if (device.browserVersion) dataMap.browserVersion = truncateString(device.browserVersion, 24);
+  if (device.networkType) dataMap.networkType = truncateString(device.networkType, 24);
+  if (device.networkDownlinkMbps !== null && device.networkDownlinkMbps !== undefined) {
+    dataMap.networkDownlinkMbps = String(device.networkDownlinkMbps);
+  }
+  if (device.networkRttMs !== null && device.networkRttMs !== undefined) {
+    dataMap.networkRttMs = String(device.networkRttMs);
+  }
+  if (device.screenResolution) dataMap.screenResolution = truncateString(device.screenResolution, 32);
+  if (device.physicalScreen) dataMap.physicalScreen = truncateString(device.physicalScreen, 36);
+  if (device.orientation) dataMap.orientation = truncateString(device.orientation, 16);
+  if (device.cpuCores !== null && device.cpuCores !== undefined) {
+    dataMap.cpuCores = String(device.cpuCores);
+  }
+  if (device.deviceMemoryGb !== null && device.deviceMemoryGb !== undefined) {
+    dataMap.deviceMemoryGb = String(device.deviceMemoryGb);
+  }
+  if (device.touchPoints !== undefined) dataMap.touchPoints = String(device.touchPoints);
+  if (device.appMode) dataMap.appMode = device.appMode;
+  if (device.timezone) dataMap.timezone = truncateString(device.timezone, 64);
+  if (device.language) dataMap.language = truncateString(device.language, 24);
+  if (device.platform) dataMap.platform = truncateString(device.platform, 48);
+  if (device.userAgent) dataMap.userAgent = truncateString(device.userAgent, 240);
+
+  try {
+    await setDoc(doc(db, 'submissions', recordId), {
+      recordId,
+      formId: safeAccessId,
+      submittedAt: nowIso,
+      status: 'Pending',
+      syncState: 'Synced',
+      source: 'public-link',
+      data: dataMap,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking: Express server & local registry still track the device
+  }
+}
+
+export async function deleteStaffDeviceDocsInFirestore(docIds: string[]): Promise<void> {
+  if (!isFirestoreConfigured || !db || docIds.length === 0) return;
+  for (const rawId of docIds.slice(0, 120)) {
+    const safeId = sanitizeFirestoreId(rawId, '');
+    if (!safeId || !safeId.startsWith('stfdev-')) continue;
+    try {
+      await deleteDoc(doc(db, 'submissions', safeId));
+    } catch {
+      // Ignore already-deleted docs
+    }
+  }
+}
+
+/**
+ * Remotely revokes a specific staff device session by recording its sessionId
+ * on /publicForms/{staffacc_hash}.certificateConfig.revokedSessionIds.
+ */
+export async function revokeStaffDeviceInFirestore(
+  username: string,
+  sessionId: string
+): Promise<boolean> {
+  if (!isFirestoreConfigured || !db || !username || !sessionId) return false;
+  const normalized = normalizeStaffUsername(username);
+  if (!normalized) return false;
+  try {
+    const accessId = await computeStaffAccessDocId(normalized);
+    const ref = doc(db, 'publicForms', accessId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return false;
+    const existingScope = (
+      snap.data()?.certificateConfig && typeof snap.data()?.certificateConfig === 'object'
+        ? snap.data().certificateConfig
+        : {}
+    ) as Record<string, unknown>;
+    const existingRevoked = Array.isArray(existingScope.revokedSessionIds)
+      ? existingScope.revokedSessionIds.filter((s): s is string => typeof s === 'string')
+      : [];
+    const nextRevoked = Array.from(new Set([...existingRevoked, sessionId])).slice(-50);
+    await updateDoc(ref, {
+      certificateConfig: {
+        ...existingScope,
+        __kind: 'staff_access_scope_v1',
+        revokedSessionIds: nextRevoked,
+      },
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remotely logs out ALL currently active devices for a staff account via Cloud timestamp cutoff.
+ */
+export async function revokeAllStaffDevicesInFirestore(
+  username: string,
+  revokedBeforeIso: string
+): Promise<boolean> {
+  if (!isFirestoreConfigured || !db || !username) return false;
+  const normalized = normalizeStaffUsername(username);
+  if (!normalized) return false;
+  try {
+    const accessId = await computeStaffAccessDocId(normalized);
+    const ref = doc(db, 'publicForms', accessId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return false;
+    const existingScope = (
+      snap.data()?.certificateConfig && typeof snap.data()?.certificateConfig === 'object'
+        ? snap.data().certificateConfig
+        : {}
+    ) as Record<string, unknown>;
+    await updateDoc(ref, {
+      certificateConfig: {
+        ...existingScope,
+        __kind: 'staff_access_scope_v1',
+        revokedBeforeIso,
+      },
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Polled by active Staff Portals to detect Admin remote logout or account pause/deletion across devices.
+ */
+export async function checkStaffSessionStatusViaFirestore(
+  accessId: string,
+  sessionId: string | undefined,
+  signedInAt: string
+): Promise<{ active: boolean; reason?: 'paused' | 'revoked' | 'deleted' | 'unreachable' }> {
+  if (!isFirestoreConfigured || !db || !accessId) {
+    return { active: true, reason: 'unreachable' };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'publicForms', accessId));
+    if (!snap.exists()) {
+      return { active: false, reason: 'deleted' };
+    }
+    const d = snap.data();
+    const b = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+      string,
+      unknown
+    >;
+    if (d.status !== 'Active' || b.active === '0' || b.active === false) {
+      return { active: false, reason: 'paused' };
+    }
+    const scope = (
+      d.certificateConfig && typeof d.certificateConfig === 'object' ? d.certificateConfig : {}
+    ) as Record<string, unknown>;
+    const revokedSessionIds = Array.isArray(scope.revokedSessionIds)
+      ? scope.revokedSessionIds.filter((s): s is string => typeof s === 'string')
+      : [];
+    const revokedBeforeIso =
+      typeof scope.revokedBeforeIso === 'string' ? scope.revokedBeforeIso : undefined;
+
+    if (
+      isSessionRevoked({
+        sessionId,
+        signedInAt,
+        revokedSessionIds,
+        revokedBeforeIso,
+      })
+    ) {
+      return { active: false, reason: 'revoked' };
+    }
+    return { active: true };
+  } catch {
+    return { active: true, reason: 'unreachable' };
+  }
+}
+
 
 

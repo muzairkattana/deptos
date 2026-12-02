@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
+  ArrowRight,
   CheckCircle2,
   Cloud,
   Download,
@@ -7,6 +9,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  MonitorSmartphone,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -19,6 +22,7 @@ import type {
   DeptForm,
   DeptSettings,
   StaffAccount,
+  StaffActiveDevice,
   StaffAuditLogEntry,
   TabId,
 } from '../types';
@@ -41,20 +45,22 @@ import {
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { StaffAccessManager } from './StaffAccessManager';
-import { AdminAuditLogPanel } from './AdminAuditLogPanel';
 
 interface SettingsViewProps {
   settings: DeptSettings;
   forms?: DeptForm[];
   staffAccounts?: StaffAccount[];
+  activeStaffDevices?: StaffActiveDevice[];
+  isRefreshingDevices?: boolean;
   staffAuditLogs?: StaffAuditLogEntry[];
-  isRefreshingAuditLogs?: boolean;
   workspaceUser: { displayName: string | null; email: string | null } | null;
   lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
   onSaveStaffAccounts?: (accounts: StaffAccount[]) => void;
-  onRefreshAuditLogs?: () => void;
-  onClearAuditLogs?: () => void;
+  onRefreshStaffDevices?: () => void;
+  onRevokeStaffDevice?: (device: StaffActiveDevice) => Promise<void> | void;
+  onRevokeAllStaffDevices?: (account: StaffAccount) => Promise<void> | void;
+  onOpenLogs?: () => void;
   onOpenStaffLoginPreview?: () => void;
   onSignOut: () => void;
   onSyncCloudSnapshot: () => Promise<void>;
@@ -77,14 +83,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   forms = [],
   staffAccounts = [],
+  activeStaffDevices = [],
+  isRefreshingDevices = false,
   staffAuditLogs = [],
-  isRefreshingAuditLogs = false,
   workspaceUser,
   lastCloudSyncLabel = null,
   onUpdateSettings,
   onSaveStaffAccounts,
-  onRefreshAuditLogs,
-  onClearAuditLogs,
+  onRefreshStaffDevices,
+  onRevokeStaffDevice,
+  onRevokeAllStaffDevices,
+  onOpenLogs,
   onOpenStaffLoginPreview,
   onSignOut,
   onSyncCloudSnapshot,
@@ -1082,19 +1091,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <StaffAccessManager
           accounts={staffAccounts}
           forms={forms}
+          activeDevices={activeStaffDevices}
+          isRefreshingDevices={isRefreshingDevices}
+          onRefreshDevices={onRefreshStaffDevices}
+          onRevokeDevice={onRevokeStaffDevice}
+          onRevokeAllDevices={onRevokeAllStaffDevices}
           onSaveAccounts={onSaveStaffAccounts}
           onOpenStaffLoginPreview={onOpenStaffLoginPreview}
+          onOpenLogs={onOpenLogs}
           onToast={onToast}
         />
       )}
 
-      {/* 5. Admin Activity & Staff Portal Audit Log */}
-      <AdminAuditLogPanel
-        logs={staffAuditLogs}
-        isRefreshing={isRefreshingAuditLogs}
-        onRefresh={onRefreshAuditLogs}
-        onClearLogs={onClearAuditLogs}
-      />
+      {/* 5. System Activity Logs & Live Device Monitor Navigation */}
+      <section
+        data-testid="settings-logs-navigation-section"
+        className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
+              <Activity className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900">
+                5. System Activity Logs &amp; Live Device Monitor
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed max-w-2xl">
+                View everyone currently using the system with full hardware, IP address, battery, browser, and network details, remotely log out devices, and inspect or export the complete activity log on its dedicated page.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 font-mono-tabular">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                  <MonitorSmartphone className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  {1 + activeStaffDevices.length} active device{1 + activeStaffDevices.length === 1 ? '' : 's'} online
+                </span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span>{staffAuditLogs.length} recorded audit event{staffAuditLogs.length === 1 ? '' : 's'}</span>
+                {staffAuditLogs[0]?.timestamp && (
+                  <>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className="text-slate-500">
+                      Latest{' '}
+                      {new Date(staffAuditLogs[0].timestamp).toLocaleString([], {
+                        month: 'short',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {onOpenLogs && (
+            <button
+              type="button"
+              data-testid="settings-open-logs-btn"
+              onClick={onOpenLogs}
+              className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors shrink-0 whitespace-nowrap"
+            >
+              <span>Open Logs Page</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </section>
 
       {/* 6. Announcements & Signature Defaults */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
@@ -1207,7 +1270,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <option value="home">Home Command Center</option>
               <option value="forms">Forms Studio</option>
               <option value="records">Records &amp; Sheets</option>
+              <option value="attendance">Attendance Check-In</option>
               <option value="tools">Departmental Tools Hub</option>
+              <option value="logs">System Logs &amp; Live Devices</option>
             </select>
           </div>
         </div>

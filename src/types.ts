@@ -1,4 +1,4 @@
-export type TabId = 'home' | 'forms' | 'records' | 'attendance' | 'tools' | 'settings';
+export type TabId = 'home' | 'forms' | 'records' | 'attendance' | 'tools' | 'logs' | 'settings';
 
 export type WorkspaceRole = 'Admin' | 'Coordinator' | 'Viewer';
 
@@ -280,6 +280,7 @@ export interface StaffAccount {
 
 export interface StaffSession {
   token: string;
+  sessionId?: string;
   staffId: string;
   name: string;
   username: string;
@@ -291,9 +292,51 @@ export interface StaffSession {
   portalKey?: string;
 }
 
+export type StaffDeviceType = 'mobile' | 'tablet' | 'desktop';
+
+export interface StaffDeviceTelemetry {
+  deviceLabel: string;
+  deviceType: StaffDeviceType;
+  osName: string;
+  browserName: string;
+  browserVersion?: string;
+  ipAddress: string;
+  batteryLevel: number | null;
+  batteryCharging: boolean | null;
+  networkType?: string;
+  networkDownlinkMbps?: number | null;
+  networkRttMs?: number | null;
+  onlineStatus?: boolean;
+  screenResolution?: string;
+  physicalScreen?: string;
+  orientation?: string;
+  cpuCores?: number | null;
+  deviceMemoryGb?: number | null;
+  touchPoints?: number;
+  appMode?: 'PWA Installed' | 'Web Browser';
+  timezone?: string;
+  language?: string;
+  platform?: string;
+  userAgent?: string;
+}
+
+export interface StaffActiveDevice extends StaffDeviceTelemetry {
+  sessionId: string;
+  staffId: string;
+  staffName: string;
+  staffUsername: string;
+  staffRole: StaffRoleId;
+  portalName: string;
+  signedInAt: string;
+  lastSeenAt: string;
+  status?: 'online' | 'offline';
+  source?: 'server' | 'cloud' | 'local';
+}
+
 export type StaffAuditActionType =
   | 'portal_open'
   | 'portal_close'
+  | 'force_logout'
   | 'form_create'
   | 'form_edit'
   | 'form_status_change'

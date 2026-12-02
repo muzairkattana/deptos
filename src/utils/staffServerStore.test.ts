@@ -161,3 +161,83 @@ test('StaffServerStore persists accounts across restarts, accepts @username, and
     }
   }
 });
+
+test('StaffServerStore tracks active device telemetry (IP, battery, OS), updates on heartbeat, and enforces remote single/all device logout', async () => {
+  const store = new StaffServerStore();
+  const { passcodeHash, passcodeSalt } = await hashStaffPasscode('4829');
+  store.syncAccounts([
+    {
+      id: 'staff-dev-1',
+      name: 'Ali Gate Officer',
+      username: 'gate.ali',
+      role: 'attendance_officer',
+      passcodeHash,
+      passcodeSalt,
+      assignedFormIds: [],
+      active: true,
+      createdAt: '2026-12-01T08:00:00.000Z',
+    },
+  ]);
+
+  const phoneLogin = store.login('gate.ali', '4829', {
+    clientIp: '::ffff:182.185.14.22',
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UP1A) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36',
+    deviceInfo: {
+      batteryLevel: 82,
+      batteryCharging: true,
+      networkType: '4G',
+      screenResolution: '390×844',
+      timezone: 'Asia/Karachi',
+    },
+  });
+  assert.equal(phoneLogin.ok, true);
+  if (!phoneLogin.ok) return;
+
+  const tabletLogin = store.login('gate.ali', '4829', {
+    clientIp: '182.185.14.25',
+    userAgent:
+      'Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1',
+    deviceInfo: {
+      batteryLevel: null,
+      batteryCharging: null,
+      screenResolution: '820×1180',
+    },
+  });
+  assert.equal(tabletLogin.ok, true);
+  if (!tabletLogin.ok) return;
+
+  assert.equal(store.listActiveDevices('staff-dev-1').length, 2);
+  assert.equal(phoneLogin.device.ipAddress, '182.185.14.22');
+  assert.equal(phoneLogin.device.batteryLevel, 82);
+  assert.equal(phoneLogin.device.batteryCharging, true);
+  assert.equal(phoneLogin.device.deviceType, 'mobile');
+
+  // Heartbeat updates battery percentage
+  const hb = store.heartbeat(phoneLogin.session.token, {
+    batteryLevel: 76,
+    batteryCharging: false,
+  });
+  assert.equal(hb.ok, true);
+  if (hb.ok) {
+    assert.equal(hb.device.batteryLevel, 76);
+    assert.equal(hb.device.batteryCharging, false);
+  }
+
+  // Admin remotely logs out ONLY the phone
+  const rev = store.revokeDeviceSession(phoneLogin.session.sessionId!, 'Dr. Tariq');
+  assert.equal(rev.revoked, true);
+  assert.equal(rev.auditEntry?.action, 'force_logout');
+  assert.equal(store.verifySession(phoneLogin.session.token), null);
+  assert.equal(store.heartbeat(phoneLogin.session.token).ok, false);
+  // Tablet remains signed in
+  assert.ok(store.verifySession(tabletLogin.session.token));
+  assert.equal(store.listActiveDevices('staff-dev-1').length, 1);
+
+  // Admin logs out all remaining devices for this staff account
+  const revAll = store.revokeAllDevicesForStaff('staff-dev-1', 'Dr. Tariq');
+  assert.equal(revAll.revokedCount, 1);
+  assert.equal(store.verifySession(tabletLogin.session.token), null);
+  assert.equal(store.listActiveDevices('staff-dev-1').length, 0);
+});
+

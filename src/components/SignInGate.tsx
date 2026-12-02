@@ -25,6 +25,8 @@ interface SignInGateProps {
   onLogin: (email: string, password: string) => Promise<void>;
   onStaffLogin?: (username: string, passcode: string) => Promise<{ ok: boolean; error?: string }>;
   initialSection?: 'admin' | 'staff';
+  staffNotice?: string | null;
+  onClearStaffNotice?: () => void;
   onClearError?: () => void;
 }
 
@@ -132,6 +134,8 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   onLogin,
   onStaffLogin,
   initialSection = 'admin',
+  staffNotice = null,
+  onClearStaffNotice,
   onClearError,
 }) => {
   const [loginSection, setLoginSection] = useState<'admin' | 'staff'>(initialSection);
@@ -151,6 +155,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     setLoginSection(next);
     setLocalError(null);
     onClearError?.();
+    onClearStaffNotice?.();
   };
 
   const handleAdminSubmit = async (e: React.FormEvent) => {
@@ -183,6 +188,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     e.preventDefault();
     setLocalError(null);
     onClearError?.();
+    onClearStaffNotice?.();
 
     const trimmedUser = staffUsername.trim();
     if (!trimmedUser) {
@@ -435,6 +441,27 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 {loginSection === 'admin' ? 'Welcome back' : 'Staff Portal Sign-In'}
               </h1>
             </div>
+
+            {loginSection === 'staff' && staffNotice && (
+              <div
+                role="alert"
+                data-testid="staff-forced-logout-banner"
+                className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2.5 shadow-2xs"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="flex-1 leading-snug font-medium">{staffNotice}</span>
+                {onClearStaffNotice && (
+                  <button
+                    type="button"
+                    onClick={onClearStaffNotice}
+                    aria-label="Dismiss notice"
+                    className="text-amber-700/70 hover:text-amber-900 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {loginSection === 'admin' ? (
               <form

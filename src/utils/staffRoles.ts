@@ -456,6 +456,8 @@ export function getAuditActionLabel(action: StaffAuditActionType): string {
       return 'Portal Opened';
     case 'portal_close':
       return 'Portal Closed';
+    case 'force_logout':
+      return 'Remote Logout';
     case 'form_create':
       return 'Form Created';
     case 'form_edit':

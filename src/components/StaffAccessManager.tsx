@@ -1,23 +1,40 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Activity,
+  Battery,
+  BatteryCharging,
+  BatteryFull,
+  BatteryLow,
+  BatteryMedium,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Copy,
   Eye,
   EyeOff,
   FilePlus2,
+  Globe,
   KeyRound,
   Layers,
+  LogOut,
+  Monitor,
   PauseCircle,
   PlayCircle,
   Plus,
+  Power,
+  RefreshCw,
   Shield,
+  Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   UserCheck,
   UserPlus,
   Users,
+  Wifi,
 } from 'lucide-react';
-import type { DeptForm, StaffAccount, StaffRoleId } from '../types';
+import type { DeptForm, StaffAccount, StaffActiveDevice, StaffRoleId } from '../types';
 import {
   STAFF_ROLE_DEFINITIONS,
   STAFF_ROLE_LIST,
@@ -25,12 +42,19 @@ import {
   hashStaffPasscode,
   normalizeStaffUsername,
 } from '../utils/staffRoles';
+import { formatRelativeSeen, getDevicesForStaffAccount } from '../utils/deviceTelemetry';
 
 interface StaffAccessManagerProps {
   accounts: StaffAccount[];
   forms: DeptForm[];
+  activeDevices?: StaffActiveDevice[];
+  isRefreshingDevices?: boolean;
+  onRefreshDevices?: () => void;
+  onRevokeDevice?: (device: StaffActiveDevice) => Promise<void> | void;
+  onRevokeAllDevices?: (account: StaffAccount) => Promise<void> | void;
   onSaveAccounts: (nextAccounts: StaffAccount[]) => void;
   onOpenStaffLoginPreview?: () => void;
+  onOpenLogs?: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
@@ -40,11 +64,63 @@ const ROLE_ICON: Record<StaffRoleId, React.ComponentType<{ className?: string }>
   event_coordinator: Layers,
 };
 
+function renderBatteryPill(level: number | null, charging: boolean | null) {
+  if (level === null || level === undefined) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200/80 text-[11px] font-medium"
+        title="Some browsers (such as iOS Safari) do not share battery percentage"
+      >
+        <Battery className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        Battery N/A
+      </span>
+    );
+  }
+  const isLow = level <= 20 && !charging;
+  const isMid = level > 20 && level <= 50 && !charging;
+  const tone = charging
+    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+    : isLow
+      ? 'bg-red-50 text-red-700 border-red-200'
+      : isMid
+        ? 'bg-amber-50 text-amber-800 border-amber-200'
+        : 'bg-emerald-50/80 text-emerald-700 border-emerald-200/80';
+  const Icon = charging
+    ? BatteryCharging
+    : isLow
+      ? BatteryLow
+      : isMid
+        ? BatteryMedium
+        : BatteryFull;
+
+  return (
+    <span
+      data-testid="device-battery-badge"
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold font-mono-tabular ${tone}`}
+    >
+      <Icon className="w-3.5 h-3.5 shrink-0" />
+      {level}%{charging ? ' · Charging' : ''}
+    </span>
+  );
+}
+
+function getDeviceTypeIcon(deviceType: StaffActiveDevice['deviceType']) {
+  if (deviceType === 'mobile') return Smartphone;
+  if (deviceType === 'tablet') return Tablet;
+  return Monitor;
+}
+
 export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
   accounts,
   forms,
+  activeDevices = [],
+  isRefreshingDevices = false,
+  onRefreshDevices,
+  onRevokeDevice,
+  onRevokeAllDevices,
   onSaveAccounts,
   onOpenStaffLoginPreview,
+  onOpenLogs,
   onToast,
 }) => {
   const [name, setName] = useState('');
@@ -61,7 +137,42 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
   const [resetPasscode, setResetPasscode] = useState('');
   const [savingReset, setSavingReset] = useState(false);
 
+  // Active device collapse overrides & busy revocation tracking
+  const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+  const [revokingAllStaffId, setRevokingAllStaffId] = useState<string | null>(null);
+
   const selectedRoleDef = STAFF_ROLE_DEFINITIONS[role];
+
+  const totalOnlineDevices = useMemo(() => {
+    const matchedIds = new Set<string>();
+    for (const acct of accounts) {
+      for (const dev of getDevicesForStaffAccount(activeDevices, acct)) {
+        matchedIds.add(dev.sessionId);
+      }
+    }
+    return matchedIds.size;
+  }, [accounts, activeDevices]);
+
+  const handleRevokeSingle = async (device: StaffActiveDevice) => {
+    if (!onRevokeDevice) return;
+    setRevokingSessionId(device.sessionId);
+    try {
+      await onRevokeDevice(device);
+    } finally {
+      setRevokingSessionId((prev) => (prev === device.sessionId ? null : prev));
+    }
+  };
+
+  const handleRevokeAll = async (acct: StaffAccount) => {
+    if (!onRevokeAllDevices) return;
+    setRevokingAllStaffId(acct.id);
+    try {
+      await onRevokeAllDevices(acct);
+    } finally {
+      setRevokingAllStaffId((prev) => (prev === acct.id ? null : prev));
+    }
+  };
 
   const handleToggleFormScope = (formId: string) => {
     setSelectedFormIds((prev) =>
@@ -388,10 +499,54 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
 
       {/* Active Staff Accounts List */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-            Authorized Staff Accounts ({accounts.length})
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+              Authorized Staff Accounts ({accounts.length})
+            </h3>
+            <span
+              data-testid="total-active-staff-devices-badge"
+              className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-md border ${
+                totalOnlineDevices > 0
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  totalOnlineDevices > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                }`}
+              />
+              {totalOnlineDevices === 1
+                ? '1 Active Device Online'
+                : `${totalOnlineDevices} Active Devices Online`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {onOpenLogs && (
+              <button
+                type="button"
+                data-testid="staff-manager-open-logs-btn"
+                onClick={onOpenLogs}
+                className="min-h-[32px] px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                Full Logs &amp; Devices
+              </button>
+            )}
+            {onRefreshDevices && (
+              <button
+                type="button"
+                data-testid="refresh-staff-devices-btn"
+                onClick={onRefreshDevices}
+                disabled={isRefreshingDevices}
+                className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11.5px] font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingDevices ? 'animate-spin' : ''}`} />
+                Refresh Devices
+              </button>
+            )}
+          </div>
         </div>
 
         {accounts.length === 0 ? (
@@ -400,11 +555,13 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
             <strong>Form Creator</strong>, or <strong>Attendance + Form Creator</strong> above.
           </div>
         ) : (
-          <ul className="space-y-2.5" data-testid="staff-accounts-list">
+          <ul className="space-y-3" data-testid="staff-accounts-list">
             {accounts.map((acct) => {
               const roleDef = STAFF_ROLE_DEFINITIONS[acct.role];
               const Icon = ROLE_ICON[acct.role];
               const isResetting = resetTargetId === acct.id;
+              const acctDevices = getDevicesForStaffAccount(activeDevices, acct);
+              const devicesExpanded = acctDevices.length > 0 && !collapsedAccounts[acct.id];
               return (
                 <li
                   key={acct.id}
@@ -450,6 +607,35 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
                           >
                             {acct.active ? 'Active' : 'Paused'}
                           </span>
+                          <button
+                            type="button"
+                            data-testid={`staff-device-count-${acct.username}`}
+                            onClick={() => {
+                              if (acctDevices.length === 0) return;
+                              setCollapsedAccounts((prev) => ({
+                                ...prev,
+                                [acct.id]: !prev[acct.id],
+                              }));
+                            }}
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border transition-colors ${
+                              acctDevices.length > 0
+                                ? 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100 cursor-pointer'
+                                : 'bg-slate-50 text-slate-500 border-slate-200 cursor-default'
+                            }`}
+                          >
+                            <Smartphone className="w-3 h-3 shrink-0" />
+                            <span>
+                              {acctDevices.length === 1
+                                ? '1 Active Device'
+                                : `${acctDevices.length} Active Devices`}
+                            </span>
+                            {acctDevices.length > 0 &&
+                              (devicesExpanded ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              ))}
+                          </button>
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5">
                           <span className="font-semibold text-[var(--brand-text-on-soft)]">
@@ -555,6 +741,128 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
                       >
                         Cancel
                       </button>
+                    </div>
+                  )}
+
+                  {/* Active Logged-In Devices Telemetry & Remote Logout Panel */}
+                  {devicesExpanded && (
+                    <div
+                      data-testid={`staff-devices-panel-${acct.username}`}
+                      className="mt-3.5 pt-3.5 border-t border-slate-100 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                          Logged-In Devices ({acctDevices.length})
+                        </p>
+                        {onRevokeAllDevices && acctDevices.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid={`revoke-all-devices-btn-${acct.username}`}
+                            disabled={revokingAllStaffId === acct.id}
+                            onClick={() => void handleRevokeAll(acct)}
+                            className="min-h-[30px] px-2.5 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                          >
+                            <Power className="w-3 h-3" />
+                            {revokingAllStaffId === acct.id
+                              ? 'Signing out all…'
+                              : 'Log Out All Devices'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        {acctDevices.map((dev) => {
+                          const DevIcon = getDeviceTypeIcon(dev.deviceType);
+                          const isRevoking = revokingSessionId === dev.sessionId;
+                          return (
+                            <div
+                              key={dev.sessionId}
+                              data-testid={`active-device-card-${dev.sessionId}`}
+                              className="rounded-xl border border-slate-200/90 bg-slate-50/80 p-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                <span className="w-9 h-9 rounded-lg bg-white border border-slate-200 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
+                                  <DevIcon className="w-4 h-4 text-[var(--brand-primary)]" />
+                                </span>
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span className="text-xs font-bold text-slate-900">
+                                      {dev.deviceLabel}
+                                    </span>
+                                    <span className="text-[11px] text-slate-600">
+                                      {dev.osName} · {dev.browserName}
+                                    </span>
+                                    <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                                      {dev.portalName}
+                                    </span>
+                                  </div>
+
+                                  {/* Real Device Telemetry Strip */}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      data-testid="device-ip-badge"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-mono-tabular font-semibold text-slate-700"
+                                    >
+                                      <Globe className="w-3 h-3 text-sky-600 shrink-0" />
+                                      IP: {dev.ipAddress || 'Unknown'}
+                                    </span>
+
+                                    {renderBatteryPill(dev.batteryLevel, dev.batteryCharging)}
+
+                                    {dev.networkType && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-medium text-slate-700">
+                                        <Wifi className="w-3 h-3 text-indigo-500 shrink-0" />
+                                        {dev.networkType}
+                                      </span>
+                                    )}
+
+                                    {dev.screenResolution && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-mono-tabular text-slate-600">
+                                        {dev.screenResolution}
+                                      </span>
+                                    )}
+
+                                    {dev.timezone && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] text-slate-600">
+                                        {dev.timezone}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="inline-flex items-center gap-1">
+                                      <Clock className="w-3 h-3 text-slate-400" />
+                                      Signed in{' '}
+                                      {new Date(dev.signedInAt).toLocaleTimeString([], {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </span>
+                                    <span>·</span>
+                                    <span className="text-emerald-700 font-medium">
+                                      Last active {formatRelativeSeen(dev.lastSeenAt)}
+                                    </span>
+                                  </p>
+                                </div>
+                              </div>
+
+                              {onRevokeDevice && (
+                                <button
+                                  type="button"
+                                  data-testid={`revoke-device-btn-${dev.sessionId}`}
+                                  disabled={isRevoking}
+                                  onClick={() => void handleRevokeSingle(dev)}
+                                  className="min-h-[36px] px-3 rounded-lg border border-red-200 bg-white hover:bg-red-600 hover:border-red-600 text-red-700 hover:text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 disabled:opacity-50"
+                                >
+                                  <LogOut className="w-3.5 h-3.5" />
+                                  {isRevoking ? 'Signing out…' : 'Log Out Device'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </li>

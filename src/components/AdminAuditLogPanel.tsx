@@ -7,6 +7,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Power,
   RefreshCw,
   Search,
   Trash2,
@@ -47,6 +48,13 @@ function getActionTone(action: StaffAuditActionType): {
         text: 'text-slate-700',
         border: 'border-slate-200',
         Icon: LogOut,
+      };
+    case 'force_logout':
+      return {
+        bg: 'bg-red-50',
+        text: 'text-red-700',
+        border: 'border-red-200',
+        Icon: Power,
       };
     case 'attendance_mark':
       return {
@@ -211,6 +219,7 @@ export const AdminAuditLogPanel: React.FC<AdminAuditLogPanelProps> = ({
           <option value="all">All Actions ({logs.length})</option>
           <option value="portal_open">Portal Opened</option>
           <option value="portal_close">Portal Closed</option>
+          <option value="force_logout">Remote Device Logout</option>
           <option value="attendance_mark">Attendance Marked</option>
           <option value="form_create">Form Created</option>
           <option value="form_edit">Form Edited</option>

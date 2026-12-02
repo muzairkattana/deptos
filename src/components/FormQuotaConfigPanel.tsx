@@ -133,12 +133,37 @@ export const FormQuotaConfigPanel: React.FC<FormQuotaConfigPanelProps> = ({
     const withoutExisting = currentList.filter((r) => normalizeQuotaKey(r.name) !== key);
     const nextList = [...withoutExisting, { name: rawName, limit: Math.min(100_000, rawLimit) }];
 
+    const linkedFieldId = dimension === 'department' ? departmentFieldId : universityFieldId;
+    const nextFields = form.fields.map((f) => {
+      if (f.id !== linkedFieldId || (f.type !== 'dropdown' && f.type !== 'radio')) {
+        return f;
+      }
+      const existingOpts = getCleanFieldOptions(f.options);
+      if (existingOpts.some((opt) => normalizeQuotaKey(opt) === key)) {
+        return f;
+      }
+      return {
+        ...f,
+        options: [...existingOpts, rawName],
+      };
+    });
+
+    const nextCfg = normalizeFormQuotaConfig({
+      ...cfg,
+      ...(dimension === 'department'
+        ? { departmentRules: nextList }
+        : { universityRules: nextList }),
+    });
+    onUpdateForm({
+      ...form,
+      fields: nextFields,
+      quotaConfig: nextCfg,
+    });
+
     if (dimension === 'department') {
-      updateQuotaConfig({ departmentRules: nextList });
       setNewDeptName('');
       setNewDeptLimit(String(cfg.defaultDepartmentLimit || 20));
     } else {
-      updateQuotaConfig({ universityRules: nextList });
       setNewUniName('');
       setNewUniLimit(String(cfg.defaultUniversityLimit || 20));
     }

@@ -4,8 +4,11 @@ import type {
   DeptForm,
   FormRecord,
   StaffAccount,
+  StaffActiveDevice,
   StaffAuditActionType,
   StaffAuditLogEntry,
+  StaffDeviceTelemetry,
+  StaffDeviceType,
   StaffSession,
 } from '../types';
 import {
@@ -23,10 +26,18 @@ import {
   applyRecordAttendance,
   getRecordAttendance,
 } from './attendanceEngine';
+import {
+  normalizeIpAddress,
+  parseDeviceFromUserAgent,
+  sanitizeBatteryCharging,
+  sanitizeBatteryLevel,
+  sanitizeTelemetryText,
+} from './deviceTelemetry';
 
 const VALID_AUDIT_ACTIONS = new Set<StaffAuditActionType>([
   'portal_open',
   'portal_close',
+  'force_logout',
   'form_create',
   'form_edit',
   'form_status_change',
@@ -60,6 +71,64 @@ interface PersistedStaffStoreSnapshot {
   branding: StaffWorkspaceBranding;
   pendingAttendanceUpdates: StaffPendingAttendanceUpdate[];
   pendingStaffForms: DeptForm[];
+  activeSessions?: StaffSession[];
+  activeDevices?: StaffActiveDevice[];
+  revokedSessionIds?: string[];
+}
+
+function sanitizeDeviceType(value: unknown, fallback: StaffDeviceType): StaffDeviceType {
+  if (value === 'mobile' || value === 'tablet' || value === 'desktop') return value;
+  return fallback;
+}
+
+function buildDeviceTelemetryInput(
+  raw: unknown,
+  fallbackIp: string,
+  userAgent?: string
+): StaffDeviceTelemetry {
+  const parsedUa = parseDeviceFromUserAgent(userAgent || '');
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const serverIp = normalizeIpAddress(fallbackIp);
+  const clientIp = normalizeIpAddress(obj.ipAddress);
+  const resolvedIp = serverIp !== 'Unknown' ? serverIp : clientIp;
+
+  const sanitizeOptNum = (v: unknown, min: number, max: number): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return Math.round(n * 10) / 10;
+  };
+  const appMode =
+    obj.appMode === 'PWA Installed' || obj.appMode === 'Web Browser' ? obj.appMode : undefined;
+
+  return {
+    deviceLabel: sanitizeTelemetryText(obj.deviceLabel, 80, parsedUa.deviceLabel),
+    deviceType: sanitizeDeviceType(obj.deviceType, parsedUa.deviceType),
+    osName: sanitizeTelemetryText(obj.osName, 60, parsedUa.osName),
+    browserName: sanitizeTelemetryText(obj.browserName, 60, parsedUa.browserName),
+    browserVersion: sanitizeTelemetryText(obj.browserVersion, 24, parsedUa.browserVersion || '') || undefined,
+    ipAddress: resolvedIp,
+    batteryLevel: sanitizeBatteryLevel(obj.batteryLevel),
+    batteryCharging: sanitizeBatteryCharging(obj.batteryCharging),
+    networkType: sanitizeTelemetryText(obj.networkType, 24) || undefined,
+    networkDownlinkMbps: sanitizeOptNum(obj.networkDownlinkMbps, 0, 10000),
+    networkRttMs: sanitizeOptNum(obj.networkRttMs, 0, 60000),
+    onlineStatus: typeof obj.onlineStatus === 'boolean' ? obj.onlineStatus : undefined,
+    screenResolution: sanitizeTelemetryText(obj.screenResolution, 32) || undefined,
+    physicalScreen: sanitizeTelemetryText(obj.physicalScreen, 36) || undefined,
+    orientation: sanitizeTelemetryText(obj.orientation, 16) || undefined,
+    cpuCores: sanitizeOptNum(obj.cpuCores, 1, 256),
+    deviceMemoryGb: sanitizeOptNum(obj.deviceMemoryGb, 0.25, 1024),
+    touchPoints:
+      typeof obj.touchPoints === 'number' && Number.isFinite(obj.touchPoints)
+        ? Math.max(0, Math.min(32, Math.round(obj.touchPoints)))
+        : undefined,
+    appMode,
+    timezone: sanitizeTelemetryText(obj.timezone, 64) || undefined,
+    language: sanitizeTelemetryText(obj.language, 24) || undefined,
+    platform: sanitizeTelemetryText(obj.platform, 48) || undefined,
+    userAgent: sanitizeTelemetryText(obj.userAgent || userAgent, 240) || undefined,
+  };
 }
 
 function computeSaltedPasscodeHashNode(passcode: string, salt: string): string {
@@ -126,6 +195,9 @@ function sanitizeMinimalRecordInput(raw: unknown): FormRecord | null {
 export class StaffServerStore {
   private accountsById = new Map<string, StaffAccount>();
   private sessionsByToken = new Map<string, StaffSession>();
+  private tokenBySessionId = new Map<string, string>();
+  private activeDevicesBySessionId = new Map<string, StaffActiveDevice>();
+  private revokedSessionIds = new Set<string>();
   private auditLogs: StaffAuditLogEntry[] = [];
   private formsById = new Map<string, DeptForm>();
   private minimalRecordsById = new Map<string, FormRecord>();
@@ -180,6 +252,28 @@ export class StaffServerStore {
           if (f?.id) this.pendingFormsById.set(f.id, f);
         }
       }
+      if (Array.isArray(parsed.revokedSessionIds)) {
+        for (const sid of parsed.revokedSessionIds.slice(0, 200)) {
+          if (typeof sid === 'string' && sid) this.revokedSessionIds.add(sid);
+        }
+      }
+      if (Array.isArray(parsed.activeSessions)) {
+        for (const sess of parsed.activeSessions.slice(0, 200)) {
+          if (sess?.token && sess?.staffId && this.accountsById.get(sess.staffId)?.active) {
+            this.sessionsByToken.set(sess.token, sess);
+            if (sess.sessionId) {
+              this.tokenBySessionId.set(sess.sessionId, sess.token);
+            }
+          }
+        }
+      }
+      if (Array.isArray(parsed.activeDevices)) {
+        for (const dev of parsed.activeDevices.slice(0, 200)) {
+          if (dev?.sessionId && !this.revokedSessionIds.has(dev.sessionId)) {
+            this.activeDevicesBySessionId.set(dev.sessionId, dev);
+          }
+        }
+      }
     } catch {
       // Ignore corrupt/unreadable cache file; fresh store starts cleanly
     }
@@ -196,6 +290,9 @@ export class StaffServerStore {
         branding: this.branding,
         pendingAttendanceUpdates: Array.from(this.pendingAttendanceByRecordId.values()),
         pendingStaffForms: Array.from(this.pendingFormsById.values()),
+        activeSessions: Array.from(this.sessionsByToken.values()).slice(0, 200),
+        activeDevices: Array.from(this.activeDevicesBySessionId.values()).slice(0, 200),
+        revokedSessionIds: Array.from(this.revokedSessionIds).slice(-200),
       };
       const tmpPath = `${this.storagePath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
@@ -249,11 +346,23 @@ export class StaffServerStore {
 
     this.accountsById = nextMap;
 
-    // Immediately revoke active sessions whose accounts were disabled or deleted
+    // Immediately revoke active sessions & devices whose accounts were disabled or deleted
     for (const [token, session] of this.sessionsByToken.entries()) {
       const acct = this.accountsById.get(session.staffId);
       if (!acct || !acct.active || acct.role !== session.role) {
         this.sessionsByToken.delete(token);
+        if (session.sessionId) {
+          this.tokenBySessionId.delete(session.sessionId);
+          this.activeDevicesBySessionId.delete(session.sessionId);
+          this.revokedSessionIds.add(session.sessionId);
+        }
+      }
+    }
+    for (const [sid, dev] of this.activeDevicesBySessionId.entries()) {
+      const acct = this.accountsById.get(dev.staffId);
+      if (!acct || !acct.active || acct.role !== dev.staffRole) {
+        this.activeDevicesBySessionId.delete(sid);
+        this.revokedSessionIds.add(sid);
       }
     }
 
@@ -465,9 +574,15 @@ export class StaffServerStore {
 
   login(
     rawUsername: string,
-    rawPasscode: string
+    rawPasscode: string,
+    deviceContext?: {
+      deviceInfo?: unknown;
+      clientIp?: string;
+      userAgent?: string;
+      sessionId?: string;
+    }
   ):
-    | { ok: true; session: StaffSession; auditEntry: StaffAuditLogEntry }
+    | { ok: true; session: StaffSession; device: StaffActiveDevice; auditEntry: StaffAuditLogEntry }
     | { ok: false; status: number; error: string } {
     const username = normalizeStaffUsername(rawUsername);
     const passcode = rawPasscode.trim();
@@ -498,8 +613,16 @@ export class StaffServerStore {
     matched.lastLoginAt = nowIso;
     const roleDef = STAFF_ROLE_DEFINITIONS[matched.role];
     const token = crypto.randomBytes(32).toString('hex');
+    const requestedSid =
+      typeof deviceContext?.sessionId === 'string' &&
+      /^[a-zA-Z0-9_-]{8,64}$/.test(deviceContext.sessionId.trim())
+        ? deviceContext.sessionId.trim()
+        : '';
+    const sessionId = requestedSid || `sess_${crypto.randomBytes(10).toString('hex')}`;
+
     const session: StaffSession = {
       token,
+      sessionId,
       staffId: matched.id,
       name: matched.name,
       username: matched.username,
@@ -509,6 +632,28 @@ export class StaffServerStore {
       portalName: roleDef.portalName,
     };
     this.sessionsByToken.set(token, session);
+    this.tokenBySessionId.set(sessionId, token);
+    this.revokedSessionIds.delete(sessionId);
+
+    const telemetry = buildDeviceTelemetryInput(
+      deviceContext?.deviceInfo,
+      deviceContext?.clientIp || 'Unknown',
+      deviceContext?.userAgent
+    );
+    const device: StaffActiveDevice = {
+      ...telemetry,
+      sessionId,
+      staffId: matched.id,
+      staffName: matched.name,
+      staffUsername: matched.username,
+      staffRole: matched.role,
+      portalName: roleDef.portalName,
+      signedInAt: nowIso,
+      lastSeenAt: nowIso,
+      status: 'online',
+      source: 'server',
+    };
+    this.activeDevicesBySessionId.set(sessionId, device);
 
     const auditEntry = createStaffAuditLogEntry({
       actorId: matched.id,
@@ -517,25 +662,248 @@ export class StaffServerStore {
       actorRole: matched.role,
       portal: roleDef.portalName,
       action: 'portal_open',
-      summary: `Opened ${roleDef.portalName}`,
+      summary: `Opened ${roleDef.portalName} on ${device.deviceLabel} (${device.osName} · ${device.browserName})`,
+      meta: {
+        device: device.deviceLabel,
+        ip: device.ipAddress,
+        sessionId,
+      },
       timestamp: nowIso,
     });
     this.pushAuditLog(auditEntry);
     this.saveToDisk();
 
-    return { ok: true, session, auditEntry };
+    return { ok: true, session, device, auditEntry };
   }
 
   verifySession(token: string): StaffSession | null {
     if (!token || typeof token !== 'string') return null;
-    const session = this.sessionsByToken.get(token.trim());
+    const trimmed = token.trim();
+    const session = this.sessionsByToken.get(trimmed);
     if (!session) return null;
+    if (session.sessionId && this.revokedSessionIds.has(session.sessionId)) {
+      this.sessionsByToken.delete(trimmed);
+      this.tokenBySessionId.delete(session.sessionId);
+      this.activeDevicesBySessionId.delete(session.sessionId);
+      return null;
+    }
     const account = this.accountsById.get(session.staffId);
     if (!account || !account.active) {
-      this.sessionsByToken.delete(token.trim());
+      this.sessionsByToken.delete(trimmed);
+      if (session.sessionId) {
+        this.tokenBySessionId.delete(session.sessionId);
+        this.activeDevicesBySessionId.delete(session.sessionId);
+      }
       return null;
     }
     return session;
+  }
+
+  heartbeat(
+    token: string,
+    devicePatch?: unknown,
+    clientIp?: string,
+    userAgent?: string
+  ): { ok: true; device: StaffActiveDevice } | { ok: false; revoked: boolean } {
+    const session = this.verifySession(token);
+    if (!session) {
+      return { ok: false, revoked: true };
+    }
+    const sessionId = session.sessionId || `sess_${token.slice(0, 16)}`;
+    const existing = this.activeDevicesBySessionId.get(sessionId);
+    const nowIso = new Date().toISOString();
+    const patch = buildDeviceTelemetryInput(devicePatch, clientIp || existing?.ipAddress || 'Unknown', userAgent);
+
+    const updated: StaffActiveDevice = {
+      ...(existing || {
+        ...patch,
+        sessionId,
+        staffId: session.staffId,
+        staffName: session.name,
+        staffUsername: session.username,
+        staffRole: session.role,
+        portalName: session.portalName,
+        signedInAt: session.openedAt,
+      }),
+      deviceLabel: patch.deviceLabel || existing?.deviceLabel || 'Device',
+      deviceType: patch.deviceType || existing?.deviceType || 'desktop',
+      osName: patch.osName || existing?.osName || 'Unknown OS',
+      browserName: patch.browserName || existing?.browserName || 'Browser',
+      browserVersion: patch.browserVersion || existing?.browserVersion,
+      ipAddress:
+        patch.ipAddress && patch.ipAddress !== 'Unknown'
+          ? patch.ipAddress
+          : existing?.ipAddress || 'Unknown',
+      batteryLevel:
+        patch.batteryLevel !== null ? patch.batteryLevel : existing?.batteryLevel ?? null,
+      batteryCharging:
+        patch.batteryCharging !== null ? patch.batteryCharging : existing?.batteryCharging ?? null,
+      networkType: patch.networkType || existing?.networkType,
+      networkDownlinkMbps:
+        patch.networkDownlinkMbps !== null && patch.networkDownlinkMbps !== undefined
+          ? patch.networkDownlinkMbps
+          : existing?.networkDownlinkMbps ?? null,
+      networkRttMs:
+        patch.networkRttMs !== null && patch.networkRttMs !== undefined
+          ? patch.networkRttMs
+          : existing?.networkRttMs ?? null,
+      onlineStatus:
+        typeof patch.onlineStatus === 'boolean' ? patch.onlineStatus : existing?.onlineStatus,
+      screenResolution: patch.screenResolution || existing?.screenResolution,
+      physicalScreen: patch.physicalScreen || existing?.physicalScreen,
+      orientation: patch.orientation || existing?.orientation,
+      cpuCores:
+        patch.cpuCores !== null && patch.cpuCores !== undefined
+          ? patch.cpuCores
+          : existing?.cpuCores ?? null,
+      deviceMemoryGb:
+        patch.deviceMemoryGb !== null && patch.deviceMemoryGb !== undefined
+          ? patch.deviceMemoryGb
+          : existing?.deviceMemoryGb ?? null,
+      touchPoints:
+        typeof patch.touchPoints === 'number' ? patch.touchPoints : existing?.touchPoints,
+      appMode: patch.appMode || existing?.appMode,
+      timezone: patch.timezone || existing?.timezone,
+      language: patch.language || existing?.language,
+      platform: patch.platform || existing?.platform,
+      userAgent: patch.userAgent || existing?.userAgent,
+      lastSeenAt: nowIso,
+      status: 'online',
+      source: 'server',
+    };
+
+    this.activeDevicesBySessionId.set(sessionId, updated);
+    this.saveToDisk();
+    return { ok: true, device: updated };
+  }
+
+  listActiveDevices(staffId?: string): StaffActiveDevice[] {
+    const nowMs = Date.now();
+    const staleMs = 20 * 60 * 1000;
+    const list: StaffActiveDevice[] = [];
+    for (const [sid, dev] of this.activeDevicesBySessionId.entries()) {
+      if (this.revokedSessionIds.has(sid)) {
+        this.activeDevicesBySessionId.delete(sid);
+        continue;
+      }
+      const lastSeenMs = new Date(dev.lastSeenAt || dev.signedInAt || 0).getTime();
+      if (Number.isFinite(lastSeenMs) && nowMs - lastSeenMs > staleMs) {
+        continue;
+      }
+      if (staffId && dev.staffId !== staffId) continue;
+      list.push(dev);
+    }
+    return list.sort(
+      (a, b) =>
+        new Date(b.lastSeenAt || b.signedInAt).getTime() -
+        new Date(a.lastSeenAt || a.signedInAt).getTime()
+    );
+  }
+
+  revokeDeviceSession(
+    sessionId: string,
+    adminName = 'Department Admin'
+  ): { revoked: boolean; device?: StaffActiveDevice; auditEntry?: StaffAuditLogEntry } {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!cleanId) return { revoked: false };
+
+    const device = this.activeDevicesBySessionId.get(cleanId);
+    const token = this.tokenBySessionId.get(cleanId);
+    if (token) {
+      this.sessionsByToken.delete(token);
+      this.tokenBySessionId.delete(cleanId);
+    }
+    for (const [tok, sess] of this.sessionsByToken.entries()) {
+      if (sess.sessionId === cleanId) {
+        this.sessionsByToken.delete(tok);
+      }
+    }
+    this.activeDevicesBySessionId.delete(cleanId);
+    this.revokedSessionIds.add(cleanId);
+
+    let auditEntry: StaffAuditLogEntry | undefined;
+    if (device) {
+      auditEntry = createStaffAuditLogEntry({
+        actorId: 'admin',
+        actorName: sanitizeTelemetryText(adminName, 80, 'Department Admin'),
+        actorUsername: 'admin',
+        actorRole: 'admin',
+        portal: device.portalName,
+        action: 'force_logout',
+        summary: `Remotely signed out ${device.staffName} (@${device.staffUsername}) from ${device.deviceLabel} (${device.ipAddress})`,
+        targetId: device.sessionId,
+        targetName: device.staffName,
+        meta: {
+          staffUsername: device.staffUsername,
+          device: device.deviceLabel,
+          ip: device.ipAddress,
+        },
+      });
+      this.pushAuditLog(auditEntry);
+    }
+    this.saveToDisk();
+    return { revoked: Boolean(device || token), device, auditEntry };
+  }
+
+  revokeAllDevicesForStaff(
+    staffId: string,
+    adminName = 'Department Admin'
+  ): { revokedCount: number; auditEntry?: StaffAuditLogEntry } {
+    const cleanStaffId = typeof staffId === 'string' ? staffId.trim() : '';
+    if (!cleanStaffId) return { revokedCount: 0 };
+
+    const account = this.accountsById.get(cleanStaffId);
+    const matchedDevices: StaffActiveDevice[] = [];
+
+    for (const [sid, dev] of this.activeDevicesBySessionId.entries()) {
+      if (dev.staffId === cleanStaffId || (account && dev.staffUsername === account.username)) {
+        matchedDevices.push(dev);
+        this.activeDevicesBySessionId.delete(sid);
+        this.revokedSessionIds.add(sid);
+        const tok = this.tokenBySessionId.get(sid);
+        if (tok) {
+          this.sessionsByToken.delete(tok);
+          this.tokenBySessionId.delete(sid);
+        }
+      }
+    }
+
+    for (const [tok, sess] of this.sessionsByToken.entries()) {
+      if (sess.staffId === cleanStaffId || (account && sess.username === account.username)) {
+        this.sessionsByToken.delete(tok);
+        if (sess.sessionId) {
+          this.tokenBySessionId.delete(sess.sessionId);
+          this.revokedSessionIds.add(sess.sessionId);
+        }
+      }
+    }
+
+    let auditEntry: StaffAuditLogEntry | undefined;
+    if (matchedDevices.length > 0 || account) {
+      const targetName = account?.name || matchedDevices[0]?.staffName || cleanStaffId;
+      const targetUsername = account?.username || matchedDevices[0]?.staffUsername || '';
+      auditEntry = createStaffAuditLogEntry({
+        actorId: 'admin',
+        actorName: sanitizeTelemetryText(adminName, 80, 'Department Admin'),
+        actorUsername: 'admin',
+        actorRole: 'admin',
+        portal: 'Staff Access Manager',
+        action: 'force_logout',
+        summary: `Remotely signed out all devices (${matchedDevices.length}) for ${targetName}${
+          targetUsername ? ` (@${targetUsername})` : ''
+        }`,
+        targetId: cleanStaffId,
+        targetName,
+        meta: {
+          revokedCount: String(matchedDevices.length),
+          ...(targetUsername ? { staffUsername: targetUsername } : {}),
+        },
+      });
+      this.pushAuditLog(auditEntry);
+    }
+
+    this.saveToDisk();
+    return { revokedCount: matchedDevices.length, auditEntry };
   }
 
   logout(token: string, reason?: string): StaffAuditLogEntry | null {
@@ -544,6 +912,10 @@ export class StaffServerStore {
     const session = this.sessionsByToken.get(trimmed);
     if (!session) return null;
     this.sessionsByToken.delete(trimmed);
+    if (session.sessionId) {
+      this.tokenBySessionId.delete(session.sessionId);
+      this.activeDevicesBySessionId.delete(session.sessionId);
+    }
 
     const closedAt = new Date().toISOString();
     const duration = formatSessionDuration(session.openedAt, closedAt);

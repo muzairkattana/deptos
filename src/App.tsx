@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   Award,
   Check,
@@ -16,6 +17,8 @@ import {
   Loader2,
   Lock,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   QrCode,
   Search,
   Settings,
@@ -25,6 +28,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  readStoredSidebarCollapsed,
+  saveStoredSidebarCollapsed,
+} from './utils/sidebarLayout';
 import type {
   AppStateBackup,
   DeptContact,
@@ -36,6 +43,7 @@ import type {
   RecordAttachment,
   RecordStatus,
   StaffAccount,
+  StaffActiveDevice,
   StaffAuditActionType,
   StaffAuditLogEntry,
   StaffSession,
@@ -59,6 +67,7 @@ import { FIREBASE_PROJECT_ID, isFirestoreConfigured } from './firebase';
 import firestoreRulesRaw from '../firestore.rules?raw';
 import {
   authenticateStaffViaFirestore,
+  checkStaffSessionStatusViaFirestore,
   clearStaffAuditEventsInFirestore,
   deleteAdminSubmissionsFromFirestore,
   deleteContactFromFirestore,
@@ -66,10 +75,13 @@ import {
   deletePublicFormFromFirestore,
   deleteStaffAccountFromFirestore,
   deleteStaffActionFromFirestore,
+  deleteStaffDeviceDocsInFirestore,
   fetchPublicFormFromFirestore,
   fetchStaffPortalSnapshotFromFirestore,
   fetchVerificationPassFromFirestore,
   publishPublicFormToFirestore,
+  revokeAllStaffDevicesInFirestore,
+  revokeStaffDeviceInFirestore,
   saveAdminSubmissionToFirestore,
   saveContactToFirestore,
   saveNoteToFirestore,
@@ -86,7 +98,20 @@ import {
   syncWorkspaceToFirestore,
   writeStaffActionToFirestore,
   writeStaffAuditEventToFirestore,
+  writeStaffDeviceHeartbeatToFirestore,
 } from './services/firestoreSync';
+import {
+  collectCurrentDeviceTelemetry,
+  generateStaffSessionId,
+  isSessionLocallyRevoked,
+  markLocalAllSessionsRevokedForStaff,
+  markLocalSessionRevoked,
+  mergeActiveStaffDevices,
+  readLocalActiveDevices,
+  readLocalRevocationState,
+  removeLocalActiveDevice,
+  saveLocalActiveDevice,
+} from './utils/deviceTelemetry';
 import {
   buildContactFromRecord,
   getRecordVerificationCode,
@@ -156,6 +181,7 @@ const loadFormsView = () => import('./components/FormsView').then((m) => ({ defa
 const loadRecordsView = () => import('./components/RecordsView').then((m) => ({ default: m.RecordsView }));
 const loadAttendanceView = () => import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }));
 const loadToolsView = () => import('./components/ToolsView').then((m) => ({ default: m.ToolsView }));
+const loadLogsView = () => import('./components/LogsView').then((m) => ({ default: m.LogsView }));
 const loadSettingsView = () => import('./components/SettingsView').then((m) => ({ default: m.SettingsView }));
 const loadExportSheet = () => import('./components/ExportSheet').then((m) => ({ default: m.ExportSheet }));
 const loadFileDataImporterModal = () =>
@@ -165,6 +191,7 @@ const FormsView = lazy(loadFormsView);
 const RecordsView = lazy(loadRecordsView);
 const AttendanceView = lazy(loadAttendanceView);
 const ToolsView = lazy(loadToolsView);
+const LogsView = lazy(loadLogsView);
 const SettingsView = lazy(loadSettingsView);
 const ExportSheet = lazy(loadExportSheet);
 const FileDataImporterModal = lazy(loadFileDataImporterModal);
@@ -187,6 +214,7 @@ const NAV_ITEMS: Array<{
   { id: 'records', label: 'Records', icon: ClipboardList },
   { id: 'attendance', label: 'Attendance', mobileLabel: 'Attend', icon: UserCheck },
   { id: 'tools', label: 'Tools', icon: Wrench },
+  { id: 'logs', label: 'Logs', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -260,6 +288,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const adminSessionStartedAtRef = useRef<string>(new Date().toISOString());
   const [swipeDir, setSwipeDir] = useState<-1 | 0 | 1>(0);
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const [selectedFormId, setSelectedFormId] = useState<string>('');
@@ -274,6 +303,28 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [exportFormId, setExportFormId] = useState<string | null>(null);
   const [fileImporterOpen, setFileImporterOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState<boolean>(() =>
+    readStoredSidebarCollapsed()
+  );
+  const toggleDesktopSidebar = useCallback(() => {
+    setDesktopSidebarCollapsed((prev) => {
+      const next = !prev;
+      saveStoredSidebarCollapsed(next);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault();
+        toggleDesktopSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleDesktopSidebar]);
   const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
   const lastLocalRecordEditRef = useRef<Map<string, number>>(new Map());
   const remoteFormsApplyingRef = useRef<boolean>(false);
@@ -285,11 +336,25 @@ export default function App() {
   // Delegated Staff Role Session (kept strictly in React memory — never persisted to localStorage)
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
   const [loginOverlaySection, setLoginOverlaySection] = useState<'admin' | 'staff' | null>(null);
+  const [staffForcedLogoutNotice, setStaffForcedLogoutNotice] = useState<string | null>(null);
   const [serverAuditLogs, setServerAuditLogs] = useState<StaffAuditLogEntry[]>([]);
   const [cloudStaffAuditLogs, setCloudStaffAuditLogs] = useState<StaffAuditLogEntry[]>([]);
   const [isRefreshingAuditLogs, setIsRefreshingAuditLogs] = useState(false);
+  const [serverActiveDevices, setServerActiveDevices] = useState<StaffActiveDevice[]>([]);
+  const [cloudActiveDevices, setCloudActiveDevices] = useState<StaffActiveDevice[]>([]);
+  const [localActiveDevices, setLocalActiveDevices] = useState<StaffActiveDevice[]>(() =>
+    readLocalActiveDevices()
+  );
+  const [revokedSessionIdsState, setRevokedSessionIdsState] = useState<string[]>(
+    () => readLocalRevocationState().revokedSessionIds
+  );
+  const [revokedBeforeByStaffState, setRevokedBeforeByStaffState] = useState<Record<string, string>>(
+    () => readLocalRevocationState().revokedBeforeByStaff
+  );
+  const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
   const staffSessionRef = useRef<StaffSession | null>(null);
   staffSessionRef.current = staffSession;
+  const activeStaffDeviceRef = useRef<StaffActiveDevice | null>(null);
   const lastFormEditAuditRef = useRef<Map<string, number>>(new Map());
   const processedStaffActionIdsRef = useRef<Set<string>>(new Set());
 
@@ -533,8 +598,8 @@ export default function App() {
           if (!isLegacySampleId(publicParams.formId)) {
             try {
               const serverRes = await fetch(
-                `/api/public-forms/${encodeURIComponent(publicParams.formId)}${
-                  publicParams.orgId ? `?orgId=${encodeURIComponent(publicParams.orgId)}` : ''
+                `/api/public-forms/${encodeURIComponent(publicParams.formId)}?optional=1${
+                  publicParams.orgId ? `&orgId=${encodeURIComponent(publicParams.orgId)}` : ''
                 }`
               );
               if (serverRes.ok) {
@@ -949,6 +1014,12 @@ export default function App() {
         onStaffAuditEvents: (cloudLogs) => {
           setCloudStaffAuditLogs(cloudLogs);
         },
+        onStaffDeviceHeartbeats: (cloudDevices, staleDocIds) => {
+          setCloudActiveDevices(cloudDevices);
+          if (staleDocIds.length > 0 && firebaseUser) {
+            void deleteStaffDeviceDocsInFirestore(staleDocIds);
+          }
+        },
         onStaffActions: (actions) => {
           const activeAdmin = firebaseUser;
           if (!activeAdmin) return;
@@ -1091,6 +1162,7 @@ export default function App() {
       void loadRecordsView();
       void loadAttendanceView();
       void loadToolsView();
+      void loadLogsView();
       void loadSettingsView();
     };
     const w = window as Window & {
@@ -1569,6 +1641,51 @@ export default function App() {
     };
   }, [booting, staffSession, firebaseUser, isLocalAutostart]);
 
+  const activeStaffDevices = useMemo(
+    () =>
+      mergeActiveStaffDevices(
+        [serverActiveDevices, cloudActiveDevices, localActiveDevices],
+        {
+          revokedSessionIds: revokedSessionIdsState,
+          revokedBeforeByStaff: revokedBeforeByStaffState,
+        }
+      ),
+    [
+      serverActiveDevices,
+      cloudActiveDevices,
+      localActiveDevices,
+      revokedSessionIdsState,
+      revokedBeforeByStaffState,
+    ]
+  );
+
+  const handleRefreshStaffDevices = useCallback(async () => {
+    setIsRefreshingDevices(true);
+    setLocalActiveDevices(readLocalActiveDevices());
+    const localRev = readLocalRevocationState();
+    setRevokedSessionIdsState((prev) =>
+      Array.from(new Set([...prev, ...localRev.revokedSessionIds])).slice(-120)
+    );
+    setRevokedBeforeByStaffState((prev) => ({ ...prev, ...localRev.revokedBeforeByStaff }));
+    try {
+      const res = await fetch('/api/staff/devices', {
+        headers: {
+          'X-Requested-With': 'DeptOS-Admin',
+        },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; devices?: StaffActiveDevice[] };
+        if (Array.isArray(data.devices)) {
+          setServerActiveDevices(data.devices);
+        }
+      }
+    } catch {
+      // Offline / cloud-only devices remain visible
+    } finally {
+      setIsRefreshingDevices(false);
+    }
+  }, []);
+
   const handleRefreshAuditLogs = useCallback(async () => {
     setIsRefreshingAuditLogs(true);
     try {
@@ -1593,7 +1710,182 @@ export default function App() {
   useEffect(() => {
     if (booting || staffSession) return;
     void handleRefreshAuditLogs();
-  }, [booting, staffSession, handleRefreshAuditLogs]);
+    void handleRefreshStaffDevices();
+  }, [booting, staffSession, handleRefreshAuditLogs, handleRefreshStaffDevices]);
+
+  // Keep Admin's active staff device list live while Settings tab is open (and on cross-tab storage changes)
+  useEffect(() => {
+    if (booting || staffSession) return;
+    const handleStorageSync = () => {
+      setLocalActiveDevices(readLocalActiveDevices());
+      const localRev = readLocalRevocationState();
+      setRevokedSessionIdsState((prev) =>
+        Array.from(new Set([...prev, ...localRev.revokedSessionIds])).slice(-120)
+      );
+      setRevokedBeforeByStaffState((prev) => ({ ...prev, ...localRev.revokedBeforeByStaff }));
+    };
+    window.addEventListener('storage', handleStorageSync);
+    let timer: number | undefined;
+    if (activeTab === 'logs' || activeTab === 'settings') {
+      void handleRefreshStaffDevices();
+      if (activeTab === 'logs') {
+        void handleRefreshAuditLogs();
+      }
+      timer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void handleRefreshStaffDevices();
+          if (activeTab === 'logs') {
+            void handleRefreshAuditLogs();
+          }
+        }
+      }, 6000);
+    }
+    return () => {
+      window.removeEventListener('storage', handleStorageSync);
+      if (timer) window.clearInterval(timer);
+    };
+  }, [booting, staffSession, activeTab, handleRefreshStaffDevices, handleRefreshAuditLogs]);
+
+  const handleRevokeStaffDevice = useCallback(
+    async (device: StaffActiveDevice) => {
+      const adminName =
+        settingsRef.current.adminName?.trim() ||
+        firebaseUser?.displayName ||
+        'Department Admin';
+      setRevokedSessionIdsState((prev) =>
+        Array.from(new Set([device.sessionId, ...prev])).slice(0, 120)
+      );
+      markLocalSessionRevoked(device.sessionId);
+      setLocalActiveDevices(readLocalActiveDevices());
+      setServerActiveDevices((prev) => prev.filter((d) => d.sessionId !== device.sessionId));
+      setCloudActiveDevices((prev) => prev.filter((d) => d.sessionId !== device.sessionId));
+
+      let serverAuditEntry: StaffAuditLogEntry | undefined;
+      try {
+        const res = await fetch(
+          `/api/staff/devices/${encodeURIComponent(device.sessionId)}/revoke`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'DeptOS-Admin',
+            },
+            body: JSON.stringify({ adminName }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { auditEntry?: StaffAuditLogEntry };
+          serverAuditEntry = data.auditEntry;
+        }
+      } catch {
+        // Cloud & local revocation still proceed
+      }
+
+      if (isFirestoreConfigured && device.staffUsername) {
+        void revokeStaffDeviceInFirestore(device.staffUsername, device.sessionId);
+      }
+
+      const logEntry =
+        serverAuditEntry ||
+        createStaffAuditLogEntry({
+          actorId: 'admin',
+          actorName: adminName,
+          actorUsername: 'admin',
+          actorRole: 'admin',
+          portal: device.portalName,
+          action: 'force_logout',
+          summary: `Remotely signed out ${device.staffName} (@${device.staffUsername}) from ${device.deviceLabel} (${device.ipAddress})`,
+          targetId: device.sessionId,
+          targetName: device.staffName,
+          meta: {
+            staffUsername: device.staffUsername,
+            device: device.deviceLabel,
+            ip: device.ipAddress,
+          },
+        });
+      appendStaffAuditLog(logEntry, { skipServer: true });
+      showToast(
+        `Signed out ${device.staffName} from ${device.deviceLabel} (${device.ipAddress}).`,
+        'success'
+      );
+    },
+    [appendStaffAuditLog, firebaseUser?.displayName, showToast]
+  );
+
+  const handleRevokeAllStaffDevices = useCallback(
+    async (account: StaffAccount) => {
+      const nowIso = new Date().toISOString();
+      const adminName =
+        settingsRef.current.adminName?.trim() ||
+        firebaseUser?.displayName ||
+        'Department Admin';
+      const normUser = normalizeStaffUsername(account.username);
+      setRevokedBeforeByStaffState((prev) => ({
+        ...prev,
+        [account.id]: nowIso,
+        ...(normUser ? { [normUser]: nowIso } : {}),
+      }));
+      markLocalAllSessionsRevokedForStaff(account.id, account.username, nowIso);
+      setLocalActiveDevices(readLocalActiveDevices());
+      setServerActiveDevices((prev) =>
+        prev.filter(
+          (d) =>
+            d.staffId !== account.id &&
+            normalizeStaffUsername(d.staffUsername) !== normUser
+        )
+      );
+      setCloudActiveDevices((prev) =>
+        prev.filter(
+          (d) =>
+            d.staffId !== account.id &&
+            normalizeStaffUsername(d.staffUsername) !== normUser
+        )
+      );
+
+      let serverAuditEntry: StaffAuditLogEntry | undefined;
+      try {
+        const res = await fetch(
+          `/api/staff/accounts/${encodeURIComponent(account.id)}/revoke-all`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'DeptOS-Admin',
+            },
+            body: JSON.stringify({ adminName }),
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { auditEntry?: StaffAuditLogEntry };
+          serverAuditEntry = data.auditEntry;
+        }
+      } catch {
+        // Cloud & local revocation still proceed
+      }
+
+      if (isFirestoreConfigured) {
+        void revokeAllStaffDevicesInFirestore(account.username, nowIso);
+      }
+
+      const logEntry =
+        serverAuditEntry ||
+        createStaffAuditLogEntry({
+          actorId: 'admin',
+          actorName: adminName,
+          actorUsername: 'admin',
+          actorRole: 'admin',
+          portal: 'Staff Access Manager',
+          action: 'force_logout',
+          summary: `Remotely signed out all active devices for ${account.name} (@${account.username})`,
+          targetId: account.id,
+          targetName: account.name,
+          meta: { staffUsername: account.username },
+        });
+      appendStaffAuditLog(logEntry, { skipServer: true });
+      showToast(`Signed out all active devices for ${account.name}.`, 'success');
+    },
+    [appendStaffAuditLog, firebaseUser?.displayName, showToast]
+  );
 
   const handleSaveStaffAccounts = useCallback(
     (nextAccounts: StaffAccount[]) => {
@@ -1818,9 +2110,37 @@ export default function App() {
 
   const handleStaffLogin = useCallback(
     async (usernameInput: string, passcodeInput: string): Promise<{ ok: boolean; error?: string }> => {
+      setStaffForcedLogoutNotice(null);
       const currentAccounts = Array.isArray(settingsRef.current.staffAccounts)
         ? settingsRef.current.staffAccounts
         : [];
+      const sessionId = generateStaffSessionId();
+      const deviceTelemetry = await collectCurrentDeviceTelemetry();
+
+      const registerActiveDevice = (
+        sessionObj: StaffSession,
+        overrideDevice?: StaffActiveDevice
+      ) => {
+        const activeDevice: StaffActiveDevice = overrideDevice || {
+          ...deviceTelemetry,
+          sessionId: sessionObj.sessionId || sessionId,
+          staffId: sessionObj.staffId,
+          staffName: sessionObj.name,
+          staffUsername: sessionObj.username,
+          staffRole: sessionObj.role,
+          portalName: sessionObj.portalName,
+          signedInAt: sessionObj.openedAt,
+          lastSeenAt: sessionObj.openedAt,
+          status: 'online',
+          source: 'local',
+        };
+        activeStaffDeviceRef.current = activeDevice;
+        saveLocalActiveDevice(activeDevice);
+        setLocalActiveDevices(readLocalActiveDevices());
+        if (sessionObj.accessId && isFirestoreConfigured) {
+          void writeStaffDeviceHeartbeatToFirestore(sessionObj.accessId, activeDevice, 'online');
+        }
+      };
 
       // 1. Live Cloud Staff Auth (works across ALL devices, phones, Incognito, Dev & Shared URLs)
       if (isFirestoreConfigured) {
@@ -1829,8 +2149,41 @@ export default function App() {
           const acct = cloudResult.account;
           const roleDef = STAFF_ROLE_DEFINITIONS[acct.role];
           const openedAt = new Date().toISOString();
+
+          // Best-effort mirror to Express server so same-instance Admin also gets live Bearer session & IP
+          let serverToken = '';
+          let serverDevice: StaffActiveDevice | undefined;
+          try {
+            const mirrorRes = await fetch('/api/staff/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: usernameInput,
+                passcode: passcodeInput,
+                sessionId,
+                deviceInfo: deviceTelemetry,
+              }),
+            });
+            if (mirrorRes.ok) {
+              const mirrorPayload = (await mirrorRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                session?: StaffSession;
+                device?: StaffActiveDevice;
+              };
+              if (mirrorPayload.ok && mirrorPayload.session?.token) {
+                serverToken = mirrorPayload.session.token;
+              }
+              if (mirrorPayload.device) {
+                serverDevice = mirrorPayload.device;
+              }
+            }
+          } catch {
+            // Cloud-only session works independently
+          }
+
           const cloudSession: StaffSession = {
-            token: `cloud-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+            token: serverToken || `cloud-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+            sessionId,
             staffId: acct.id,
             name: acct.name,
             username: acct.username,
@@ -1854,6 +2207,8 @@ export default function App() {
               a.id === acct.id ? { ...a, lastLoginAt: openedAt } : a
             ),
           }));
+          registerActiveDevice(cloudSession, serverDevice);
+          const resolvedIp = serverDevice?.ipAddress || deviceTelemetry.ipAddress;
           const openEntry = createStaffAuditLogEntry({
             actorId: acct.id,
             actorName: acct.name,
@@ -1861,7 +2216,24 @@ export default function App() {
             actorRole: acct.role,
             portal: roleDef.portalName,
             action: 'portal_open',
-            summary: `Opened ${roleDef.portalName}`,
+            summary: `Opened ${roleDef.portalName} on ${deviceTelemetry.deviceLabel} (${deviceTelemetry.osName} · ${deviceTelemetry.browserName})`,
+            meta: {
+              device: deviceTelemetry.deviceLabel,
+              os: deviceTelemetry.osName,
+              browser: deviceTelemetry.browserVersion
+                ? `${deviceTelemetry.browserName} ${deviceTelemetry.browserVersion}`
+                : deviceTelemetry.browserName,
+              ip: resolvedIp,
+              ...(deviceTelemetry.batteryLevel !== null && deviceTelemetry.batteryLevel !== undefined
+                ? {
+                    battery: `${deviceTelemetry.batteryLevel}%${deviceTelemetry.batteryCharging ? ' (Charging)' : ''}`,
+                  }
+                : {}),
+              ...(deviceTelemetry.networkType ? { network: deviceTelemetry.networkType } : {}),
+              ...(deviceTelemetry.screenResolution ? { screen: deviceTelemetry.screenResolution } : {}),
+              ...(deviceTelemetry.timezone ? { timezone: deviceTelemetry.timezone } : {}),
+              sessionId,
+            },
             timestamp: openedAt,
           });
           appendStaffAuditLog(openEntry, { skipServer: true });
@@ -1898,21 +2270,24 @@ export default function App() {
         const res = await fetch('/api/staff/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: usernameInput, passcode: passcodeInput }),
+          body: JSON.stringify({
+            username: usernameInput,
+            passcode: passcodeInput,
+            sessionId,
+            deviceInfo: deviceTelemetry,
+          }),
         });
         const payload = (await res.json().catch(() => ({}))) as {
           ok?: boolean;
           session?: StaffSession;
+          device?: StaffActiveDevice;
           auditEntry?: StaffAuditLogEntry;
           error?: string;
         };
         if (res.ok && payload.ok && payload.session) {
-          const computedAccessId = await computeStaffAccessDocId(payload.session.username).catch(
-            () => undefined
-          );
           const newSession: StaffSession = {
             ...payload.session,
-            accessId: computedAccessId,
+            sessionId: payload.session.sessionId || sessionId,
             portalKey: settingsRef.current.staffPortalKey,
           };
           staffSessionRef.current = newSession;
@@ -1929,6 +2304,7 @@ export default function App() {
               a.id === newSession.staffId ? { ...a, lastLoginAt: newSession.openedAt } : a
             ),
           }));
+          registerActiveDevice(newSession, payload.device);
           if (payload.auditEntry) {
             appendStaffAuditLog(payload.auditEntry, { skipServer: true });
           }
@@ -1959,9 +2335,9 @@ export default function App() {
       const acct = localResult.account;
       const roleDef = STAFF_ROLE_DEFINITIONS[acct.role];
       const openedAt = new Date().toISOString();
-      const computedAccessId = await computeStaffAccessDocId(acct.username).catch(() => undefined);
       const offlineSession: StaffSession = {
         token: `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        sessionId,
         staffId: acct.id,
         name: acct.name,
         username: acct.username,
@@ -1969,7 +2345,6 @@ export default function App() {
         assignedFormIds: [...acct.assignedFormIds],
         openedAt,
         portalName: roleDef.portalName,
-        accessId: computedAccessId,
         portalKey: settingsRef.current.staffPortalKey,
       };
       staffSessionRef.current = offlineSession;
@@ -1985,6 +2360,7 @@ export default function App() {
           a.id === acct.id ? { ...a, lastLoginAt: openedAt } : a
         ),
       }));
+      registerActiveDevice(offlineSession);
       appendStaffAuditLog(
         createStaffAuditLogEntry({
           actorId: acct.id,
@@ -1993,7 +2369,12 @@ export default function App() {
           actorRole: acct.role,
           portal: roleDef.portalName,
           action: 'portal_open',
-          summary: `Opened ${roleDef.portalName}`,
+          summary: `Opened ${roleDef.portalName} on ${deviceTelemetry.deviceLabel} (${deviceTelemetry.osName} · ${deviceTelemetry.browserName})`,
+          meta: {
+            device: deviceTelemetry.deviceLabel,
+            ip: deviceTelemetry.ipAddress,
+            sessionId,
+          },
           timestamp: openedAt,
         }),
         { skipServer: true }
@@ -2004,12 +2385,51 @@ export default function App() {
     [appendStaffAuditLog, hydrateStaffSessionWorkspace, showToast]
   );
 
+  const handleForcedStaffLogout = useCallback(
+    (reason?: 'revoked' | 'paused' | 'deleted') => {
+      const current = staffSessionRef.current;
+      if (!current) return;
+      if (current.sessionId) {
+        removeLocalActiveDevice(current.sessionId);
+        setLocalActiveDevices(readLocalActiveDevices());
+      }
+      activeStaffDeviceRef.current = null;
+      staffSessionRef.current = null;
+      setStaffSession(null);
+
+      const message =
+        reason === 'paused'
+          ? 'Your staff account was paused by the Department Admin. Contact the admin to restore access.'
+          : reason === 'deleted'
+            ? 'Your staff access was removed by the Department Admin.'
+            : 'This device was signed out by the Department Admin.';
+
+      setStaffForcedLogoutNotice(message);
+      setLoginOverlaySection('staff');
+      showToast(message, 'warning');
+    },
+    [showToast]
+  );
+
   const handleStaffSignOut = useCallback(
     async (options?: { returnToAdmin?: boolean }) => {
       const current = staffSessionRef.current;
       if (!current) return;
       const closedAt = new Date().toISOString();
       const duration = formatSessionDuration(current.openedAt, closedAt);
+
+      if (current.sessionId) {
+        removeLocalActiveDevice(current.sessionId);
+        setLocalActiveDevices(readLocalActiveDevices());
+      }
+      if (current.accessId && isFirestoreConfigured && activeStaffDeviceRef.current) {
+        void writeStaffDeviceHeartbeatToFirestore(
+          current.accessId,
+          { ...activeStaffDeviceRef.current, lastSeenAt: closedAt, status: 'offline' },
+          'offline'
+        );
+      }
+      activeStaffDeviceRef.current = null;
 
       let serverEntry: StaffAuditLogEntry | null = null;
       if (
@@ -2064,15 +2484,180 @@ export default function App() {
     [appendStaffAuditLog, firebaseUser, isLocalAutostart, showToast]
   );
 
+  // Live Staff Device Heartbeat + Automatic Remote Logout Enforcement (Server + Cloud + Local)
+  useEffect(() => {
+    if (!staffSession) return;
+    let cancelled = false;
+    let lastCloudHeartbeatAt = Date.now();
+    let lastBatteryKey = `${activeStaffDeviceRef.current?.batteryLevel ?? 'na'}:${
+      activeStaffDeviceRef.current?.batteryCharging ?? 'na'
+    }`;
+
+    const runCheckAndHeartbeat = async (forceCloudBeat = false) => {
+      const current = staffSessionRef.current;
+      if (!current || cancelled) return;
+
+      // 1. Instant local same-browser revocation check
+      if (
+        isSessionLocallyRevoked(
+          current.sessionId,
+          current.staffId,
+          current.username,
+          current.openedAt
+        )
+      ) {
+        handleForcedStaffLogout('revoked');
+        return;
+      }
+
+      const freshTelemetry = await collectCurrentDeviceTelemetry(
+        activeStaffDeviceRef.current?.ipAddress
+      );
+      if (cancelled || !staffSessionRef.current) return;
+
+      const nowIso = new Date().toISOString();
+      const updatedDevice: StaffActiveDevice = {
+        ...(activeStaffDeviceRef.current || {
+          ...freshTelemetry,
+          sessionId: current.sessionId || `sess_${Date.now()}`,
+          staffId: current.staffId,
+          staffName: current.name,
+          staffUsername: current.username,
+          staffRole: current.role,
+          portalName: current.portalName,
+          signedInAt: current.openedAt,
+        }),
+        ...freshTelemetry,
+        ipAddress:
+          freshTelemetry.ipAddress !== 'Unknown'
+            ? freshTelemetry.ipAddress
+            : activeStaffDeviceRef.current?.ipAddress || 'Unknown',
+        lastSeenAt: nowIso,
+        status: 'online',
+      };
+      activeStaffDeviceRef.current = updatedDevice;
+      saveLocalActiveDevice(updatedDevice);
+
+      // 2. Express Server Heartbeat & Instant Remote Revocation Check
+      if (
+        current.token &&
+        !current.token.startsWith('local-') &&
+        !current.token.startsWith('cloud-')
+      ) {
+        try {
+          const res = await fetch('/api/staff/heartbeat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${current.token}`,
+            },
+            body: JSON.stringify({ deviceInfo: freshTelemetry }),
+          });
+          if (res.status === 401 || res.status === 403) {
+            handleForcedStaffLogout('revoked');
+            return;
+          }
+          if (res.ok) {
+            const payload = (await res.json().catch(() => ({}))) as {
+              revoked?: boolean;
+              device?: StaffActiveDevice;
+            };
+            if (payload.revoked) {
+              handleForcedStaffLogout('revoked');
+              return;
+            }
+            if (payload.device) {
+              activeStaffDeviceRef.current = payload.device;
+              saveLocalActiveDevice(payload.device);
+            }
+          }
+        } catch {
+          // Network glitch — fall through to Cloud check
+        }
+      }
+
+      // 3. Cross-Device Cloud Revocation & Account Status Check
+      if (current.accessId && isFirestoreConfigured) {
+        const status = await checkStaffSessionStatusViaFirestore(
+          current.accessId,
+          current.sessionId,
+          current.openedAt
+        );
+        if (cancelled || !staffSessionRef.current) return;
+        if (!status.active) {
+          handleForcedStaffLogout(
+            status.reason === 'paused' || status.reason === 'deleted' ? status.reason : 'revoked'
+          );
+          return;
+        }
+
+        const nextBatteryKey = `${freshTelemetry.batteryLevel ?? 'na'}:${
+          freshTelemetry.batteryCharging ?? 'na'
+        }`;
+        const batteryChanged = nextBatteryKey !== lastBatteryKey;
+        const elapsed = Date.now() - lastCloudHeartbeatAt;
+        if (forceCloudBeat || batteryChanged || elapsed >= 25_000) {
+          lastBatteryKey = nextBatteryKey;
+          lastCloudHeartbeatAt = Date.now();
+          void writeStaffDeviceHeartbeatToFirestore(
+            current.accessId,
+            activeStaffDeviceRef.current || updatedDevice,
+            'online'
+          );
+        }
+      }
+    };
+
+    const handleStorageRevocation = () => {
+      const current = staffSessionRef.current;
+      if (!current) return;
+      if (
+        isSessionLocallyRevoked(
+          current.sessionId,
+          current.staffId,
+          current.username,
+          current.openedAt
+        )
+      ) {
+        handleForcedStaffLogout('revoked');
+      }
+    };
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void runCheckAndHeartbeat(false);
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void runCheckAndHeartbeat(false);
+    }, 5000);
+    window.addEventListener('storage', handleStorageRevocation);
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('storage', handleStorageRevocation);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [staffSession, handleForcedStaffLogout]);
+
   // Automatically record portal_close if staff closes browser tab or navigates away
   useEffect(() => {
     if (!staffSession) return;
     const handlePageHide = () => {
       const current = staffSessionRef.current;
       if (!current) return;
+      if (current.sessionId) {
+        removeLocalActiveDevice(current.sessionId);
+      }
       if (
         current.token &&
         !current.token.startsWith('local-') &&
+        !current.token.startsWith('cloud-') &&
         typeof navigator !== 'undefined' &&
         typeof navigator.sendBeacon === 'function'
       ) {
@@ -2798,6 +3383,68 @@ export default function App() {
       setPublicSubmitting(true);
 
       try {
+        // Fresh pre-submit live quota check to prevent race conditions when the last seat fills while a student is typing
+        if (publicQuotaActive) {
+          let freshSnapshot = publicQuotaCounts;
+          if (isFirestoreConfigured) {
+            try {
+              const latestDoc = await fetchPublicFormFromFirestore(publicForm.id);
+              if (latestDoc?.form?.liveQuotaCounts) {
+                freshSnapshot = computeQuotaCounts(
+                  latestDoc.form,
+                  publicFormRecords,
+                  latestDoc.form.liveQuotaCounts
+                );
+              }
+            } catch {
+              // Continue to server check
+            }
+          }
+          try {
+            const freshSrvRes = await fetch(
+              `/api/public-forms/${encodeURIComponent(publicForm.id)}?optional=1${
+                publicWs.workspaceId ? `&orgId=${encodeURIComponent(publicWs.workspaceId)}` : ''
+              }`
+            );
+            if (freshSrvRes.ok) {
+              const srvJson = (await freshSrvRes.json()) as {
+                quotaCounts?: DeptForm['liveQuotaCounts'];
+              };
+              if (srvJson.quotaCounts) {
+                freshSnapshot = computeQuotaCounts(
+                  { ...publicForm, liveQuotaCounts: freshSnapshot || undefined },
+                  publicFormRecords,
+                  srvJson.quotaCounts
+                );
+              }
+            }
+          } catch {
+            // Non-blocking
+          }
+
+          const freshQuotaEval = evaluateQuotaForSubmission(
+            publicForm,
+            publicValues,
+            publicFormRecords,
+            freshSnapshot
+          );
+          if (!freshQuotaEval.allowed) {
+            if (freshSnapshot) {
+              setPublicResolved({
+                workspaceData: publicWs,
+                form: { ...publicForm, liveQuotaCounts: freshSnapshot },
+                fromServer: publicResolved?.fromServer,
+                serverSubmissionCount: Math.max(effectivePublicCount, freshSnapshot.total),
+              });
+            }
+            setPublicDuplicateError(
+              freshQuotaEval.message ||
+                'Seat limit reached for your selected department or university (first-come, first-served).'
+            );
+            return;
+          }
+        }
+
         let createdRecord: FormRecord | null = null;
         const nextServerCount = effectivePublicCount + 1;
         let firestoreSubmitError: string | null = null;
@@ -3595,6 +4242,8 @@ export default function App() {
           isSigningIn={isFirebaseSigningIn || isSigningIn}
           authError={firebaseAuthError}
           initialSection={loginOverlaySection || 'admin'}
+          staffNotice={staffForcedLogoutNotice}
+          onClearStaffNotice={() => setStaffForcedLogoutNotice(null)}
           onLogin={async (emailVal, passVal) => {
             if (isLocalAutostart && loginOverlaySection !== null) {
               setLoginOverlaySection(null);
@@ -3688,28 +4337,42 @@ export default function App() {
     });
   };
 
-  const mobileDockGridColsClass =
-    visibleNavItems.length <= 1
-      ? 'grid-cols-2'
-      : visibleNavItems.length === 2
-        ? 'grid-cols-3'
-        : 'grid-cols-6';
-
   return (
     <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
       <a href="#main-workspace" className="skip-link">
         Skip to main content
       </a>
-      <div className="min-h-screen text-[#0F172A] app-shell-layout">
-        {/* Fixed Desktop Left Side Menu Bar — Movable Rounded-Circle Orbit Border */}
+      <div
+        className={`min-h-screen text-[#0F172A] app-shell-layout${
+          desktopSidebarCollapsed ? ' desktop-sidebar-collapsed' : ''
+        }`}
+      >
+        {/* Sleek Full-Height Responsive Desktop Left Sidebar (Adapts to Every Screen Size + Collapsible Icon Rail) */}
         <aside
           data-testid="desktop-sidebar"
+          data-collapsed={desktopSidebarCollapsed ? 'true' : 'false'}
           className="desktop-left-nav"
         >
-          <div className="dock-orbit-frame dock-orbit-frame-sidebar">
-            <div className="dock-orbit-surface flex flex-col overflow-hidden">
-              <div className="px-5 py-5 flex items-center gap-3.5 border-b border-slate-100/90">
-                <div className="w-11 h-11 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1.5 flex items-center justify-center shrink-0 shadow-2xs">
+          <div className="desktop-left-nav-inner">
+            {/* Sidebar Brand Header — Aligned with Top Bar */}
+            <div
+              className={`desktop-sidebar-header min-h-[60px] border-b border-slate-100 flex items-center shrink-0 ${
+                desktopSidebarCollapsed
+                  ? 'px-2 py-2.5 justify-center'
+                  : 'px-3.5 py-2.5 justify-between gap-2'
+              }`}
+            >
+              <div
+                className={`flex items-center min-w-0 ${
+                  desktopSidebarCollapsed ? 'justify-center' : 'gap-2.5 flex-1'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => (desktopSidebarCollapsed ? toggleDesktopSidebar() : navigateTab(visibleNavItems[0]?.id || 'home'))}
+                  title={desktopSidebarCollapsed ? `Expand sidebar (${appShortName})` : appShortName}
+                  className="w-8 h-8 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/70 p-1 flex items-center justify-center shrink-0 hover:border-[var(--brand-primary)]/40 transition-colors"
+                >
                   <img
                     data-testid="sidebar-university-logo"
                     src={universityLogoUrl}
@@ -3717,59 +4380,129 @@ export default function App() {
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
-                </div>
-                <div className="min-w-0">
-                  <span
-                    data-testid="sidebar-app-name"
-                    className="font-display text-base font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
-                  >
-                    {appShortName}
-                  </span>
-                  <span className="text-xs font-semibold text-[var(--brand-text-on-soft)] block truncate mt-0.5">
-                    {activeStaffRoleDef ? activeStaffRoleDef.label : settings.departmentName}
-                  </span>
-                </div>
+                </button>
+                {!desktopSidebarCollapsed && (
+                  <div className="min-w-0 flex-1">
+                    <span
+                      data-testid="sidebar-app-name"
+                      className="font-display text-[14px] font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
+                    >
+                      {appShortName}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 block truncate mt-0.5 leading-tight">
+                      {activeStaffRoleDef ? activeStaffRoleDef.label : settings.departmentName}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              <nav aria-label="Primary desktop navigation" className="p-3 space-y-2">
-                <p className="px-2.5 pt-1 pb-0.5 text-[11px] font-semibold tracking-wide text-slate-400">
+              {!desktopSidebarCollapsed && (
+                <button
+                  type="button"
+                  data-testid="desktop-sidebar-toggle"
+                  onClick={toggleDesktopSidebar}
+                  aria-label="Collapse side menu"
+                  title="Collapse side menu (Ctrl+B)"
+                  className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <PanelLeftClose className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Scrollable Primary Navigation */}
+            <nav
+              aria-label="Primary desktop navigation"
+              className={`desktop-left-nav-scroll desktop-sidebar-nav flex flex-col gap-1 ${
+                desktopSidebarCollapsed ? 'px-2 py-2.5 items-center' : 'px-2.5 py-3'
+              }`}
+            >
+              {desktopSidebarCollapsed ? (
+                <button
+                  type="button"
+                  data-testid="desktop-sidebar-toggle"
+                  onClick={toggleDesktopSidebar}
+                  aria-label="Expand side menu"
+                  title="Expand side menu (Ctrl+B)"
+                  className="w-9 h-8 mb-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition-colors shrink-0"
+                >
+                  <PanelLeftOpen className="w-4 h-4" />
+                </button>
+              ) : (
+                <p className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-slate-400">
                   {isStaffPortal ? 'Assigned Portal' : 'Workspace'}
                 </p>
-                {visibleNavItems.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigateTab(item.id)}
-                      aria-current={active ? 'page' : undefined}
-                      className={`group w-full min-h-[52px] px-3.5 py-2.5 rounded-[20px] text-sm flex items-center gap-3.5 transition-all duration-200 active:scale-[0.98] whitespace-nowrap ${
-                        active
-                          ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
-                          : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
-                      }`}
-                    >
-                      <span
-                        className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 transition-all duration-200 ${
-                          active
-                            ? 'bg-white/20 text-white'
-                            : 'bg-white/90 text-slate-600 shadow-2xs group-hover:bg-white group-hover:text-[var(--brand-text-on-soft)]'
-                        }`}
-                      >
-                        <Icon className="w-[18px] h-[18px]" />
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-              </nav>
+              )}
 
-              <div className="p-3.5 border-t border-slate-100/90 space-y-2.5">
-                {isStaffPortal && staffSession ? (
+              {visibleNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTab(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={item.label}
+                    title={desktopSidebarCollapsed ? item.label : undefined}
+                    className={`desktop-sidebar-nav-btn group rounded-xl text-[13px] flex items-center transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                      desktopSidebarCollapsed
+                        ? 'w-10 h-9 justify-center px-0'
+                        : 'w-full min-h-[38px] px-2.5 py-2 gap-2.5 justify-start'
+                    } ${
+                      active
+                        ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900 font-medium'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-[17px] h-[17px] shrink-0 transition-colors ${
+                        active
+                          ? 'text-white'
+                          : 'text-slate-500 group-hover:text-[var(--brand-primary)]'
+                      }`}
+                    />
+                    {!desktopSidebarCollapsed && (
+                      <span className="truncate flex-1 text-left">{item.label}</span>
+                    )}
+                    {!desktopSidebarCollapsed &&
+                      item.id === 'logs' &&
+                      activeStaffDevices.length > 0 && (
+                        <span
+                          className={`text-[11px] font-mono-tabular font-semibold ${
+                            active ? 'text-white/90' : 'text-[var(--brand-primary)]'
+                          }`}
+                        >
+                          {activeStaffDevices.length}
+                        </span>
+                      )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Bottom Anchored Compact Utility Footer */}
+            <div
+              className={`desktop-sidebar-footer border-t border-slate-100 shrink-0 ${
+                desktopSidebarCollapsed ? 'p-2 flex flex-col items-center gap-1.5' : 'p-2.5 space-y-1.5'
+              }`}
+            >
+              {isStaffPortal && staffSession ? (
+                desktopSidebarCollapsed ? (
+                  <button
+                    type="button"
+                    data-testid="staff-close-portal-btn"
+                    onClick={() => void handleStaffSignOut()}
+                    aria-label="Close Portal & Sign Out"
+                    title={`Sign out (${staffSession.name})`}
+                    className="w-10 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center justify-center transition-colors"
+                  >
+                    <LogOut className="w-4 h-4" />
+                  </button>
+                ) : (
                   <div className="space-y-2">
-                    <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
-                      <p className="text-xs font-bold text-slate-900 truncate">{staffSession.name}</p>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{staffSession.name}</p>
                       <p className="text-[11px] font-mono-tabular text-slate-500 truncate">
                         @{staffSession.username}
                       </p>
@@ -3778,33 +4511,60 @@ export default function App() {
                       type="button"
                       data-testid="staff-close-portal-btn"
                       onClick={() => void handleStaffSignOut()}
-                      className="w-full min-h-[40px] px-4 rounded-[18px] bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
+                      className="desktop-sidebar-footer-btn w-full min-h-[34px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
-                      Close Portal &amp; Sign Out
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Close Portal</span>
                     </button>
                   </div>
-                ) : appLockEnabled ? (
+                )
+              ) : (
+                <>
                   <button
                     type="button"
-                    onClick={() => setLocked(true)}
-                    data-testid="sidebar-lock-app-btn"
-                    className="w-full min-h-[40px] px-4 rounded-[18px] bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
+                    data-testid="sidebar-logout-btn"
+                    onClick={() => void handleWorkspaceSignOut()}
+                    aria-label="Log Out"
+                    title={desktopSidebarCollapsed ? 'Log Out' : undefined}
+                    className={`desktop-sidebar-footer-btn rounded-xl border border-slate-200/90 bg-white hover:bg-red-50 hover:border-red-200 text-xs font-semibold text-slate-700 hover:text-red-700 inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                      desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
+                    }`}
                   >
-                    <Lock className="w-3.5 h-3.5" />
-                    Lock App
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    {!desktopSidebarCollapsed && <span className="truncate">Log Out</span>}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => navigateTab('settings')}
-                    className="w-full min-h-[40px] px-4 rounded-[18px] border border-slate-200/90 bg-slate-100/75 hover:bg-[var(--brand-soft-bg)] hover:border-[var(--brand-border)] text-xs font-semibold text-slate-700 hover:text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                    Set PIN / Fingerprint
-                  </button>
-                )}
-              </div>
+
+                  {appLockEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => setLocked(true)}
+                      data-testid="sidebar-lock-app-btn"
+                      aria-label="Lock App"
+                      title={desktopSidebarCollapsed ? 'Lock App' : undefined}
+                      className={`desktop-sidebar-footer-btn rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                        desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      {!desktopSidebarCollapsed && <span>Lock App</span>}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => navigateTab('settings')}
+                      data-testid="sidebar-set-pin-btn"
+                      aria-label="Set PIN or Fingerprint"
+                      title={desktopSidebarCollapsed ? 'Set PIN / Fingerprint' : undefined}
+                      className={`desktop-sidebar-footer-btn rounded-xl border border-slate-200/90 bg-slate-50/90 hover:bg-[var(--brand-soft-bg)] hover:border-[var(--brand-border)] text-xs font-semibold text-slate-700 hover:text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
+                        desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
+                      }`}
+                    >
+                      <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                      {!desktopSidebarCollapsed && <span className="truncate">Set PIN / Lock</span>}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </aside>
@@ -3813,7 +4573,7 @@ export default function App() {
         <div className="flex-1 flex flex-col min-w-0 desktop-main-column">
           {/* Sticky Brand-Tinted Banner Header (3-zone single-row contract) */}
           <header className="sticky top-0 z-30 pt-safe bg-brand-header-banner">
-            <div className="w-full max-w-[1360px] mx-auto min-h-[62px] sm:min-h-[68px] py-2 px-4 sm:px-8 lg:px-10 flex items-center justify-between gap-4 lg:gap-8">
+            <div className="desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[60px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
               {/* Zone 1: Clean Page Title + Department / Staff Role Subtitle */}
               <div className="flex items-center gap-3 min-w-0">
                 <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
@@ -4163,13 +4923,40 @@ export default function App() {
                 />
               )}
 
+              {!isStaffPortal && activeTab === 'logs' && (
+                <LogsView
+                  logs={combinedStaffAuditLogs}
+                  activeStaffDevices={activeStaffDevices}
+                  staffAccounts={staffAccounts}
+                  adminName={
+                    settings.adminName?.trim() ||
+                    firebaseUser?.displayName ||
+                    'Department Administrator'
+                  }
+                  adminEmail={firebaseUser?.email || null}
+                  sessionStartedAt={adminSessionStartedAtRef.current}
+                  isRefreshingLogs={isRefreshingAuditLogs}
+                  isRefreshingDevices={isRefreshingDevices}
+                  onRefreshAll={() => {
+                    void handleRefreshStaffDevices();
+                    void handleRefreshAuditLogs();
+                  }}
+                  onRevokeDevice={handleRevokeStaffDevice}
+                  onRevokeAllDevicesForAccount={handleRevokeAllStaffDevices}
+                  onClearLogs={handleClearAuditLogs}
+                  onOpenSettings={() => navigateTab('settings')}
+                  onToast={showToast}
+                />
+              )}
+
               {!isStaffPortal && activeTab === 'settings' && (
                 <SettingsView
                   settings={settings}
                   forms={forms}
                   staffAccounts={staffAccounts}
+                  activeStaffDevices={activeStaffDevices}
+                  isRefreshingDevices={isRefreshingDevices}
                   staffAuditLogs={combinedStaffAuditLogs}
-                  isRefreshingAuditLogs={isRefreshingAuditLogs}
                   workspaceUser={
                     firebaseUser
                       ? {
@@ -4181,8 +4968,10 @@ export default function App() {
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onUpdateSettings={handleUpdateSettings}
                   onSaveStaffAccounts={handleSaveStaffAccounts}
-                  onRefreshAuditLogs={handleRefreshAuditLogs}
-                  onClearAuditLogs={handleClearAuditLogs}
+                  onRefreshStaffDevices={handleRefreshStaffDevices}
+                  onRevokeStaffDevice={handleRevokeStaffDevice}
+                  onRevokeAllStaffDevices={handleRevokeAllStaffDevices}
+                  onOpenLogs={() => navigateTab('logs')}
                   onOpenStaffLoginPreview={() => setLoginOverlaySection('staff')}
                   onSignOut={handleWorkspaceSignOut}
                   onSyncCloudSnapshot={handleSyncFirestoreNow}
@@ -4203,15 +4992,15 @@ export default function App() {
           </main>
         </div>
 
-        {/* Floating Rounded Bottom Menu Bar with Movable Rounded-Circle Orbit Border (Tablet & Mobile Only) */}
+        {/* Floating Icon-Only Bottom Navigation Dock with Movable Orbit Border (Tablet & Mobile Only) */}
         <nav
           aria-label="Primary mobile and tablet navigation"
           data-dock-visible="true"
           data-testid="mobile-bottom-nav"
-          className="mobile-tablet-bottom-nav fixed inset-x-0 bottom-0 z-40 px-3 pt-2 pb-3 pb-safe bg-gradient-to-t from-[#F3F5F9]/95 via-[#F3F5F9]/75 to-transparent pointer-events-none"
+          className="mobile-tablet-bottom-nav mobile-dock-shell fixed inset-x-0 bottom-0 z-40 bg-gradient-to-t from-[#F3F5F9]/95 via-[#F3F5F9]/75 to-transparent pointer-events-none"
         >
-          <div className="dock-orbit-frame max-w-md mx-auto pointer-events-auto">
-            <div className={`dock-orbit-surface p-1.5 grid ${mobileDockGridColsClass} gap-1`}>
+          <div className="dock-orbit-frame mobile-dock-frame pointer-events-auto">
+            <div className="dock-orbit-surface mobile-dock-row">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -4221,17 +5010,14 @@ export default function App() {
                     type="button"
                     onClick={() => navigateTab(item.id)}
                     aria-label={item.label}
+                    title={item.label}
                     aria-current={active ? 'page' : undefined}
-                    className={`min-h-[54px] py-1.5 px-0.5 rounded-[18px] flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95 ${
-                      active
-                        ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-md'
-                        : 'bg-slate-100/75 text-slate-600 hover:bg-[var(--brand-soft-bg)] hover:text-[var(--brand-text-on-soft)] font-medium'
+                    className={`mobile-dock-btn ${
+                      active ? 'mobile-dock-btn-active' : 'mobile-dock-btn-idle'
                     }`}
                   >
-                    <Icon className="w-[17px] h-[17px] shrink-0" />
-                    <span className="text-[10px] leading-none tracking-tight">
-                      {item.mobileLabel || item.label}
-                    </span>
+                    <Icon className="mobile-dock-icon" />
+                    <span className="sr-only">{item.label}</span>
                   </button>
                 );
               })}
@@ -4240,10 +5026,11 @@ export default function App() {
                   type="button"
                   onClick={() => void handleStaffSignOut()}
                   aria-label="Close Portal"
-                  className="min-h-[54px] py-1.5 px-0.5 rounded-[18px] bg-slate-900 text-white font-semibold flex flex-col items-center justify-center gap-1 transition-all duration-200 active:scale-95"
+                  title="Close Portal"
+                  className="mobile-dock-btn mobile-dock-btn-exit"
                 >
-                  <LogOut className="w-[17px] h-[17px] shrink-0" />
-                  <span className="text-[10px] leading-none tracking-tight">Exit</span>
+                  <LogOut className="mobile-dock-icon" strokeWidth={2.1} aria-hidden="true" />
+                  <span className="sr-only">Close Portal</span>
                 </button>
               )}
             </div>

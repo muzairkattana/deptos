@@ -52,6 +52,7 @@ import { dispatchParticipantCertificate } from '../services/certificateDispatch'
 import {
   createDefaultCertificateConfig,
   downloadAllCertificatesPdf,
+  hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
 } from '../utils/certificateEngine';
 import { readAndCompressImage } from '../utils/imageUpload';
@@ -224,9 +225,13 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     return s;
   }, [duplicateGroups]);
 
+  const hasActiveFormCertTemplate =
+    Boolean(activeForm?.certificateConfig?.enabled) &&
+    hasUploadedCertificateTemplate(activeForm?.certificateConfig);
+
   const getEffectiveCertStatus = (rec: FormRecord): CertificateDeliveryStatus => {
     if (rec.certificateStatus) return rec.certificateStatus;
-    return activeForm?.certificateConfig?.enabled ? 'Pending' : 'Not Enabled';
+    return hasActiveFormCertTemplate ? 'Pending' : 'Not Enabled';
   };
 
   const pendingCertRecords = useMemo(
@@ -235,7 +240,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         const st = getEffectiveCertStatus(r);
         return st === 'Pending' || st === 'Failed';
       }),
-    [formRecords, activeForm?.certificateConfig?.enabled]
+    [formRecords, hasActiveFormCertTemplate]
   );
 
   const activePaymentConfig = useMemo(
@@ -748,6 +753,13 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               data-testid="records-download-all-certs-btn"
               onClick={async () => {
                 if (!activeForm || formRecords.length === 0) return;
+                if (!hasUploadedCertificateTemplate(activeForm.certificateConfig)) {
+                  onToast(
+                    `Upload a certificate template in Forms → ${activeForm.title} → Certificates first.`,
+                    'warning'
+                  );
+                  return;
+                }
                 setBulkDownloadingCerts(true);
                 try {
                   const certCfg = normalizeCertificateConfig(
@@ -835,7 +847,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 onClick={onSyncCloud}
                 disabled={isSyncingCloud}
                 className={`${
-                  !activeForm?.certificateConfig?.enabled ? 'col-span-2 sm:col-span-1' : ''
+                  !hasActiveFormCertTemplate ? 'col-span-2 sm:col-span-1' : ''
                 } min-h-[42px] px-3 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 disabled:opacity-45 text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors`}
               >
                 <RefreshCw className={`w-4 h-4 shrink-0 ${isSyncingCloud ? 'animate-spin' : ''}`} />
@@ -843,7 +855,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               </button>
             )}
 
-            {activeForm?.certificateConfig?.enabled && (
+            {hasActiveFormCertTemplate && (
               <button
                 type="button"
                 onClick={() => setConfirmBulkCertOpen(true)}

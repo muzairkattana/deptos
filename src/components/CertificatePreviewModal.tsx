@@ -16,6 +16,7 @@ import {
   downloadCertificatePdf,
   downloadCertificatePng,
   getCertificateId,
+  hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
   renderCertificateToCanvas,
 } from '../utils/certificateEngine';
@@ -93,8 +94,10 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, confirmSendOpen, onClose]);
 
+  const hasTemplate = hasUploadedCertificateTemplate(config);
+
   useEffect(() => {
-    if (!open || !form || !record || !config || !canvasRef.current) return;
+    if (!open || !form || !record || !config || !hasTemplate || !canvasRef.current) return;
     let active = true;
     renderCertificateToCanvas(canvasRef.current, {
       form,
@@ -113,7 +116,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
     return () => {
       active = false;
     };
-  }, [open, form, record, settings, config]);
+  }, [open, form, record, settings, config, hasTemplate]);
 
   if (!open || !form || !record || !config) return null;
 
@@ -232,13 +235,27 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 bg-[#F8FAFC]/70">
-          <div className="rounded-2xl border border-slate-200 bg-slate-100 p-2.5 shadow-inner">
-            <canvas
-              ref={canvasRef}
-              data-testid="certificate-preview-canvas"
-              className="w-full h-auto rounded-xl bg-white shadow-sm block"
-            />
-          </div>
+          {!hasTemplate ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2">
+              <Award className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-bold text-slate-900">
+                No Certificate Template Uploaded for This Form
+              </p>
+              <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+                Open <strong>Forms → {form.title} → Certificates</strong> and upload your custom
+                certificate image. Once uploaded, it is automatically applied to{' '}
+                <strong>{participantName}</strong> and every other participant of this form.
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 bg-slate-100 p-2.5 shadow-inner">
+              <canvas
+                ref={canvasRef}
+                data-testid="certificate-preview-canvas"
+                className="w-full h-auto rounded-xl bg-white shadow-sm block"
+              />
+            </div>
+          )}
 
           {record.certificateSentAt && (
             <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs text-emerald-800 flex items-center gap-2">
@@ -263,7 +280,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                 <button
                   type="button"
                   onClick={() => handleDownload('pdf')}
-                  disabled={downloading !== null}
+                  disabled={!hasTemplate || downloading !== null}
                   className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
@@ -272,8 +289,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                 <button
                   type="button"
                   onClick={() => handleDownload('png')}
-                  disabled={downloading !== null}
-                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                  disabled={!hasTemplate || downloading !== null}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <Download className="w-4 h-4" />
                   {downloading === 'png' ? 'Generating PNG…' : 'Download PNG'}
@@ -312,7 +329,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               </div>
               <button
                 type="submit"
-                disabled={readOnly || sending}
+                disabled={!hasTemplate || readOnly || sending}
                 className="min-h-[42px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Send className="w-3.5 h-3.5" />

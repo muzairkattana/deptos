@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Building2,
   Eye,
   EyeOff,
   KeyRound,
@@ -16,6 +17,8 @@ import {
 import type { DeptSettings } from '../types';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
+export type LoginPortalSection = 'university' | 'department' | 'staff';
+
 interface SignInGateProps {
   settings: DeptSettings;
   appShortName: string;
@@ -23,8 +26,11 @@ interface SignInGateProps {
   isSigningIn: boolean;
   authError: string | null;
   onLogin: (email: string, password: string) => Promise<void>;
+  onDepartmentLogin?: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   onStaffLogin?: (username: string, passcode: string) => Promise<{ ok: boolean; error?: string }>;
-  initialSection?: 'admin' | 'staff';
+  initialSection?: LoginPortalSection;
+  departmentNotice?: string | null;
+  onClearDepartmentNotice?: () => void;
   staffNotice?: string | null;
   onClearStaffNotice?: () => void;
   onClearError?: () => void;
@@ -132,15 +138,22 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   isSigningIn,
   authError,
   onLogin,
+  onDepartmentLogin,
   onStaffLogin,
-  initialSection = 'admin',
+  initialSection = 'university',
+  departmentNotice = null,
+  onClearDepartmentNotice,
   staffNotice = null,
   onClearStaffNotice,
   onClearError,
 }) => {
-  const [loginSection, setLoginSection] = useState<'admin' | 'staff'>(initialSection);
+  const [loginSection, setLoginSection] = useState<LoginPortalSection>(initialSection);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [deptEmail, setDeptEmail] = useState('');
+  const [deptPassword, setDeptPassword] = useState('');
+  const [deptSubmitting, setDeptSubmitting] = useState(false);
+  const [showDeptPassword, setShowDeptPassword] = useState(false);
   const [staffUsername, setStaffUsername] = useState('');
   const [staffPasscode, setStaffPasscode] = useState('');
   const [staffSubmitting, setStaffSubmitting] = useState(false);
@@ -151,14 +164,20 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [logoSrc, setLogoSrc] = useState(LOGIN_LOGO_IMAGE);
 
-  const handleSwitchSection = (next: 'admin' | 'staff') => {
+  useEffect(() => {
+    setLoginSection(initialSection);
+    setLocalError(null);
+  }, [initialSection]);
+
+  const handleSwitchSection = (next: LoginPortalSection) => {
     setLoginSection(next);
     setLocalError(null);
     onClearError?.();
+    onClearDepartmentNotice?.();
     onClearStaffNotice?.();
   };
 
-  const handleAdminSubmit = async (e: React.FormEvent) => {
+  const handleUniversitySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
     onClearError?.();
@@ -167,7 +186,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setLocalError(
         trimmedEmail && !trimmedEmail.includes('@')
-          ? 'Enter a valid admin email address — or switch to the Staff Portal tab above to sign in with a Staff Username.'
+          ? 'Enter a valid University Admin email — or switch to Staff Portal for a Staff Username.'
           : 'Enter a valid email address.'
       );
       return;
@@ -179,8 +198,43 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
     try {
       await onLogin(trimmedEmail, password);
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        setLocalError(err.message);
+      }
+    }
+  };
+
+  const handleDepartmentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    onClearError?.();
+    onClearDepartmentNotice?.();
+
+    const trimmedEmail = deptEmail.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setLocalError('Enter the Department Portal email assigned by University Administration.');
+      return;
+    }
+    if (!deptPassword) {
+      setLocalError('Enter your Department Portal password.');
+      return;
+    }
+    if (!onDepartmentLogin) {
+      setLocalError('Department portal sign-in is not available right now.');
+      return;
+    }
+
+    setDeptSubmitting(true);
+    try {
+      const result = await onDepartmentLogin(trimmedEmail, deptPassword);
+      if (!result.ok) {
+        setLocalError(result.error || 'Invalid department email or password.');
+      }
     } catch {
-      // Error surfaced via authError from context
+      setLocalError('Unable to sign in right now. Please try again.');
+    } finally {
+      setDeptSubmitting(false);
     }
   };
 
@@ -223,8 +277,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     }
   };
 
-  const displayError = localError || (loginSection === 'admin' ? authError : null);
-  const busy = loginSection === 'admin' ? isSigningIn : staffSubmitting;
+  const displayError = localError || (loginSection === 'university' ? authError : null);
+  const busy =
+    loginSection === 'university'
+      ? isSigningIn
+      : loginSection === 'department'
+        ? deptSubmitting
+        : staffSubmitting;
 
   return (
     <div
@@ -393,27 +452,42 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         <main className="login-form-panel relative z-10 -mt-5 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_30px_rgba(4,10,24,0.22)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh lg:border-l lg:border-slate-200/75 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
           {/* Core Sign-In Composition */}
           <div className="w-full max-w-[376px] mx-auto my-auto py-2 sm:py-3">
-            {/* Same Login Page — Portal Section Switcher (Admin vs Delegated Staff Roles) */}
+            {/* Same Login Page — 3-Tier Portal Section Switcher (University / Department / Staff) */}
             <div
               role="tablist"
               aria-label="Choose sign-in portal section"
               data-testid="login-section-switcher"
-              className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 mb-5"
+              className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 mb-5"
             >
               <button
                 type="button"
                 role="tab"
-                data-testid="login-tab-admin"
-                aria-selected={loginSection === 'admin'}
-                onClick={() => handleSwitchSection('admin')}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
-                  loginSection === 'admin'
+                data-testid="login-tab-university"
+                aria-selected={loginSection === 'university'}
+                onClick={() => handleSwitchSection('university')}
+                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                  loginSection === 'university'
                     ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                <span>Admin Login</span>
+                <span>University</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="login-tab-department"
+                aria-selected={loginSection === 'department'}
+                onClick={() => handleSwitchSection('department')}
+                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                  loginSection === 'department'
+                    ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <span>Department</span>
               </button>
               <button
                 type="button"
@@ -421,26 +495,55 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 data-testid="login-tab-staff"
                 aria-selected={loginSection === 'staff'}
                 onClick={() => handleSwitchSection('staff')}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
                   loginSection === 'staff'
                     ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <UserCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                <span>Staff Portal</span>
+                <span>Staff</span>
               </button>
             </div>
 
             {/* Editorial Heading */}
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--brand-primary)] mb-1">
-                {loginSection === 'admin' ? 'Department Workspace' : 'Assigned Role Access'}
+                {loginSection === 'university'
+                  ? 'University Super Administration'
+                  : loginSection === 'department'
+                    ? 'Department Portal Access'
+                    : 'Assigned Role Access'}
               </p>
-              <h1 className="font-display text-[24px] sm:text-[26px] lg:text-[28px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
-                {loginSection === 'admin' ? 'Welcome back' : 'Staff Portal Sign-In'}
+              <h1 className="font-display text-[23px] sm:text-[25px] lg:text-[26px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
+                {loginSection === 'university'
+                  ? 'University Admin Sign-In'
+                  : loginSection === 'department'
+                    ? 'Department Portal Sign-In'
+                    : 'Staff Portal Sign-In'}
               </h1>
             </div>
+
+            {loginSection === 'department' && departmentNotice && (
+              <div
+                role="alert"
+                data-testid="department-forced-logout-banner"
+                className="mt-4 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2.5 shadow-2xs"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span className="flex-1 leading-snug font-medium">{departmentNotice}</span>
+                {onClearDepartmentNotice && (
+                  <button
+                    type="button"
+                    onClick={onClearDepartmentNotice}
+                    aria-label="Dismiss notice"
+                    className="text-amber-700/70 hover:text-amber-900 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
 
             {loginSection === 'staff' && staffNotice && (
               <div
@@ -463,9 +566,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               </div>
             )}
 
-            {loginSection === 'admin' ? (
+            {loginSection === 'university' ? (
               <form
-                onSubmit={handleAdminSubmit}
+                onSubmit={handleUniversitySubmit}
                 className="login-form-stack mt-5 space-y-4"
                 noValidate
               >
@@ -475,7 +578,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                     htmlFor="admin-login-email"
                     className="block text-[12.5px] font-semibold text-slate-700"
                   >
-                    Email Address
+                    University Admin Email
                   </label>
                   <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
                     <Mail className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
@@ -541,7 +644,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                         if (authError) onClearError?.();
                       }}
-                      placeholder="Enter your password"
+                      placeholder="Enter university admin password"
                       className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     <button
@@ -582,7 +685,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                       </>
                     ) : (
                       <>
-                        Sign In to Workspace
+                        Sign In as University Admin
                         <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                       </>
                     )}
@@ -592,7 +695,129 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 {/* Quiet Security Assurance Line */}
                 <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
                   <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                  <span>Protected by Encrypted Cloud Security</span>
+                  <span>Full University Control · Firebase Cloud Auth</span>
+                </div>
+              </form>
+            ) : loginSection === 'department' ? (
+              <form
+                onSubmit={handleDepartmentSubmit}
+                data-testid="department-login-form"
+                className="login-form-stack mt-5 space-y-4"
+                noValidate
+              >
+                {/* Department Email Field */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="dept-login-email"
+                    className="block text-[12.5px] font-semibold text-slate-700"
+                  >
+                    Department Portal Email
+                  </label>
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <Building2 className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="dept-login-email"
+                      data-testid="dept-email-input"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={deptEmail}
+                      onChange={(e) => {
+                        setDeptEmail(e.target.value);
+                        if (localError) setLocalError(null);
+                      }}
+                      placeholder="e.g., cs.dept@uetm.edu.pk"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    {deptEmail.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeptEmail('');
+                          if (localError) setLocalError(null);
+                        }}
+                        aria-label="Clear department email"
+                        className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Department Password Field */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="dept-login-password"
+                    className="block text-[12.5px] font-semibold text-slate-700"
+                  >
+                    Department Portal Password
+                  </label>
+                  <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
+                    <KeyRound className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    <input
+                      id="dept-login-password"
+                      data-testid="dept-password-input"
+                      type={showDeptPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={deptPassword}
+                      onChange={(e) => {
+                        setDeptPassword(e.target.value);
+                        if (localError) setLocalError(null);
+                      }}
+                      placeholder="Enter university-assigned password"
+                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowDeptPassword((v) => !v)}
+                      aria-label={showDeptPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      {showDeptPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Accessible Error Alert */}
+                {displayError && (
+                  <div
+                    role="alert"
+                    data-testid="login-error-alert"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{displayError}</span>
+                  </div>
+                )}
+
+                {/* Primary Department Sign-In Button */}
+                <div className="pt-0.5">
+                  <button
+                    type="submit"
+                    data-testid="dept-login-submit-btn"
+                    disabled={busy}
+                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                  >
+                    {busy ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Opening Department Portal…
+                      </>
+                    ) : (
+                      <>
+                        Sign In to Department Portal
+                        <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Quiet Governance Note */}
+                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                  <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                  <span>Credentials &amp; logo managed by University Admin</span>
                 </div>
               </form>
             ) : (

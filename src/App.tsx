@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   Award,
+  Building2,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -34,12 +35,15 @@ import {
 } from './utils/sidebarLayout';
 import type {
   AppStateBackup,
+  DepartmentPortalAccount,
+  DepartmentPortalSession,
   DeptContact,
   DeptForm,
   DeptNote,
   DeptSettings,
   ExternalRecordFilter,
   FormRecord,
+  PortalActiveDevice,
   RecordAttachment,
   RecordStatus,
   StaffAccount,
@@ -49,10 +53,13 @@ import type {
   StaffSession,
   TabId,
   ToastItem,
+  UniversityBrandingConfig,
+  UniversityRegistryState,
   WorkspacePersistedData,
   WorkspaceSession,
 } from './types';
 import {
+  createBlankWorkspaceData,
   createDemoWorkspaceData,
   createEmptyWorkspaceData,
   DEFAULT_SETTINGS,
@@ -66,11 +73,14 @@ import { useFirebase } from './context/FirebaseContext';
 import { FIREBASE_PROJECT_ID, isFirestoreConfigured } from './firebase';
 import firestoreRulesRaw from '../firestore.rules?raw';
 import {
+  authenticateDepartmentViaFirestore,
   authenticateStaffViaFirestore,
+  checkDepartmentSessionViaFirestore,
   checkStaffSessionStatusViaFirestore,
   clearStaffAuditEventsInFirestore,
   deleteAdminSubmissionsFromFirestore,
   deleteContactFromFirestore,
+  deleteDepartmentAccessDocFromFirestore,
   deleteNoteFromFirestore,
   deletePublicFormFromFirestore,
   deleteStaffAccountFromFirestore,
@@ -85,13 +95,16 @@ import {
   saveAdminSubmissionToFirestore,
   saveContactToFirestore,
   saveNoteToFirestore,
+  saveUniversityRegistryToFirestore,
   saveWorkspaceConfigToFirestore,
   subscribeToLiveContacts,
   subscribeToLiveNotes,
   subscribeToLivePublicForms,
   subscribeToLiveSubmissions,
+  subscribeToUniversityRegistry,
   subscribeToWorkspaceConfig,
   submitPublicFormToFirestore,
+  syncDepartmentAccessDocToFirestore,
   syncStaffAccountToFirestore,
   syncStaffPortalSnapshotToFirestore,
   syncUserProfileToFirestore,
@@ -137,6 +150,7 @@ import {
   createDefaultCertificateConfig,
   downloadCertificatePdf,
   downloadCertificatePng,
+  hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
 } from './utils/certificateEngine';
 import { dispatchParticipantCertificate } from './services/certificateDispatch';
@@ -151,13 +165,42 @@ import { HomeView } from './components/HomeView';
 import type { FormsLaunchTab } from './components/FormsView';
 import type { ToolSubTab } from './components/ToolsView';
 import { PinLockOverlay } from './components/PinLockOverlay';
-import { SignInGate } from './components/SignInGate';
+import { SignInGate, type LoginPortalSection } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
+import { InlineHeaderSearch } from './components/InlineHeaderSearch';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
 import type { AttendanceMarkedEvent } from './components/AttendanceView';
+import type {
+  CreateDepartmentPortalInput,
+  UpdateDepartmentPortalInput,
+} from './components/UniversityAdminView';
+import {
+  PRIMARY_DEPARTMENT_ID,
+  UNIVERSITY_LEVEL_PORTAL_ID,
+  UNIVERSITY_LEVEL_WORKSPACE_ID,
+  applyUniversityBrandingToDepartmentSettings,
+  belongsToWorkspaceScopedId,
+  buildDepartmentWorkspaceId,
+  createDefaultUniversityRegistry,
+  createUniversityLevelPortalDescriptor,
+  filterItemsByWorkspaceId,
+  filterRecordsByWorkspaceForms,
+  generateDepartmentPasswordSalt,
+  getWorkspaceConfigDocId,
+  hashDepartmentPassword,
+  isUniversityLevelPortalId,
+  isValidDepartmentEmail,
+  makeWorkspaceScopedDocId,
+  normalizeDepartmentEmail,
+  readLocalUniversityRegistry,
+  saveLocalUniversityRegistry,
+  verifyDepartmentPassword,
+  type DepartmentWorkspaceStats,
+} from './utils/universityAdmin';
+import { staffDeviceToPortalDevice } from './utils/logsAnalytics';
 import {
   applyRecordAttendance,
   getRecordAttendance,
@@ -177,6 +220,8 @@ import {
   sanitizeRecordForAttendanceRole,
 } from './utils/staffRoles';
 
+const loadUniversityAdminView = () =>
+  import('./components/UniversityAdminView').then((m) => ({ default: m.UniversityAdminView }));
 const loadFormsView = () => import('./components/FormsView').then((m) => ({ default: m.FormsView }));
 const loadRecordsView = () => import('./components/RecordsView').then((m) => ({ default: m.RecordsView }));
 const loadAttendanceView = () => import('./components/AttendanceView').then((m) => ({ default: m.AttendanceView }));
@@ -187,6 +232,7 @@ const loadExportSheet = () => import('./components/ExportSheet').then((m) => ({ 
 const loadFileDataImporterModal = () =>
   import('./components/FileDataImporterModal').then((m) => ({ default: m.FileDataImporterModal }));
 
+const UniversityAdminView = lazy(loadUniversityAdminView);
 const FormsView = lazy(loadFormsView);
 const RecordsView = lazy(loadRecordsView);
 const AttendanceView = lazy(loadAttendanceView);
@@ -209,6 +255,7 @@ const NAV_ITEMS: Array<{
   mobileLabel?: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'university', label: 'University', mobileLabel: 'Univ', icon: Building2 },
   { id: 'home', label: 'Home', icon: Home },
   { id: 'forms', label: 'Forms', icon: FilePlus2 },
   { id: 'records', label: 'Records', icon: ClipboardList },
@@ -289,6 +336,11 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const adminSessionStartedAtRef = useRef<string>(new Date().toISOString());
+  const universityDeviceSessionIdRef = useRef<string>(generateStaffSessionId());
+  const [universityPortalDevices, setUniversityPortalDevices] = useState<PortalActiveDevice[]>([]);
+  const [universityServerAuditLogs, setUniversityServerAuditLogs] = useState<StaffAuditLogEntry[]>([]);
+  const remoteFormWorkspaceMapRef = useRef<Map<string, string>>(new Map());
+  const activeWorkspaceIdRef = useRef<string>(PRIMARY_WORKSPACE_ID);
   const [swipeDir, setSwipeDir] = useState<-1 | 0 | 1>(0);
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
   const [selectedFormId, setSelectedFormId] = useState<string>('');
@@ -333,9 +385,27 @@ export default function App() {
   // PIN lock state
   const [locked, setLocked] = useState<boolean>(false);
 
+  // University Super Administration & Multi-Department Portal State
+  // Department session tokens stay strictly in React memory (never persisted to localStorage)
+  const [universityRegistry, setUniversityRegistry] = useState<UniversityRegistryState>(() => {
+    return readLocalUniversityRegistry() || createDefaultUniversityRegistry(settings);
+  });
+  const universityRegistryRef = useRef<UniversityRegistryState>(universityRegistry);
+  universityRegistryRef.current = universityRegistry;
+  const [departmentSession, setDepartmentSession] = useState<DepartmentPortalSession | null>(null);
+  const departmentSessionRef = useRef<DepartmentPortalSession | null>(null);
+  departmentSessionRef.current = departmentSession;
+  const [departmentForcedLogoutNotice, setDepartmentForcedLogoutNotice] = useState<string | null>(
+    null
+  );
+  const [activeDepartmentId, setActiveDepartmentId] = useState<string>(PRIMARY_DEPARTMENT_ID);
+  const [workspaceStatsMap, setWorkspaceStatsMap] = useState<
+    Record<string, DepartmentWorkspaceStats>
+  >({});
+
   // Delegated Staff Role Session (kept strictly in React memory — never persisted to localStorage)
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
-  const [loginOverlaySection, setLoginOverlaySection] = useState<'admin' | 'staff' | null>(null);
+  const [loginOverlaySection, setLoginOverlaySection] = useState<LoginPortalSection | null>(null);
   const [staffForcedLogoutNotice, setStaffForcedLogoutNotice] = useState<string | null>(null);
   const [serverAuditLogs, setServerAuditLogs] = useState<StaffAuditLogEntry[]>([]);
   const [cloudStaffAuditLogs, setCloudStaffAuditLogs] = useState<StaffAuditLogEntry[]>([]);
@@ -460,22 +530,54 @@ export default function App() {
     []
   );
 
-  const hydrateWorkspace = useCallback((wsSession: WorkspaceSession, rawData: WorkspacePersistedData) => {
-    const data = stripLegacySampleData(rawData);
-    const mergedSettings: DeptSettings = { ...DEFAULT_SETTINGS, ...data.settings };
-    hydratedWorkspaceIdRef.current = wsSession.workspaceId;
-    setSession({ ...wsSession, role: 'Admin' });
-    setForms(data.forms || []);
-    setRecords(data.records || []);
-    setContacts(data.contacts || []);
-    setNotes(data.notes || []);
-    setSettings(mergedSettings);
-    setSelectedFormId(data.forms?.[0]?.id || '');
-    setActiveTab(mergedSettings.defaultLandingTab || 'home');
-    setLocked(
-      isAppLockConfigured(mergedSettings) && mergedSettings.autoLockOnLaunch !== false
-    );
-  }, []);
+  const hydrateWorkspace = useCallback(
+    (
+      wsSession: WorkspaceSession,
+      rawData: WorkspacePersistedData,
+      options?: { preferredTab?: TabId; skipLockCheck?: boolean }
+    ) => {
+      const data = stripLegacySampleData(rawData);
+      const wsId = wsSession.workspaceId || PRIMARY_WORKSPACE_ID;
+      const mergedSettings: DeptSettings = { ...DEFAULT_SETTINGS, ...data.settings };
+      // Strictly isolate every collection to THIS portal workspace (also self-heals any previously mixed local cache)
+      const nextForms = filterItemsByWorkspaceId(
+        data.forms || [],
+        wsId,
+        PRIMARY_WORKSPACE_ID
+      ).map((f) => ({ ...f, workspaceId: f.workspaceId || wsId }));
+      const validFormIds = new Set(nextForms.map((f) => f.id));
+      const nextRecords = filterRecordsByWorkspaceForms(data.records || [], validFormIds);
+      const nextContacts = (data.contacts || []).filter((c) =>
+        belongsToWorkspaceScopedId(c.id, wsId, PRIMARY_WORKSPACE_ID)
+      );
+      const nextNotes = (data.notes || []).filter((n) =>
+        belongsToWorkspaceScopedId(n.id, wsId, PRIMARY_WORKSPACE_ID)
+      );
+      hydratedWorkspaceIdRef.current = wsId;
+      activeWorkspaceIdRef.current = wsId;
+      formsRef.current = nextForms;
+      recordsRef.current = nextRecords;
+      contactsRef.current = nextContacts;
+      notesRef.current = nextNotes;
+      settingsRef.current = mergedSettings;
+      setSession({ ...wsSession, workspaceId: wsId, role: 'Admin' });
+      setForms(nextForms);
+      setRecords(nextRecords);
+      setContacts(nextContacts);
+      setNotes(nextNotes);
+      setSettings(mergedSettings);
+      setSelectedFormId(nextForms[0]?.id || '');
+      setExternalRecordFilter(null);
+      setFocusedRecordId(null);
+      setActiveTab(options?.preferredTab || mergedSettings.defaultLandingTab || 'home');
+      if (!options?.skipLockCheck) {
+        setLocked(
+          isAppLockConfigured(mergedSettings) && mergedSettings.autoLockOnLaunch !== false
+        );
+      }
+    },
+    []
+  );
 
   // === Instant Direct-Access Bootstrapping from IndexedDB (OrgDB) ===
   useEffect(() => {
@@ -664,7 +766,19 @@ export default function App() {
         const savedSession = await OrgDB.getActiveSession();
         if (isLocalAutostart) {
           const previewWsId = 'ws-local-autostart';
+          const requestedTab = new URLSearchParams(window.location.search).get('tab') as TabId | null;
+          const validRequestedTab: TabId =
+            requestedTab && NAV_ITEMS.some((n) => n.id === requestedTab)
+              ? requestedTab
+              : 'university';
           const savedPreview = await OrgDB.getWorkspaceData(previewWsId);
+          // Align primary department's workspaceId with previewWsId in local autostart mode
+          setUniversityRegistry((prev) => ({
+            ...prev,
+            departments: prev.departments.map((d) =>
+              d.isPrimary ? { ...d, workspaceId: previewWsId } : d
+            ),
+          }));
           if (savedPreview && savedPreview.forms.length > 0 && active) {
             hydrateWorkspace(
               {
@@ -675,7 +789,8 @@ export default function App() {
                 role: 'Admin',
                 signedInAt: new Date().toISOString(),
               },
-              savedPreview
+              savedPreview,
+              { preferredTab: validRequestedTab }
             );
             return;
           }
@@ -719,7 +834,8 @@ export default function App() {
                 role: 'Admin',
                 signedInAt: new Date().toISOString(),
               },
-              previewData
+              previewData,
+              { preferredTab: validRequestedTab }
             );
           }
           return;
@@ -727,12 +843,23 @@ export default function App() {
         if (savedSession) {
           const data = await OrgDB.getWorkspaceData(savedSession.workspaceId);
           if (data && active) {
+            if (savedSession.workspaceId === UNIVERSITY_LEVEL_WORKSPACE_ID) {
+              setActiveDepartmentId(UNIVERSITY_LEVEL_PORTAL_ID);
+            } else {
+              const matchedDept = universityRegistryRef.current.departments.find(
+                (d) => d.workspaceId === savedSession.workspaceId
+              );
+              if (matchedDept) {
+                setActiveDepartmentId(matchedDept.id);
+              }
+            }
             hydrateWorkspace(savedSession, data);
             return;
           }
         }
         const primary = await OrgDB.enterPrimaryWorkspace();
         if (active) {
+          setActiveDepartmentId(PRIMARY_DEPARTMENT_ID);
           hydrateWorkspace(primary.session, primary.data);
         }
       } catch {
@@ -779,21 +906,43 @@ export default function App() {
 
   useEffect(() => {
     if (!session || hydratedWorkspaceIdRef.current !== session.workspaceId) return;
+    const targetWsId = session.workspaceId;
+    const payload: WorkspacePersistedData = {
+      workspaceId: targetWsId,
+      forms,
+      records,
+      contacts,
+      notes,
+      settings,
+      updatedAt: new Date().toISOString(),
+    };
     const timer = window.setTimeout(() => {
-      OrgDB.saveWorkspaceData({
-        workspaceId: session.workspaceId,
-        forms,
-        records,
-        contacts,
-        notes,
-        settings,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {
+      if (hydratedWorkspaceIdRef.current !== targetWsId) return;
+      OrgDB.saveWorkspaceData(payload).catch(() => {
         // Ignore transient write errors
       });
-    }, 180);
+      // Mirror isolated workspace snapshot to server so Department Portal logins from any browser open their exact data
+      const activeDept = departmentSessionRef.current;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (activeDept?.token && !activeDept.token.startsWith('local-') && !activeDept.token.startsWith('cloud-')) {
+        if (activeDept.workspaceId === targetWsId) {
+          headers.Authorization = `Bearer ${activeDept.token}`;
+        } else {
+          return;
+        }
+      } else if (!staffSessionRef.current && (firebaseUser || isLocalAutostart)) {
+        headers['X-Requested-With'] = 'DeptOS-Admin';
+      } else {
+        return;
+      }
+      void fetch(`/api/university/workspaces/${encodeURIComponent(targetWsId)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ data: payload }),
+      }).catch(() => {});
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [session, forms, records, contacts, notes, settings]);
+  }, [session, forms, records, contacts, notes, settings, firebaseUser, isLocalAutostart]);
 
   // Automatically sync locally saved offline changes back to cloud when internet reconnects
   useEffect(() => {
@@ -810,7 +959,8 @@ export default function App() {
           firebaseUser.uid
         ).catch(() => {});
       }
-      saveWorkspaceConfigToFirestore(settings, firebaseUser.uid).catch(() => {});
+      const configDocId = getWorkspaceConfigDocId(session.workspaceId, PRIMARY_WORKSPACE_ID);
+      saveWorkspaceConfigToFirestore(settings, firebaseUser.uid, configDocId).catch(() => {});
       showToast('Back online — syncing saved offline changes.', 'success');
     };
     window.addEventListener('online', handleBackOnline);
@@ -879,18 +1029,23 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
-      saveWorkspaceConfigToFirestore(settings, firebaseUser.uid).catch(() => {
+      const configDocId = getWorkspaceConfigDocId(session.workspaceId, PRIMARY_WORKSPACE_ID);
+      saveWorkspaceConfigToFirestore(settings, firebaseUser.uid, configDocId).catch(() => {
         // Non-blocking: permission banner already handled by live listeners
       });
     }, 650);
     return () => window.clearTimeout(timer);
   }, [session, settings, firebaseUser]);
 
-  // === LIVE Cross-Device Firestore Real-Time Listeners (Admin Dashboard) ===
+  // === LIVE Cross-Device Firestore Real-Time Listeners (Strictly Isolated Per Active Portal Workspace) ===
   useEffect(() => {
     if (!isFirestoreConfigured || !firebaseAuthReady || !firebaseUser || publicParams || verifyParams) {
       return;
     }
+
+    const currentWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    activeWorkspaceIdRef.current = currentWsId;
+    const configDocId = getWorkspaceConfigDocId(currentWsId, PRIMARY_WORKSPACE_ID);
 
     liveSubmissionsReadyRef.current = false;
     knownRecordIdsRef.current = new Set(recordsRef.current.map((r) => r.id));
@@ -907,13 +1062,25 @@ export default function App() {
     const unsubForms = subscribeToLivePublicForms(
       (remoteForms) => {
         setFirestorePermissionError(null);
-        const cleanRemote = remoteForms.filter((f) => !isLegacySampleId(f.id));
-        if (!cleanRemote.length) return;
+        // Track every form's workspace owner so submissions stay 100% isolated per portal
+        for (const rf of remoteForms) {
+          remoteFormWorkspaceMapRef.current.set(
+            rf.id,
+            rf.workspaceId || PRIMARY_WORKSPACE_ID
+          );
+        }
+        if (activeWorkspaceIdRef.current !== currentWsId) return;
+        const scopedRemote = filterItemsByWorkspaceId(
+          remoteForms.filter((f) => !isLegacySampleId(f.id)),
+          currentWsId,
+          PRIMARY_WORKSPACE_ID
+        );
+        if (!scopedRemote.length) return;
         const now = Date.now();
         setForms((prev) => {
           const prevMap = new Map(prev.map((f) => [f.id, f]));
           let changed = false;
-          for (const rf of cleanRemote) {
+          for (const rf of scopedRemote) {
             // Never let a Firestore echo overwrite a form the admin edited within the last 6 seconds
             const lastLocalEdit = lastLocalFormEditRef.current.get(rf.id) || 0;
             if (now - lastLocalEdit < 6000) {
@@ -923,6 +1090,7 @@ export default function App() {
             if (!existing) {
               prevMap.set(rf.id, {
                 ...rf,
+                workspaceId: rf.workspaceId || currentWsId,
                 createdAt: rf.createdAt || new Date().toISOString(),
               });
               changed = true;
@@ -930,6 +1098,7 @@ export default function App() {
               const mergedForm: DeptForm = {
                 ...existing,
                 ...rf,
+                workspaceId: rf.workspaceId || existing.workspaceId || currentWsId,
                 createdAt: rf.createdAt || existing.createdAt,
                 announcements:
                   rf.announcements?.formal || rf.announcements?.friendly || rf.announcements?.urgent
@@ -956,8 +1125,21 @@ export default function App() {
     const unsubSubmissions = subscribeToLiveSubmissions(
       (rawLiveRecords) => {
         setFirestorePermissionError(null);
-        const liveRecords = rawLiveRecords.filter(
-          (r) => !isLegacySampleId(r.id) && !isLegacySampleId(r.formId)
+        if (activeWorkspaceIdRef.current !== currentWsId) return;
+
+        // Build allowed form IDs strictly for THIS portal workspace
+        const allowedFormIds = new Set<string>(formsRef.current.map((f) => f.id));
+        for (const [fid, wsId] of remoteFormWorkspaceMapRef.current.entries()) {
+          if (wsId === currentWsId) {
+            allowedFormIds.add(fid);
+          }
+        }
+
+        const liveRecords = filterRecordsByWorkspaceForms(
+          rawLiveRecords.filter(
+            (r) => !isLegacySampleId(r.id) && !isLegacySampleId(r.formId)
+          ),
+          allowedFormIds
         );
         let newlyArrivedCount = 0;
         const nextKnown = new Set(knownRecordIdsRef.current);
@@ -1051,7 +1233,10 @@ export default function App() {
               }
               void deleteStaffActionFromFirestore(action.actionId);
             } else if (action.actionType === 'form_upsert' && action.formPayload?.id) {
-              const upsertedForm = action.formPayload;
+              const upsertedForm: DeptForm = {
+                ...action.formPayload,
+                workspaceId: action.formPayload.workspaceId || currentWsId,
+              };
               lastLocalFormEditRef.current.set(upsertedForm.id, Date.now());
               setForms((prev) => {
                 const exists = prev.some((f) => f.id === upsertedForm.id);
@@ -1062,7 +1247,7 @@ export default function App() {
               void publishPublicFormToFirestore(
                 upsertedForm,
                 extractPublicBranding(settingsRef.current),
-                PRIMARY_WORKSPACE_ID,
+                currentWsId,
                 activeAdmin.uid
               ).catch(() => {});
               void deleteStaffActionFromFirestore(action.actionId);
@@ -1074,7 +1259,12 @@ export default function App() {
 
     const unsubContacts = subscribeToLiveContacts(
       (remoteContacts) => {
-        const cleanContacts = remoteContacts.filter((c) => !isLegacySampleId(c.id));
+        if (activeWorkspaceIdRef.current !== currentWsId) return;
+        const cleanContacts = remoteContacts.filter(
+          (c) =>
+            !isLegacySampleId(c.id) &&
+            belongsToWorkspaceScopedId(c.id, currentWsId, PRIMARY_WORKSPACE_ID)
+        );
         if (!cleanContacts.length) return;
         setContacts((prev) => {
           const byId = new Map(prev.map((c) => [c.id, c]));
@@ -1094,7 +1284,12 @@ export default function App() {
 
     const unsubNotes = subscribeToLiveNotes(
       (remoteNotes) => {
-        const cleanNotes = remoteNotes.filter((n) => !isLegacySampleId(n.id));
+        if (activeWorkspaceIdRef.current !== currentWsId) return;
+        const cleanNotes = remoteNotes.filter(
+          (n) =>
+            !isLegacySampleId(n.id) &&
+            belongsToWorkspaceScopedId(n.id, currentWsId, PRIMARY_WORKSPACE_ID)
+        );
         if (!cleanNotes.length) return;
         setNotes((prev) => {
           const byId = new Map(prev.map((n) => [n.id, n]));
@@ -1114,6 +1309,7 @@ export default function App() {
 
     const unsubConfig = subscribeToWorkspaceConfig(
       (remotePatch) => {
+        if (activeWorkspaceIdRef.current !== currentWsId) return;
         remoteSettingsApplyingRef.current = true;
         setSettings((prev) => ({
           ...prev,
@@ -1142,7 +1338,8 @@ export default function App() {
           remoteSettingsApplyingRef.current = false;
         }, 120);
       },
-      handleListenerError('settings')
+      handleListenerError('settings'),
+      configDocId
     );
 
     return () => {
@@ -1152,12 +1349,13 @@ export default function App() {
       unsubNotes();
       unsubConfig();
     };
-  }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, showToast]);
+  }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, session?.workspaceId, showToast]);
 
   // Gently warm up lazy-loaded tab chunks during browser idle time so switching tabs is instantaneous
   useEffect(() => {
     if (booting || publicParams || verifyParams) return;
     const warmUp = () => {
+      void loadUniversityAdminView();
       void loadFormsView();
       void loadRecordsView();
       void loadAttendanceView();
@@ -1179,14 +1377,22 @@ export default function App() {
 
   // === Navigation & Swipe Transitions ===
   const visibleNavItems = useMemo(() => {
-    if (!staffSession) return NAV_ITEMS;
-    const allowed = getAllowedTabsForStaffRole(staffSession.role);
-    return NAV_ITEMS.filter((item) => allowed.includes(item.id));
-  }, [staffSession]);
+    if (staffSession) {
+      const allowed = getAllowedTabsForStaffRole(staffSession.role);
+      return NAV_ITEMS.filter((item) => allowed.includes(item.id));
+    }
+    if (departmentSession) {
+      return NAV_ITEMS.filter((item) => item.id !== 'university');
+    }
+    return NAV_ITEMS;
+  }, [staffSession, departmentSession]);
 
   const navigateTab = useCallback(
     (nextTab: TabId) => {
       if (staffSession && !canRoleAccessTab(staffSession.role, nextTab)) {
+        return;
+      }
+      if (departmentSession && nextTab === 'university') {
         return;
       }
       if (nextTab === activeTab) return;
@@ -1200,7 +1406,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [activeTab, staffSession]
+    [activeTab, staffSession, departmentSession]
   );
 
   // Keyboard Alt+ArrowLeft / Alt+ArrowRight page switching
@@ -1330,12 +1536,15 @@ export default function App() {
   }, [firebaseUser, session?.workspaceId, showToast]);
 
   const handleEmailPasswordLogin = useCallback(
-    async (email: string, password: string) => {
+    async (email: string, password: string): Promise<boolean> => {
       setIsSigningIn(true);
       try {
         const user = await firebaseSignInWithEmail(email, password);
-        if (!user) return;
-        showToast(`Signed in as ${user.email || email}.`, 'success');
+        if (!user) return false;
+        setDepartmentSession(null);
+        setStaffSession(null);
+        setActiveTab('university');
+        showToast(`Signed in to University Super Admin as ${user.email || email}.`, 'success');
 
         if (isFirestoreConfigured) {
           try {
@@ -1369,6 +1578,7 @@ export default function App() {
             }
           }
         }
+        return true;
       } finally {
         setIsSigningIn(false);
       }
@@ -1402,19 +1612,61 @@ export default function App() {
     [settings.staffAccounts]
   );
 
-  const combinedStaffAuditLogs = useMemo(
-    () =>
+  const combinedStaffAuditLogs = useMemo(() => {
+    const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    const isUniversityWideView =
+      !departmentSession &&
+      !staffSession &&
+      (activeTab === 'university' || isUniversityLevelPortalId(activeDepartmentId));
+
+    const scopedUniServerLogs = isUniversityWideView
+      ? universityServerAuditLogs
+      : universityServerAuditLogs.filter(
+          (entry) =>
+            !entry.workspaceId ||
+            entry.workspaceId === activeWsId ||
+            (entry.departmentName &&
+              settings.departmentName &&
+              entry.departmentName.toLowerCase() === settings.departmentName.toLowerCase())
+        );
+
+    const scopedCloudStaffLogs = isUniversityWideView
+      ? cloudStaffAuditLogs
+      : cloudStaffAuditLogs.filter(
+          (entry) => !entry.workspaceId || entry.workspaceId === activeWsId
+        );
+
+    const scopedServerStaffLogs = isUniversityWideView
+      ? serverAuditLogs
+      : serverAuditLogs.filter(
+          (entry) => !entry.workspaceId || entry.workspaceId === activeWsId
+        );
+
+    return mergeAuditLogs(
       mergeAuditLogs(
         mergeAuditLogs(
           Array.isArray(settings.staffAuditLogs) ? settings.staffAuditLogs : [],
-          cloudStaffAuditLogs,
+          scopedCloudStaffLogs,
           400
         ),
-        serverAuditLogs,
+        scopedServerStaffLogs,
         400
       ),
-    [settings.staffAuditLogs, cloudStaffAuditLogs, serverAuditLogs]
-  );
+      scopedUniServerLogs,
+      400
+    );
+  }, [
+    settings.staffAuditLogs,
+    settings.departmentName,
+    cloudStaffAuditLogs,
+    serverAuditLogs,
+    universityServerAuditLogs,
+    session?.workspaceId,
+    departmentSession,
+    staffSession,
+    activeTab,
+    activeDepartmentId,
+  ]);
 
   const ensureStaffPortalKey = useCallback((): string => {
     const existing = settingsRef.current.staffPortalKey;
@@ -2672,13 +2924,1108 @@ export default function App() {
     return () => window.removeEventListener('pagehide', handlePageHide);
   }, [staffSession]);
 
+  // === University Super Administration Registry, Multi-Department Portals & Department Auth ===
+  const persistUniversityRegistry = useCallback(
+    async (
+      nextRegistry: UniversityRegistryState,
+      options?: { changedDeptIds?: string[]; deletedEmails?: string[]; syncAllDepts?: boolean }
+    ) => {
+      setUniversityRegistry(nextRegistry);
+      universityRegistryRef.current = nextRegistry;
+      saveLocalUniversityRegistry(nextRegistry);
+
+      // Mirror to Express server so Department Portal logins & live session revocation work immediately
+      try {
+        await fetch('/api/university/sync-registry', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'DeptOS-Admin',
+          },
+          body: JSON.stringify(nextRegistry),
+        });
+      } catch {
+        // Non-blocking: local & cloud sync continue independently
+      }
+
+      if (isFirestoreConfigured && firebaseUser) {
+        try {
+          await saveUniversityRegistryToFirestore(nextRegistry, firebaseUser.uid);
+          const targetDepts = options?.syncAllDepts
+            ? nextRegistry.departments
+            : options?.changedDeptIds?.length
+              ? nextRegistry.departments.filter((d) => options.changedDeptIds!.includes(d.id))
+              : nextRegistry.departments;
+          for (const dept of targetDepts) {
+            if (dept.email && dept.passwordHash) {
+              await syncDepartmentAccessDocToFirestore(
+                dept,
+                nextRegistry.universityBranding,
+                firebaseUser.uid
+              );
+            }
+          }
+          for (const oldEmail of options?.deletedEmails || []) {
+            if (oldEmail) {
+              await deleteDepartmentAccessDocFromFirestore(oldEmail);
+            }
+          }
+        } catch {
+          // Non-blocking cloud sync fallback
+        }
+      }
+    },
+    [firebaseUser]
+  );
+
+  // Subscribe to University Master Registry in Firestore when University Admin is signed in
+  useEffect(() => {
+    if (
+      !isFirestoreConfigured ||
+      !firebaseAuthReady ||
+      !firebaseUser ||
+      departmentSession ||
+      staffSession ||
+      publicParams ||
+      verifyParams
+    ) {
+      return;
+    }
+    const unsub = subscribeToUniversityRegistry((remoteRegistry) => {
+      setUniversityRegistry(remoteRegistry);
+      universityRegistryRef.current = remoteRegistry;
+      saveLocalUniversityRegistry(remoteRegistry);
+      void fetch('/api/university/sync-registry', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'DeptOS-Admin',
+        },
+        body: JSON.stringify(remoteRegistry),
+      }).catch(() => {});
+    });
+    return () => unsub();
+  }, [firebaseAuthReady, firebaseUser, departmentSession, staffSession, publicParams, verifyParams]);
+
+  // Ensure Express server has latest University Registry on startup for University Admin
+  useEffect(() => {
+    if (booting || departmentSession || staffSession || (!firebaseUser && !isLocalAutostart)) return;
+    void fetch('/api/university/sync-registry', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'DeptOS-Admin',
+      },
+      body: JSON.stringify(universityRegistryRef.current),
+    }).catch(() => {});
+  }, [booting, firebaseUser, isLocalAutostart, departmentSession, staffSession]);
+
+  // Compute live cross-department analytics stats from OrgDB + active React state
+  useEffect(() => {
+    if (booting || departmentSession || staffSession) return;
+    let cancelled = false;
+    const refreshStats = async () => {
+      const statsMap: Record<string, DepartmentWorkspaceStats> = {};
+      const activeWsId = session?.workspaceId;
+      const workspaceIdsToInspect = [
+        UNIVERSITY_LEVEL_WORKSPACE_ID,
+        ...universityRegistry.departments.map((d) => d.workspaceId),
+      ];
+      for (const wsId of workspaceIdsToInspect) {
+        if (activeWsId && wsId === activeWsId) {
+          statsMap[wsId] = {
+            workspaceId: wsId,
+            formsCount: forms.length,
+            activeFormsCount: forms.filter((f) => f.status === 'Active').length,
+            recordsCount: records.length,
+            verifiedRecordsCount: records.filter((r) => r.status === 'Verified').length,
+            staffCount: (settings.staffAccounts || []).length,
+          };
+        } else {
+          try {
+            const wsData = await OrgDB.getWorkspaceData(wsId);
+            if (wsData) {
+              statsMap[wsId] = {
+                workspaceId: wsId,
+                formsCount: wsData.forms.length,
+                activeFormsCount: wsData.forms.filter((f) => f.status === 'Active').length,
+                recordsCount: wsData.records.length,
+                verifiedRecordsCount: wsData.records.filter((r) => r.status === 'Verified').length,
+                staffCount: (wsData.settings.staffAccounts || []).length,
+              };
+            } else {
+              statsMap[wsId] = {
+                workspaceId: wsId,
+                formsCount: 0,
+                activeFormsCount: 0,
+                recordsCount: 0,
+                verifiedRecordsCount: 0,
+                staffCount: 0,
+              };
+            }
+          } catch {
+            // Ignore transient IndexedDB read errors
+          }
+        }
+      }
+      if (!cancelled) {
+        setWorkspaceStatsMap(statsMap);
+      }
+    };
+    void refreshStats();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    booting,
+    departmentSession,
+    staffSession,
+    universityRegistry.departments,
+    session?.workspaceId,
+    forms,
+    records,
+    settings.staffAccounts,
+    activeTab,
+  ]);
+
+  const loadAndEnterDepartmentWorkspace = useCallback(
+    async (
+      dept: DepartmentPortalAccount,
+      branding: UniversityBrandingConfig,
+      options?: { preferredTab?: TabId; asDepartmentSession?: DepartmentPortalSession | null }
+    ) => {
+      // Flush current active workspace first so zero edits are lost when switching departments
+      if (session && hydratedWorkspaceIdRef.current === session.workspaceId) {
+        const flushPayload: WorkspacePersistedData = {
+          workspaceId: session.workspaceId,
+          forms: formsRef.current,
+          records: recordsRef.current,
+          contacts: contactsRef.current,
+          notes: notesRef.current,
+          settings: settingsRef.current,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          await OrgDB.saveWorkspaceData(flushPayload);
+        } catch {
+          // Non-blocking save
+        }
+        // Mirror flush to server when University Admin is switching portals
+        if (!options?.asDepartmentSession && !staffSessionRef.current) {
+          void fetch(`/api/university/workspaces/${encodeURIComponent(session.workspaceId)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'DeptOS-Admin',
+            },
+            body: JSON.stringify({ data: flushPayload }),
+          }).catch(() => {});
+        }
+      }
+
+      let wsData = await OrgDB.getWorkspaceData(dept.workspaceId);
+
+      // Hydrate from server snapshot when logging in as Department Portal (cross-browser / fresh device)
+      // or when local OrgDB has no saved data for this portal yet
+      try {
+        const headers: Record<string, string> = {};
+        if (
+          options?.asDepartmentSession?.token &&
+          !options.asDepartmentSession.token.startsWith('local-') &&
+          !options.asDepartmentSession.token.startsWith('cloud-')
+        ) {
+          headers.Authorization = `Bearer ${options.asDepartmentSession.token}`;
+        } else if (!options?.asDepartmentSession) {
+          headers['X-Requested-With'] = 'DeptOS-Admin';
+        }
+        if (Object.keys(headers).length > 0) {
+          const res = await fetch(
+            `/api/university/workspaces/${encodeURIComponent(dept.workspaceId)}`,
+            { headers }
+          );
+          if (res.ok) {
+            const payload = (await res.json()) as {
+              ok?: boolean;
+              data?: WorkspacePersistedData | null;
+            };
+            if (payload.ok && payload.data) {
+              const serverTs = Date.parse(payload.data.updatedAt || '') || 0;
+              const localTs = Date.parse(wsData?.updatedAt || '') || 0;
+              if (!wsData || (options?.asDepartmentSession && serverTs >= localTs) || serverTs > localTs) {
+                wsData = payload.data;
+              }
+            }
+          }
+        }
+      } catch {
+        // Non-blocking fallback to local OrgDB
+      }
+
+      if (!wsData) {
+        wsData = createBlankWorkspaceData(dept.workspaceId, {
+          universityName: branding.universityName,
+          departmentName: dept.departmentName,
+          adminName: dept.coordinatorName,
+          adminEmail: dept.email,
+          tagline: branding.tagline,
+          includeStarterForm: false,
+        });
+      }
+
+      const brandedSettings = applyUniversityBrandingToDepartmentSettings(
+        { ...DEFAULT_SETTINGS, ...wsData.settings },
+        branding,
+        dept
+      );
+      const cleanForms = filterItemsByWorkspaceId(
+        wsData.forms || [],
+        dept.workspaceId,
+        PRIMARY_WORKSPACE_ID
+      ).map((f) => ({ ...f, workspaceId: f.workspaceId || dept.workspaceId }));
+      const cleanFormIds = new Set(cleanForms.map((f) => f.id));
+      const cleanRecords = filterRecordsByWorkspaceForms(wsData.records || [], cleanFormIds);
+      const cleanContacts = (wsData.contacts || []).filter((c) =>
+        belongsToWorkspaceScopedId(c.id, dept.workspaceId, PRIMARY_WORKSPACE_ID)
+      );
+      const cleanNotes = (wsData.notes || []).filter((n) =>
+        belongsToWorkspaceScopedId(n.id, dept.workspaceId, PRIMARY_WORKSPACE_ID)
+      );
+
+      const nextWsData: WorkspacePersistedData = {
+        ...wsData,
+        workspaceId: dept.workspaceId,
+        forms: cleanForms,
+        records: cleanRecords,
+        contacts: cleanContacts,
+        notes: cleanNotes,
+        settings: brandedSettings,
+        updatedAt: wsData.updatedAt || new Date().toISOString(),
+      };
+      await OrgDB.saveWorkspaceData(nextWsData).catch(() => {});
+
+      const nextWsSession: WorkspaceSession = {
+        userId: options?.asDepartmentSession
+          ? `dept-${dept.id}`
+          : firebaseUser?.uid || 'uni-admin',
+        workspaceId: dept.workspaceId,
+        email: options?.asDepartmentSession ? dept.email : firebaseUser?.email || dept.email,
+        fullName: dept.coordinatorName || dept.hodName || dept.departmentName,
+        role: 'Admin',
+        signedInAt: new Date().toISOString(),
+      };
+      if (!options?.asDepartmentSession) {
+        await OrgDB.setActiveSession(nextWsSession).catch(() => {});
+      }
+      setActiveDepartmentId(dept.id);
+      hydrateWorkspace(nextWsSession, nextWsData, {
+        preferredTab: options?.preferredTab || 'home',
+        skipLockCheck: true,
+      });
+    },
+    [firebaseUser, hydrateWorkspace, session]
+  );
+
+  const handleCreateDepartmentPortal = useCallback(
+    async (
+      input: CreateDepartmentPortalInput
+    ): Promise<{ ok: boolean; error?: string; department?: DepartmentPortalAccount }> => {
+      const normalizedEmail = normalizeDepartmentEmail(input.email);
+      if (!isValidDepartmentEmail(normalizedEmail)) {
+        return { ok: false, error: 'Enter a valid department email address.' };
+      }
+      const cleanPassword = input.password.trim();
+      if (cleanPassword.length < 6) {
+        return { ok: false, error: 'Password must be at least 6 characters.' };
+      }
+      const current = universityRegistryRef.current;
+      if (
+        current.departments.some((d) => normalizeDepartmentEmail(d.email) === normalizedEmail)
+      ) {
+        return {
+          ok: false,
+          error: 'Another department portal is already using this email address.',
+        };
+      }
+
+      const salt = generateDepartmentPasswordSalt();
+      const passwordHash = await hashDepartmentPassword(cleanPassword, salt);
+      const now = new Date().toISOString();
+      const deptId = `dept-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const workspaceId = buildDepartmentWorkspaceId(input.shortCode);
+
+      const newDept: DepartmentPortalAccount = {
+        id: deptId,
+        workspaceId,
+        departmentName: input.departmentName.trim(),
+        shortCode: input.shortCode.trim().toUpperCase(),
+        refPrefix: input.refPrefix.trim(),
+        hodName: input.hodName.trim() || 'Head of Department',
+        coordinatorName: input.coordinatorName.trim() || 'Department Coordinator',
+        email: normalizedEmail,
+        passwordHash,
+        passwordSalt: salt,
+        credentialVersion: 1,
+        active: true,
+        logoDataUrl: input.logoDataUrl || '',
+        allowCustomDepartmentLogo: input.allowCustomDepartmentLogo ?? true,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // Pre-provision clean, isolated OrgDB workspace with official University Logo & Branding
+      const blankData = createBlankWorkspaceData(workspaceId, {
+        universityName: current.universityBranding.universityName,
+        departmentName: newDept.departmentName,
+        adminName: newDept.coordinatorName,
+        adminEmail: normalizedEmail,
+        tagline: current.universityBranding.tagline,
+        includeStarterForm: false,
+      });
+      const brandedWs: WorkspacePersistedData = {
+        ...blankData,
+        settings: applyUniversityBrandingToDepartmentSettings(
+          blankData.settings,
+          current.universityBranding,
+          newDept
+        ),
+      };
+      await OrgDB.saveWorkspaceData(brandedWs).catch(() => {});
+
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        departments: [...current.departments, newDept],
+        updatedAt: now,
+      };
+      await persistUniversityRegistry(nextRegistry, { changedDeptIds: [newDept.id] });
+      showToast(
+        `Created ready-to-use portal for ${newDept.departmentName} (${normalizedEmail}).`,
+        'success'
+      );
+      return { ok: true, department: newDept };
+    },
+    [persistUniversityRegistry, showToast]
+  );
+
+  const handleUpdateDepartmentPortal = useCallback(
+    async (
+      deptId: string,
+      patch: UpdateDepartmentPortalInput
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const current = universityRegistryRef.current;
+      const existing = current.departments.find((d) => d.id === deptId);
+      if (!existing) return { ok: false, error: 'Department portal not found.' };
+
+      const nextEmail =
+        patch.email !== undefined
+          ? normalizeDepartmentEmail(patch.email)
+          : normalizeDepartmentEmail(existing.email);
+
+      if (nextEmail && !isValidDepartmentEmail(nextEmail)) {
+        return { ok: false, error: 'Enter a valid department email address.' };
+      }
+      if (
+        nextEmail &&
+        current.departments.some(
+          (d) => d.id !== deptId && normalizeDepartmentEmail(d.email) === nextEmail
+        )
+      ) {
+        return {
+          ok: false,
+          error: 'Another department portal is already assigned this email address.',
+        };
+      }
+
+      const emailChanged = nextEmail !== normalizeDepartmentEmail(existing.email);
+      const passwordChanged = Boolean(patch.password && patch.password.trim().length > 0);
+      let nextHash = existing.passwordHash;
+      let nextSalt = existing.passwordSalt;
+      if (passwordChanged && patch.password) {
+        nextSalt = generateDepartmentPasswordSalt();
+        nextHash = await hashDepartmentPassword(patch.password.trim(), nextSalt);
+      }
+
+      const now = new Date().toISOString();
+      const updatedDept: DepartmentPortalAccount = {
+        ...existing,
+        departmentName: patch.departmentName?.trim() || existing.departmentName,
+        shortCode: patch.shortCode?.trim().toUpperCase() || existing.shortCode,
+        refPrefix: patch.refPrefix?.trim() || existing.refPrefix,
+        hodName: patch.hodName?.trim() || existing.hodName,
+        coordinatorName: patch.coordinatorName?.trim() || existing.coordinatorName,
+        email: nextEmail,
+        passwordHash: nextHash,
+        passwordSalt: nextSalt,
+        logoDataUrl: patch.logoDataUrl !== undefined ? patch.logoDataUrl : existing.logoDataUrl,
+        credentialVersion:
+          emailChanged || passwordChanged
+            ? existing.credentialVersion + 1
+            : existing.credentialVersion,
+        updatedAt: now,
+      };
+
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        departments: current.departments.map((d) => (d.id === deptId ? updatedDept : d)),
+        updatedAt: now,
+      };
+
+      // Update department's OrgDB workspace metadata & live settings if currently open
+      try {
+        const wsData = await OrgDB.getWorkspaceData(updatedDept.workspaceId);
+        if (wsData) {
+          const nextSettings = applyUniversityBrandingToDepartmentSettings(
+            wsData.settings,
+            current.universityBranding,
+            updatedDept
+          );
+          await OrgDB.saveWorkspaceData({ ...wsData, settings: nextSettings, updatedAt: now });
+          if (session?.workspaceId === updatedDept.workspaceId) {
+            setSettings(nextSettings);
+          }
+        }
+      } catch {
+        // Non-blocking
+      }
+
+      if (emailChanged || passwordChanged) {
+        void fetch(`/api/university/departments/${encodeURIComponent(deptId)}/revoke-sessions`, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'DeptOS-Admin' },
+        }).catch(() => {});
+      }
+
+      await persistUniversityRegistry(nextRegistry, {
+        changedDeptIds: [deptId],
+        deletedEmails: emailChanged && existing.email ? [existing.email] : [],
+      });
+
+      showToast(
+        emailChanged || passwordChanged
+          ? `Updated login credentials for ${updatedDept.departmentName}. Previous sessions revoked.`
+          : `Saved details for ${updatedDept.departmentName}.`,
+        'success'
+      );
+      return { ok: true };
+    },
+    [persistUniversityRegistry, session?.workspaceId, showToast]
+  );
+
+  const handleToggleDepartmentActive = useCallback(
+    async (deptId: string, nextActive: boolean) => {
+      const current = universityRegistryRef.current;
+      const target = current.departments.find((d) => d.id === deptId);
+      if (!target) return;
+      const now = new Date().toISOString();
+      const updatedDept: DepartmentPortalAccount = {
+        ...target,
+        active: nextActive,
+        credentialVersion: nextActive ? target.credentialVersion : target.credentialVersion + 1,
+        updatedAt: now,
+      };
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        departments: current.departments.map((d) => (d.id === deptId ? updatedDept : d)),
+        updatedAt: now,
+      };
+      if (!nextActive) {
+        void fetch(`/api/university/departments/${encodeURIComponent(deptId)}/revoke-sessions`, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'DeptOS-Admin' },
+        }).catch(() => {});
+      }
+      await persistUniversityRegistry(nextRegistry, { changedDeptIds: [deptId] });
+      showToast(
+        nextActive
+          ? `Activated ${target.departmentName} portal.`
+          : `Paused ${target.departmentName} portal and signed out active sessions.`,
+        nextActive ? 'success' : 'warning'
+      );
+    },
+    [persistUniversityRegistry, showToast]
+  );
+
+  const handleRevokeDepartmentSessions = useCallback(
+    async (deptId: string) => {
+      const current = universityRegistryRef.current;
+      const target = current.departments.find((d) => d.id === deptId);
+      if (!target) return;
+      const now = new Date().toISOString();
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        departments: current.departments.map((d) =>
+          d.id === deptId
+            ? { ...d, credentialVersion: d.credentialVersion + 1, updatedAt: now }
+            : d
+        ),
+        updatedAt: now,
+      };
+      void fetch(`/api/university/departments/${encodeURIComponent(deptId)}/revoke-sessions`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'DeptOS-Admin' },
+      }).catch(() => {});
+      await persistUniversityRegistry(nextRegistry, { changedDeptIds: [deptId] });
+      showToast(`Signed out all active sessions for ${target.departmentName}.`, 'info');
+    },
+    [persistUniversityRegistry, showToast]
+  );
+
+  const handleDeleteDepartmentPortal = useCallback(
+    async (deptId: string) => {
+      const current = universityRegistryRef.current;
+      const target = current.departments.find((d) => d.id === deptId);
+      if (!target || target.isPrimary) return;
+      const now = new Date().toISOString();
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        departments: current.departments.filter((d) => d.id !== deptId),
+        updatedAt: now,
+      };
+      void fetch(`/api/university/departments/${encodeURIComponent(deptId)}/revoke-sessions`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'DeptOS-Admin' },
+      }).catch(() => {});
+      await persistUniversityRegistry(nextRegistry, {
+        deletedEmails: target.email ? [target.email] : [],
+      });
+      if (activeDepartmentId === deptId) {
+        const primary = nextRegistry.departments.find((d) => d.isPrimary) || nextRegistry.departments[0];
+        if (primary) {
+          await loadAndEnterDepartmentWorkspace(primary, nextRegistry.universityBranding, {
+            preferredTab: 'university',
+          });
+        }
+      }
+      showToast(`Removed ${target.departmentName} portal.`, 'info');
+    },
+    [activeDepartmentId, loadAndEnterDepartmentWorkspace, persistUniversityRegistry, showToast]
+  );
+
+  const handleOpenDepartmentPortal = useCallback(
+    async (deptId: string, targetTab: TabId = 'home') => {
+      const current = universityRegistryRef.current;
+      const target = isUniversityLevelPortalId(deptId)
+        ? createUniversityLevelPortalDescriptor(current.universityBranding)
+        : current.departments.find((d) => d.id === deptId);
+      if (!target) return;
+      await loadAndEnterDepartmentWorkspace(target, current.universityBranding, {
+        preferredTab: targetTab,
+      });
+      showToast(
+        isUniversityLevelPortalId(deptId)
+          ? 'Switched to University Level (Central University Portal).'
+          : `Opened ${target.departmentName} portal.`,
+        'success'
+      );
+    },
+    [loadAndEnterDepartmentWorkspace, showToast]
+  );
+
+  const handleUpdateUniversityBranding = useCallback(
+    async (nextBranding: UniversityBrandingConfig, applyToAllDepartments: boolean) => {
+      const current = universityRegistryRef.current;
+      const now = new Date().toISOString();
+      const nextRegistry: UniversityRegistryState = {
+        ...current,
+        universityBranding: { ...nextBranding, updatedAt: now },
+        updatedAt: now,
+      };
+
+      // Propagate Official University Logo & Branding onto University-Level + ALL department OrgDB workspaces
+      if (applyToAllDepartments) {
+        const targets = [
+          createUniversityLevelPortalDescriptor(nextBranding),
+          ...nextRegistry.departments,
+        ];
+        for (const dept of targets) {
+          try {
+            const wsData =
+              (await OrgDB.getWorkspaceData(dept.workspaceId)) ||
+              createBlankWorkspaceData(dept.workspaceId, {
+                universityName: nextBranding.universityName,
+                departmentName: dept.departmentName,
+                adminName: dept.coordinatorName,
+                adminEmail: dept.email,
+                tagline: nextBranding.tagline,
+              });
+            const brandedSettings = applyUniversityBrandingToDepartmentSettings(
+              wsData.settings,
+              nextBranding,
+              dept
+            );
+            await OrgDB.saveWorkspaceData({
+              ...wsData,
+              settings: brandedSettings,
+              updatedAt: now,
+            });
+          } catch {
+            // Non-blocking
+          }
+        }
+      }
+
+      // Immediately update active workspace settings so Header, Sidebar, and PDF reports reflect new University Logo
+      setSettings((prev) => applyUniversityBrandingToDepartmentSettings(prev, nextBranding));
+
+      await persistUniversityRegistry(nextRegistry, { syncAllDepts: true });
+      showToast(
+        `Official University Logo & branding applied across University Central & all ${nextRegistry.departments.length} department portals!`,
+        'success'
+      );
+    },
+    [persistUniversityRegistry, showToast]
+  );
+
+  const handleDepartmentSignOut = useCallback(
+    async (notice?: string) => {
+      const activeDept = departmentSessionRef.current;
+      if (activeDept?.token && !activeDept.token.startsWith('local-') && !activeDept.token.startsWith('cloud-')) {
+        void fetch('/api/university/department-logout', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeDept.token}`,
+          },
+          body: JSON.stringify({ token: activeDept.token }),
+        }).catch(() => {});
+      }
+      departmentSessionRef.current = null;
+      setDepartmentSession(null);
+      if (notice) {
+        setDepartmentForcedLogoutNotice(notice);
+      }
+      setLoginOverlaySection('department');
+      showToast(notice || 'Signed out of Department Portal.', notice ? 'warning' : 'info');
+    },
+    [showToast]
+  );
+
+  const handleDepartmentLogin = useCallback(
+    async (emailInput: string, passwordInput: string): Promise<{ ok: boolean; error?: string }> => {
+      setDepartmentForcedLogoutNotice(null);
+      const normalizedEmail = normalizeDepartmentEmail(emailInput);
+      const cleanPassword = passwordInput.trim();
+      const deviceSessionId = generateStaffSessionId();
+      const deviceInfo = await collectCurrentDeviceTelemetry().catch(() => undefined);
+
+      // 1. Try Express server verification first
+      try {
+        const res = await fetch('/api/university/department-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: normalizedEmail,
+            password: cleanPassword,
+            sessionId: deviceSessionId,
+            deviceInfo,
+          }),
+        });
+        const payload = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          session?: DepartmentPortalSession;
+          department?: DepartmentPortalAccount;
+          universityBranding?: UniversityBrandingConfig;
+          error?: string;
+        };
+        if (res.ok && payload.ok && payload.session && payload.department) {
+          const branding =
+            payload.universityBranding || universityRegistryRef.current.universityBranding;
+          const deptSess: DepartmentPortalSession = { ...payload.session, source: 'server' };
+          departmentSessionRef.current = deptSess;
+          setDepartmentSession(deptSess);
+          setStaffSession(null);
+          setLoginOverlaySection(null);
+          clearFirebaseAuthError();
+          await loadAndEnterDepartmentWorkspace(payload.department, branding, {
+            preferredTab: 'home',
+            asDepartmentSession: deptSess,
+          });
+          showToast(`Signed in to ${payload.department.departmentName}.`, 'success');
+          return { ok: true };
+        }
+        if (res.status === 403) {
+          return {
+            ok: false,
+            error: payload.error || 'This department portal is currently paused by University Administration.',
+          };
+        }
+      } catch {
+        // Proceed to Firestore / local fallback
+      }
+
+      // 2. Try cross-device Firestore lookup
+      if (isFirestoreConfigured) {
+        const cloudRes = await authenticateDepartmentViaFirestore(normalizedEmail, cleanPassword);
+        if (cloudRes.ok) {
+          const deptSess: DepartmentPortalSession = {
+            token: `cloud-dept-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+            sessionId: deviceSessionId,
+            departmentId: cloudRes.department.id,
+            workspaceId: cloudRes.department.workspaceId,
+            departmentName: cloudRes.department.departmentName,
+            shortCode: cloudRes.department.shortCode,
+            email: cloudRes.department.email,
+            hodName: cloudRes.department.hodName,
+            coordinatorName: cloudRes.department.coordinatorName,
+            credentialVersion: cloudRes.department.credentialVersion,
+            signedInAt: new Date().toISOString(),
+            accessDocId: cloudRes.accessDocId,
+            source: 'cloud',
+          };
+          departmentSessionRef.current = deptSess;
+          setDepartmentSession(deptSess);
+          setStaffSession(null);
+          setLoginOverlaySection(null);
+          clearFirebaseAuthError();
+          await loadAndEnterDepartmentWorkspace(cloudRes.department, cloudRes.universityBranding, {
+            preferredTab: 'home',
+            asDepartmentSession: deptSess,
+          });
+          showToast(`Signed in to ${cloudRes.department.departmentName}.`, 'success');
+          return { ok: true };
+        }
+        if (cloudRes.reason === 'paused' || cloudRes.reason === 'invalid_password') {
+          return { ok: false, error: cloudRes.error };
+        }
+      }
+
+      // 3. Local PBKDF2 fallback (same-device / offline)
+      const localReg = universityRegistryRef.current;
+      const localDept = localReg.departments.find(
+        (d) => normalizeDepartmentEmail(d.email) === normalizedEmail
+      );
+      if (!localDept || !localDept.passwordHash || !localDept.passwordSalt) {
+        return {
+          ok: false,
+          error:
+            'No department portal found for this email. Ask University Administration to verify your assigned credentials.',
+        };
+      }
+      if (!localDept.active) {
+        return {
+          ok: false,
+          error: 'This department portal is currently paused by University Administration.',
+        };
+      }
+      const valid =
+        (await verifyDepartmentPassword(
+          passwordInput,
+          localDept.passwordSalt,
+          localDept.passwordHash
+        )) ||
+        (cleanPassword !== passwordInput &&
+          (await verifyDepartmentPassword(
+            cleanPassword,
+            localDept.passwordSalt,
+            localDept.passwordHash
+          )));
+      if (!valid) {
+        return { ok: false, error: 'Incorrect department email or password.' };
+      }
+
+      const localSess: DepartmentPortalSession = {
+        token: `local-dept-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        sessionId: deviceSessionId,
+        departmentId: localDept.id,
+        workspaceId: localDept.workspaceId,
+        departmentName: localDept.departmentName,
+        shortCode: localDept.shortCode,
+        email: localDept.email,
+        hodName: localDept.hodName,
+        coordinatorName: localDept.coordinatorName,
+        credentialVersion: localDept.credentialVersion,
+        signedInAt: new Date().toISOString(),
+        source: 'local',
+      };
+      departmentSessionRef.current = localSess;
+      setDepartmentSession(localSess);
+      setStaffSession(null);
+      setLoginOverlaySection(null);
+      clearFirebaseAuthError();
+      await loadAndEnterDepartmentWorkspace(localDept, localReg.universityBranding, {
+        preferredTab: 'home',
+        asDepartmentSession: localSess,
+      });
+      showToast(`Signed in to ${localDept.departmentName}.`, 'success');
+      return { ok: true };
+    },
+    [clearFirebaseAuthError, loadAndEnterDepartmentWorkspace, showToast]
+  );
+
+  // Live all-portal device heartbeat (tracks University Admin & Department Portal devices on server)
+  useEffect(() => {
+    if (booting || staffSession || publicParams || verifyParams) return;
+    if (!departmentSession && !firebaseUser && !isLocalAutostart) return;
+
+    let cancelled = false;
+    const sendHeartbeat = async () => {
+      try {
+        const deviceInfo = await collectCurrentDeviceTelemetry();
+        if (cancelled) return;
+        const activeDept = departmentSessionRef.current;
+        if (activeDept?.token && !activeDept.token.startsWith('local-') && !activeDept.token.startsWith('cloud-')) {
+          await fetch('/api/university/device-heartbeat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${activeDept.token}`,
+            },
+            body: JSON.stringify({ deviceInfo }),
+          }).catch(() => {});
+        } else if (!activeDept) {
+          const currentWsId = activeWorkspaceIdRef.current;
+          const activeLabel = isUniversityLevelPortalId(activeDepartmentId)
+            ? 'University Level (Central)'
+            : settingsRef.current.departmentName;
+          await fetch('/api/university/device-heartbeat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-DeptOS-Admin': '1',
+            },
+            body: JSON.stringify({
+              sessionId: universityDeviceSessionIdRef.current,
+              actorId: firebaseUser?.uid || 'uni-admin',
+              actorName:
+                firebaseUser?.displayName ||
+                settingsRef.current.adminName ||
+                'University Administrator',
+              actorEmail: firebaseUser?.email || 'admin@university.edu',
+              portalName: `${universityRegistryRef.current.universityBranding.universityName} — University Portal`,
+              workspaceId: currentWsId,
+              departmentName: activeLabel,
+              signedInAt: adminSessionStartedAtRef.current,
+              deviceInfo,
+            }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Non-blocking heartbeat
+      }
+    };
+
+    void sendHeartbeat();
+    const timer = window.setInterval(() => {
+      void sendHeartbeat();
+    }, 20_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    booting,
+    staffSession,
+    publicParams,
+    verifyParams,
+    departmentSession,
+    firebaseUser,
+    isLocalAutostart,
+    activeDepartmentId,
+  ]);
+
+  const fetchUniversityActiveDevices = useCallback(async () => {
+    if (staffSession) return;
+    try {
+      const activeDept = departmentSessionRef.current;
+      const headers: Record<string, string> = {};
+      let url = '/api/university/active-devices';
+      if (activeDept?.token && !activeDept.token.startsWith('local-') && !activeDept.token.startsWith('cloud-')) {
+        headers.Authorization = `Bearer ${activeDept.token}`;
+      } else if (!activeDept) {
+        headers['X-DeptOS-Admin'] = '1';
+        // When University Admin is inspecting a specific department inside Logs tab, filter devices to that department;
+        // when on University Portal or University Level Central Portal, show ALL university-wide devices!
+        if (activeTab === 'logs' && !isUniversityLevelPortalId(activeDepartmentId)) {
+          const wsId = activeWorkspaceIdRef.current;
+          url = `/api/university/active-devices?workspaceId=${encodeURIComponent(wsId)}&includeUniversity=1`;
+        }
+      } else {
+        return;
+      }
+      const res = await fetch(url, { headers });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        devices?: PortalActiveDevice[];
+        logs?: StaffAuditLogEntry[];
+      };
+      if (Array.isArray(data.devices)) {
+        setUniversityPortalDevices(data.devices);
+      }
+      if (Array.isArray(data.logs)) {
+        setUniversityServerAuditLogs(data.logs);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, [staffSession, activeTab, activeDepartmentId]);
+
+  useEffect(() => {
+    if (booting || staffSession || publicParams || verifyParams) return;
+    if (!departmentSession && !firebaseUser && !isLocalAutostart) return;
+    void fetchUniversityActiveDevices();
+    if (activeTab !== 'logs' && activeTab !== 'university') return;
+    const timer = window.setInterval(() => {
+      void fetchUniversityActiveDevices();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [
+    booting,
+    staffSession,
+    publicParams,
+    verifyParams,
+    departmentSession,
+    firebaseUser,
+    isLocalAutostart,
+    activeTab,
+    fetchUniversityActiveDevices,
+  ]);
+
+  const combinedPortalDevices = useMemo<PortalActiveDevice[]>(() => {
+    const map = new Map<string, PortalActiveDevice>();
+    for (const dev of universityPortalDevices) {
+      map.set(dev.sessionId, dev);
+    }
+    const wsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    for (const stf of activeStaffDevices) {
+      if (!map.has(stf.sessionId)) {
+        map.set(stf.sessionId, staffDeviceToPortalDevice(stf, settings.departmentName, wsId));
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        new Date(b.lastSeenAt || b.signedInAt).getTime() -
+        new Date(a.lastSeenAt || a.signedInAt).getTime()
+    );
+  }, [universityPortalDevices, activeStaffDevices, settings.departmentName, session?.workspaceId]);
+
+  const handleRevokePortalDevice = useCallback(
+    async (device: PortalActiveDevice) => {
+      if (device.portalTier === 'staff') {
+        const match = activeStaffDevices.find((d) => d.sessionId === device.sessionId);
+        if (match) {
+          await handleRevokeStaffDevice(match);
+        }
+        return;
+      }
+      if (device.portalTier === 'department') {
+        try {
+          const res = await fetch(
+            `/api/university/devices/${encodeURIComponent(device.sessionId)}/revoke`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'DeptOS-Admin',
+              },
+              body: JSON.stringify({
+                adminName:
+                  firebaseUser?.displayName || settingsRef.current.adminName || 'University Admin',
+              }),
+            }
+          );
+          if (res.ok) {
+            setUniversityPortalDevices((prev) =>
+              prev.filter((d) => d.sessionId !== device.sessionId)
+            );
+            showToast(
+              `Remotely logged out ${device.departmentName || device.actorName} (${device.deviceLabel}).`,
+              'success'
+            );
+            void fetchUniversityActiveDevices();
+          } else {
+            showToast('Could not remotely log out that department device.', 'warning');
+          }
+        } catch {
+          showToast('Network error while revoking device session.', 'error');
+        }
+      }
+    },
+    [activeStaffDevices, fetchUniversityActiveDevices, firebaseUser?.displayName, handleRevokeStaffDevice, showToast]
+  );
+
+  // Live Department Portal revocation & University Logo refresh polling
+  useEffect(() => {
+    if (!departmentSession) return;
+    let cancelled = false;
+
+    const verifyDeptSession = async () => {
+      const current = departmentSessionRef.current;
+      if (!current || cancelled) return;
+
+      if (current.source === 'server' && current.token && !current.token.startsWith('local-')) {
+        try {
+          const res = await fetch('/api/university/department-session', {
+            headers: { Authorization: `Bearer ${current.token}` },
+          });
+          if (res.status === 401 || res.status === 403) {
+            const body = (await res.json().catch(() => ({}))) as { error?: string };
+            if (!cancelled) {
+              await handleDepartmentSignOut(
+                body.error ||
+                  'University Administration updated your credentials or paused this department portal.'
+              );
+            }
+            return;
+          }
+          if (res.ok) {
+            const payload = (await res.json().catch(() => ({}))) as {
+              universityBranding?: UniversityBrandingConfig;
+            };
+            if (payload.universityBranding && !cancelled) {
+              setSettings((prev) =>
+                applyUniversityBrandingToDepartmentSettings(prev, payload.universityBranding!)
+              );
+            }
+          }
+        } catch {
+          // Network hiccup — retry on next tick
+        }
+      } else if (current.accessDocId && isFirestoreConfigured) {
+        const status = await checkDepartmentSessionViaFirestore(
+          current.accessDocId,
+          current.credentialVersion
+        );
+        if (cancelled) return;
+        if (!status.active && status.reason !== 'unreachable') {
+          const message =
+            status.reason === 'paused'
+              ? 'Your department portal was paused by University Administration.'
+              : status.reason === 'deleted'
+                ? 'This department portal was removed by University Administration.'
+                : 'University Administration updated your department email or password. Sign in with the new credentials.';
+          await handleDepartmentSignOut(message);
+          return;
+        }
+        if (status.universityBranding) {
+          setSettings((prev) =>
+            applyUniversityBrandingToDepartmentSettings(prev, status.universityBranding!)
+          );
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(() => void verifyDeptSession(), 8000);
+    const onFocus = () => void verifyDeptSession();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [departmentSession, handleDepartmentSignOut]);
+
   const handleWorkspaceSignOut = async () => {
     if (staffSession) {
       await handleStaffSignOut();
       return;
     }
+    if (departmentSession) {
+      await handleDepartmentSignOut();
+      return;
+    }
     await firebaseSignOut();
-    setLoginOverlaySection('admin');
+    setLoginOverlaySection('university');
     setLastFirestoreSyncLabel(null);
     setFirestorePermissionError(null);
     showToast('Signed out.', 'info');
@@ -2701,7 +4048,12 @@ export default function App() {
   );
 
   // === CRUD Handlers (Local OrgDB + Live Firebase Firestore) ===
-  const handleAddForm = (form: DeptForm) => {
+  const handleAddForm = (rawForm: DeptForm) => {
+    const form: DeptForm = {
+      ...rawForm,
+      workspaceId: rawForm.workspaceId || session?.workspaceId || PRIMARY_WORKSPACE_ID,
+    };
+    remoteFormWorkspaceMapRef.current.set(form.id, form.workspaceId || PRIMARY_WORKSPACE_ID);
     lastLocalFormEditRef.current.set(form.id, Date.now());
     setForms((prev) => [form, ...prev]);
     setSelectedFormId(form.id);
@@ -2900,7 +4252,11 @@ export default function App() {
       notes: notesText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       verificationCode: getRecordVerificationCode({ id: newId, formId }, settings.refPrefix),
-      certificateStatus: targetForm?.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',
+      certificateStatus:
+        targetForm?.certificateConfig?.enabled &&
+        hasUploadedCertificateTemplate(targetForm.certificateConfig)
+          ? 'Pending'
+          : 'Not Enabled',
     };
     knownRecordIdsRef.current.add(newId);
     setRecords((prev) => [newRec, ...prev]);
@@ -2971,7 +4327,15 @@ export default function App() {
     });
   };
 
-  const handleAddContact = (contact: DeptContact) => {
+  const handleAddContact = (rawContact: DeptContact) => {
+    const contact: DeptContact = {
+      ...rawContact,
+      id: makeWorkspaceScopedDocId(
+        activeWorkspaceIdRef.current,
+        rawContact.id,
+        PRIMARY_WORKSPACE_ID
+      ),
+    };
     const normalizedPhone = normalizePhoneForWhatsApp(contact.whatsapp);
     updateDismissedAutoContactKeys([], [contact.id, normalizedPhone]);
     setContacts((prev) => [contact, ...prev]);
@@ -3051,7 +4415,15 @@ export default function App() {
     }
   }, [records, forms, contacts, session, firebaseUser, reportFirestoreWriteError]);
 
-  const handleAddNote = (note: DeptNote) => {
+  const handleAddNote = (rawNote: DeptNote) => {
+    const note: DeptNote = {
+      ...rawNote,
+      id: makeWorkspaceScopedDocId(
+        activeWorkspaceIdRef.current,
+        rawNote.id,
+        PRIMARY_WORKSPACE_ID
+      ),
+    };
     setNotes((prev) => [note, ...prev]);
     if (isFirestoreConfigured && firebaseUser) {
       saveNoteToFirestore(note, firebaseUser.uid).catch(reportFirestoreWriteError);
@@ -3106,21 +4478,6 @@ export default function App() {
       showToast(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
     }
   };
-
-  // Quick Global Search Matches
-  const quickSearchResults = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
-    if (!q) return { forms: [], records: [], contacts: [] };
-    return {
-      forms: forms.filter((f) => f.title.toLowerCase().includes(q)).slice(0, 3),
-      records: records
-        .filter((r) => Object.values(r.data).join(' ').toLowerCase().includes(q))
-        .slice(0, 4),
-      contacts: contacts
-        .filter((c) => `${c.name} ${c.role}`.toLowerCase().includes(q))
-        .slice(0, 3),
-    };
-  }, [globalSearch, forms, records, contacts]);
 
   // === Boot Loader ===
   if (booting) {
@@ -3501,7 +4858,11 @@ export default function App() {
           );
 
         let certNote = '';
-        if (publicForm.certificateConfig?.enabled && publicForm.certificateConfig?.autoSendOnSubmit) {
+        if (
+          publicForm.certificateConfig?.enabled &&
+          publicForm.certificateConfig?.autoSendOnSubmit &&
+          hasUploadedCertificateTemplate(publicForm.certificateConfig)
+        ) {
           const dispatchRes = await dispatchParticipantCertificate({
             form: publicForm,
             record: createdRecord,
@@ -3876,7 +5237,8 @@ export default function App() {
                       )}
 
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                        {publicForm.certificateConfig?.enabled && (
+                        {publicForm.certificateConfig?.enabled &&
+                          hasUploadedCertificateTemplate(publicForm.certificateConfig) && (
                           <>
                             <button
                               type="button"
@@ -4228,9 +5590,11 @@ export default function App() {
     );
   }
 
-  // === Protected Admin & Delegated Staff Login Gate (Same Login Page, Two Sections) ===
+  // === Protected 3-Tier Login Gate (University Admin | Department Portal | Delegated Staff) ===
   const showLoginGate =
-    !staffSession && ((!firebaseUser && !isLocalAutostart) || loginOverlaySection !== null);
+    !staffSession &&
+    !departmentSession &&
+    ((!firebaseUser && !isLocalAutostart) || loginOverlaySection !== null);
 
   if (showLoginGate) {
     return (
@@ -4241,17 +5605,41 @@ export default function App() {
           universityLogoUrl={universityLogoUrl}
           isSigningIn={isFirebaseSigningIn || isSigningIn}
           authError={firebaseAuthError}
-          initialSection={loginOverlaySection || 'admin'}
+          initialSection={loginOverlaySection || 'university'}
+          departmentNotice={departmentForcedLogoutNotice}
+          onClearDepartmentNotice={() => setDepartmentForcedLogoutNotice(null)}
           staffNotice={staffForcedLogoutNotice}
           onClearStaffNotice={() => setStaffForcedLogoutNotice(null)}
           onLogin={async (emailVal, passVal) => {
             if (isLocalAutostart && loginOverlaySection !== null) {
+              // In local autostart preview, first check if the entered email belongs to a Department Portal
+              const deptAttempt = await handleDepartmentLogin(emailVal, passVal);
+              if (deptAttempt.ok) return;
+              if (deptAttempt.error && /paused/i.test(deptAttempt.error)) {
+                throw new Error(deptAttempt.error);
+              }
+              setLoginOverlaySection(null);
+              setActiveTab('university');
+              return;
+            }
+            const signedInAsUni = await handleEmailPasswordLogin(emailVal, passVal);
+            if (signedInAsUni) {
               setLoginOverlaySection(null);
               return;
             }
-            await handleEmailPasswordLogin(emailVal, passVal);
-            setLoginOverlaySection(null);
+            // Smart fallback: if the email/password belongs to a University-created Department Portal,
+            // open that exact Department Portal automatically even from the default login tab!
+            const deptAttempt = await handleDepartmentLogin(emailVal, passVal);
+            if (deptAttempt.ok) {
+              clearFirebaseAuthError();
+              return;
+            }
+            if (deptAttempt.error && /paused/i.test(deptAttempt.error)) {
+              clearFirebaseAuthError();
+              throw new Error(deptAttempt.error);
+            }
           }}
+          onDepartmentLogin={handleDepartmentLogin}
           onStaffLogin={handleStaffLogin}
           onClearError={clearFirebaseAuthError}
         />
@@ -4260,6 +5648,21 @@ export default function App() {
   }
 
   const isStaffPortal = Boolean(staffSession);
+  const isDepartmentPortal = !isStaffPortal && Boolean(departmentSession);
+  const isUniversityAdmin = !isStaffPortal && !isDepartmentPortal;
+  const activeWorkspaceUserDisplay = isDepartmentPortal && departmentSession
+    ? {
+        displayName: departmentSession.coordinatorName || departmentSession.departmentName,
+        email: departmentSession.email,
+        photoURL: null as string | null,
+      }
+    : firebaseUser
+      ? {
+          displayName: firebaseUser.displayName,
+          email: firebaseUser.email,
+          photoURL: firebaseUser.photoURL,
+        }
+      : null;
   const activeStaffRoleDef = staffSession ? STAFF_ROLE_DEFINITIONS[staffSession.role] : null;
   const staffScopedForms = staffSession
     ? forms.filter((f) => canStaffAccessForm(staffSession.assignedFormIds, f.id))
@@ -4430,7 +5833,11 @@ export default function App() {
                 </button>
               ) : (
                 <p className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-slate-400">
-                  {isStaffPortal ? 'Assigned Portal' : 'Workspace'}
+                  {isStaffPortal
+                    ? 'Assigned Portal'
+                    : isUniversityAdmin
+                      ? 'University & Dept'
+                      : 'Department Portal'}
                 </p>
               )}
 
@@ -4572,8 +5979,10 @@ export default function App() {
         {/* Main Column */}
         <div className="flex-1 flex flex-col min-w-0 desktop-main-column">
           {/* Sticky Brand-Tinted Banner Header (3-zone single-row contract) */}
-          <header className="sticky top-0 z-30 pt-safe bg-brand-header-banner">
-            <div className="desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[60px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
+          <header
+            className={`sticky top-0 ${searchOpen ? 'z-40' : 'z-30'} pt-safe bg-brand-header-banner`}
+          >
+            <div className="relative desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[60px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
               {/* Zone 1: Clean Page Title + Department / Staff Role Subtitle */}
               <div className="flex items-center gap-3 min-w-0">
                 <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
@@ -4597,13 +6006,20 @@ export default function App() {
                       <span>
                         {staffSession.name} · {activeStaffRoleDef?.label}
                       </span>
+                    ) : isUniversityAdmin && activeTab === 'university' ? (
+                      <span>
+                        University Super Administration · {universityRegistry.departments.length}{' '}
+                        {universityRegistry.departments.length === 1 ? 'Department' : 'Departments'}
+                      </span>
                     ) : (
                       <>
                         <span className="header-brand-compact-text">
                           {appShortName} · {settings.departmentName}
                         </span>
                         <span className="header-brand-desktop-text">
-                          {settings.departmentName}
+                          {isDepartmentPortal && departmentSession
+                            ? `${settings.departmentName} · Department Portal`
+                            : settings.departmentName}
                         </span>
                       </>
                     )}
@@ -4611,26 +6027,52 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Zone 2: Frosted Global Quick Search (Admin Only) */}
+              {/* Zone 2: Live Inline Header Search Bar + Anchored Results Dropdown (No Separate Modal) */}
               {!isStaffPortal && (
-                <div className="flex-1 max-w-md hidden md:block">
-                  <button
-                    type="button"
-                    onClick={() => setSearchOpen(true)}
-                    className="group w-full h-10 px-3.5 rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white hover:border-[var(--brand-primary)]/45 shadow-[0_1px_2px_rgba(15,23,42,0.04)] text-[13px] text-slate-500 hover:text-slate-700 flex items-center justify-between gap-3 text-left transition-all duration-150"
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Search className="w-4 h-4 text-[var(--brand-primary)]/75 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
-                      <span className="truncate">Search forms, participants, or contacts…</span>
-                    </span>
-                    <kbd className="font-mono-tabular text-[11px] font-medium text-slate-400 shrink-0 whitespace-nowrap">
-                      {searchShortcutLabel}
-                    </kbd>
-                  </button>
-                </div>
+                <InlineHeaderSearch
+                  open={searchOpen}
+                  onOpenChange={setSearchOpen}
+                  query={globalSearch}
+                  onQueryChange={setGlobalSearch}
+                  shortcutLabel={searchShortcutLabel}
+                  workspaceId={activeWorkspaceId}
+                  portalLabel={settings.departmentName}
+                  forms={forms}
+                  records={records}
+                  contacts={contacts}
+                  notes={notes}
+                  departments={isUniversityAdmin ? universityRegistry.departments : []}
+                  isUniversityAdmin={isUniversityAdmin}
+                  onSelectForm={(formId, targetTab = 'forms') => {
+                    setSelectedFormId(formId);
+                    navigateTab(targetTab);
+                  }}
+                  onSelectRecord={(rec) => {
+                    setSelectedFormId(rec.formId);
+                    navigateTab('records');
+                  }}
+                  onSelectContact={() => {
+                    setToolsSubTab('contacts');
+                    navigateTab('tools');
+                  }}
+                  onSelectNote={() => {
+                    setToolsSubTab('notes');
+                    navigateTab('tools');
+                  }}
+                  onSelectDepartment={(dept) => {
+                    void handleOpenDepartmentPortal(dept.id, 'home');
+                  }}
+                  onNavigateTab={navigateTab}
+                  onOpenQrScanner={() => {
+                    setToolsSubTab('qr-scanner');
+                    navigateTab('tools');
+                  }}
+                  onOpenFileImporter={isStaffPortal ? undefined : () => setFileImporterOpen(true)}
+                  onToast={showToast}
+                />
               )}
 
-              {/* Zone 3: Primary Action (Admin: Search + Scan QR; Staff: Close Portal) */}
+              {/* Zone 3: Primary Action (Admin: Mobile Search + Scan QR; Staff: Close Portal) */}
               <div className="flex items-center gap-2 shrink-0">
                 {isStaffPortal ? (
                   <button
@@ -4646,11 +6088,12 @@ export default function App() {
                   <>
                     <button
                       type="button"
+                      data-testid="header-search-icon-btn"
                       onClick={() => setSearchOpen(true)}
                       aria-label="Open quick search"
-                      className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/85 hover:bg-white text-slate-700 shadow-2xs transition-colors"
+                      className="sm:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/90 hover:bg-white text-slate-700 shadow-2xs transition-colors"
                     >
-                      <Search className="w-4 h-4" />
+                      <Search className="w-4 h-4 text-[var(--brand-primary)]" />
                     </button>
 
                     <button
@@ -4739,8 +6182,68 @@ export default function App() {
               </div>
             )}
 
+            {/* University Super Admin Active Portal Context Switcher (University Level OR any Department Portal) */}
+            {isUniversityAdmin && activeTab !== 'university' && (
+              <div
+                data-testid="uni-active-dept-bar"
+                className="mb-5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    University Admin
+                  </span>
+                  <span className="text-slate-300 hidden sm:inline">·</span>
+                  <label htmlFor="uni-dept-switcher-select" className="text-xs font-medium text-slate-600 shrink-0">
+                    Active Portal:
+                  </label>
+                  <select
+                    id="uni-dept-switcher-select"
+                    data-testid="uni-dept-switcher"
+                    value={activeDepartmentId}
+                    onChange={(e) => {
+                      const nextPortalId = e.target.value;
+                      const target = isUniversityLevelPortalId(nextPortalId)
+                        ? createUniversityLevelPortalDescriptor(universityRegistry.universityBranding)
+                        : universityRegistry.departments.find((d) => d.id === nextPortalId);
+                      if (target) {
+                        void loadAndEnterDepartmentWorkspace(
+                          target,
+                          universityRegistry.universityBranding,
+                          { preferredTab: activeTab }
+                        );
+                      }
+                    }}
+                    className="min-h-[34px] max-w-[360px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                  >
+                    <optgroup label="University Level (All-University)">
+                      <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
+                        University Level — {universityRegistry.universityBranding.universityShortName || 'Central'} (Central Portal)
+                      </option>
+                    </optgroup>
+                    <optgroup label="Department Portals">
+                      {universityRegistry.departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.departmentName} ({d.shortCode})
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  data-testid="return-to-university-btn"
+                  onClick={() => navigateTab('university')}
+                  className="min-h-[34px] px-3 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  University Portal
+                </button>
+              </div>
+            )}
+
             <div
-              key={activeTab}
+              key={`${activeWorkspaceId}:${activeTab}`}
               className={
                 swipeDir > 0
                   ? 'animate-page-slide-next'
@@ -4750,6 +6253,27 @@ export default function App() {
               }
             >
               <Suspense fallback={<ViewLoadingFallback />}>
+              {isUniversityAdmin && activeTab === 'university' && (
+                <UniversityAdminView
+                  registry={universityRegistry}
+                  activeDepartmentId={activeDepartmentId}
+                  workspaceStats={workspaceStatsMap}
+                  portalDevices={combinedPortalDevices}
+                  universityAdminEmail={firebaseUser?.email || null}
+                  isSyncingCloud={isSyncingFirestore}
+                  onCreateDepartment={handleCreateDepartmentPortal}
+                  onUpdateDepartment={handleUpdateDepartmentPortal}
+                  onToggleDepartmentActive={handleToggleDepartmentActive}
+                  onRevokeDepartmentSessions={handleRevokeDepartmentSessions}
+                  onDeleteDepartment={handleDeleteDepartmentPortal}
+                  onOpenDepartmentPortal={handleOpenDepartmentPortal}
+                  onUpdateUniversityBranding={handleUpdateUniversityBranding}
+                  onOpenDepartmentLoginPreview={() => setLoginOverlaySection('department')}
+                  onOpenLogs={() => navigateTab('logs')}
+                  onToast={showToast}
+                />
+              )}
+
               {!isStaffPortal && activeTab === 'home' && (
                 <HomeView
                   forms={forms}
@@ -4758,15 +6282,7 @@ export default function App() {
                   notes={notes}
                   settings={settings}
                   role="Admin"
-                  workspaceUser={
-                    firebaseUser
-                      ? {
-                          displayName: firebaseUser.displayName,
-                          email: firebaseUser.email,
-                          photoURL: firebaseUser.photoURL,
-                        }
-                      : null
-                  }
+                  workspaceUser={activeWorkspaceUserDisplay}
                   isSyncingCloud={isSyncingFirestore}
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onSignOut={handleWorkspaceSignOut}
@@ -4925,26 +6441,46 @@ export default function App() {
 
               {!isStaffPortal && activeTab === 'logs' && (
                 <LogsView
-                  logs={combinedStaffAuditLogs}
                   activeStaffDevices={activeStaffDevices}
-                  staffAccounts={staffAccounts}
-                  adminName={
-                    settings.adminName?.trim() ||
-                    firebaseUser?.displayName ||
-                    'Department Administrator'
+                  portalDevices={combinedPortalDevices}
+                  portalScopeLabel={
+                    isUniversityAdmin && isUniversityLevelPortalId(activeDepartmentId)
+                      ? 'All University & Department Portals'
+                      : settings.departmentName
                   }
-                  adminEmail={firebaseUser?.email || null}
-                  sessionStartedAt={adminSessionStartedAtRef.current}
-                  isRefreshingLogs={isRefreshingAuditLogs}
-                  isRefreshingDevices={isRefreshingDevices}
-                  onRefreshAll={() => {
+                  isUniversityAdmin={isUniversityAdmin}
+                  isRefreshingDevices={isRefreshingDevices || isRefreshingAuditLogs}
+                  staffAuditLogs={combinedStaffAuditLogs}
+                  staffAccounts={staffAccounts}
+                  currentUser={{
+                    displayName:
+                      settings.adminName?.trim() ||
+                      activeWorkspaceUserDisplay?.displayName ||
+                      (isUniversityAdmin ? 'University Administrator' : 'Department Administrator'),
+                    email: activeWorkspaceUserDisplay?.email || null,
+                    roleLabel: isUniversityAdmin
+                      ? 'University Super Admin'
+                      : 'Department Portal Admin',
+                    signedInAt:
+                      departmentSession?.signedInAt || adminSessionStartedAtRef.current,
+                    portalTier: isUniversityAdmin ? 'university' : 'department',
+                    sessionId:
+                      departmentSession?.sessionId || universityDeviceSessionIdRef.current,
+                    workspaceId: activeWorkspaceId,
+                    departmentName: isUniversityLevelPortalId(activeDepartmentId)
+                      ? 'University Level (Central)'
+                      : settings.departmentName,
+                  }}
+                  departmentName={settings.departmentName}
+                  onRefreshDevices={() => {
                     void handleRefreshStaffDevices();
                     void handleRefreshAuditLogs();
+                    void fetchUniversityActiveDevices();
                   }}
                   onRevokeDevice={handleRevokeStaffDevice}
-                  onRevokeAllDevicesForAccount={handleRevokeAllStaffDevices}
+                  onRevokePortalDevice={handleRevokePortalDevice}
                   onClearLogs={handleClearAuditLogs}
-                  onOpenSettings={() => navigateTab('settings')}
+                  onOpenStaffSettings={() => navigateTab('settings')}
                   onToast={showToast}
                 />
               )}
@@ -4958,12 +6494,15 @@ export default function App() {
                   isRefreshingDevices={isRefreshingDevices}
                   staffAuditLogs={combinedStaffAuditLogs}
                   workspaceUser={
-                    firebaseUser
+                    activeWorkspaceUserDisplay
                       ? {
-                          displayName: firebaseUser.displayName,
-                          email: firebaseUser.email,
+                          displayName: activeWorkspaceUserDisplay.displayName,
+                          email: activeWorkspaceUserDisplay.email,
                         }
                       : null
+                  }
+                  isDepartmentPortalManaged={
+                    isDepartmentPortal && Boolean(settings.universityBrandingLocked)
                   }
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onUpdateSettings={handleUpdateSettings}
@@ -5036,125 +6575,6 @@ export default function App() {
             </div>
           </div>
         </nav>
-
-        {/* Quick Global Search Modal (Mobile Bottom Sheet / Desktop Dialog) */}
-        {searchOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-end sm:items-start justify-center bg-slate-900/45 backdrop-blur-[2px] p-0 sm:p-4 sm:pt-16"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Quick workspace search"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setSearchOpen(false);
-                setGlobalSearch('');
-              }
-            }}
-          >
-            <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden animate-sheet-up pb-safe">
-              <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-100">
-                <Search className="w-4 h-4 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  autoFocus
-                  value={globalSearch}
-                  onChange={(e) => setGlobalSearch(e.target.value)}
-                  placeholder="Search forms, participant records, or contacts…"
-                  className="flex-1 text-sm text-slate-900 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchOpen(false);
-                    setGlobalSearch('');
-                  }}
-                  aria-label="Close quick search"
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="max-h-80 overflow-y-auto p-3 space-y-3 text-xs">
-                {!globalSearch.trim() ? (
-                  <p className="text-slate-400 text-center py-6">
-                    Type a form title, participant ID, or contact name to jump straight there.
-                  </p>
-                ) : (
-                  <>
-                    {quickSearchResults.forms.length > 0 && (
-                      <div>
-                        <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Forms</p>
-                        {quickSearchResults.forms.map((f) => (
-                          <button
-                            key={f.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedFormId(f.id);
-                              navigateTab('forms');
-                              setSearchOpen(false);
-                            }}
-                            className="w-full px-3 py-2 rounded-lg hover:bg-slate-50 text-left font-medium text-slate-900"
-                          >
-                            {f.title}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {quickSearchResults.records.length > 0 && (
-                      <div>
-                        <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Records</p>
-                        {quickSearchResults.records.map((r) => (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedFormId(r.formId);
-                              navigateTab('records');
-                              setSearchOpen(false);
-                            }}
-                            className="w-full px-3 py-2 rounded-lg hover:bg-slate-50 text-left flex justify-between"
-                          >
-                            <span className="font-medium text-slate-900">
-                              {r.data.fullName || Object.values(r.data)[0]}
-                            </span>
-                            <span className="font-mono-tabular text-slate-500">
-                              {r.data.regNo || r.status}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {quickSearchResults.contacts.length > 0 && (
-                      <div>
-                        <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Contacts</p>
-                        {quickSearchResults.contacts.map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => {
-                              setToolsSubTab('contacts');
-                              navigateTab('tools');
-                              setSearchOpen(false);
-                            }}
-                            className="w-full px-3 py-2 rounded-lg hover:bg-slate-50 text-left"
-                          >
-                            <span className="font-medium text-slate-900">{c.name}</span>
-                            <span className="text-slate-500 ml-2">{c.role}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {quickSearchResults.forms.length === 0 &&
-                      quickSearchResults.records.length === 0 &&
-                      quickSearchResults.contacts.length === 0 && (
-                        <p className="text-slate-400 text-center py-6">No matching results found.</p>
-                      )}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Export Bottom Sheet (lazy-mounted only when opened) */}
         {exportForm !== null && (

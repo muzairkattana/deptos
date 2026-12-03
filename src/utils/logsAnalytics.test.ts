@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildAuditLogsCsv,
+  computePortalLogsSummary,
   computeSystemLogsSummary,
   extractLogDeviceMeta,
   filterActiveDevices,
+  filterPortalActiveDevices,
+  staffDeviceToPortalDevice,
 } from './logsAnalytics.ts';
-import type { StaffActiveDevice, StaffAuditLogEntry, StaffDeviceTelemetry } from '../types.ts';
+import type { PortalActiveDevice, StaffActiveDevice, StaffAuditLogEntry, StaffDeviceTelemetry } from '../types.ts';
 
 const sampleAdminDevice: StaffDeviceTelemetry = {
   deviceLabel: 'Windows PC',
@@ -168,3 +171,54 @@ test('extractLogDeviceMeta extracts structured telemetry and buildAuditLogsCsv g
   assert.ok(lines[1].includes('Remote Logout'));
   assert.ok(lines[1].includes('182.185.44.12'));
 });
+
+test('computePortalLogsSummary and filterPortalActiveDevices handle university, department, and staff tiers', () => {
+  const portalDevices: PortalActiveDevice[] = [
+    {
+      ...sampleAdminDevice,
+      sessionId: 'uni_1',
+      portalTier: 'university',
+      actorId: 'uni-admin',
+      actorName: 'Dr. Vice Chancellor',
+      actorIdentifier: 'vc@uetm.edu.pk',
+      roleLabel: 'University Super Admin',
+      portalName: 'UETM University Portal',
+      departmentName: 'University Level',
+      signedInAt: '2026-12-02T08:50:00.000Z',
+      lastSeenAt: '2026-12-02T09:15:00.000Z',
+      status: 'online',
+      source: 'server',
+    },
+    {
+      ...sampleAdminDevice,
+      sessionId: 'dept_se_1',
+      portalTier: 'department',
+      actorId: 'dept-se',
+      actorName: 'Engr. Bilal',
+      actorIdentifier: 'se@uetm.edu.pk',
+      roleLabel: 'Department Portal Admin',
+      portalName: 'Software Engineering Portal',
+      departmentId: 'dept-se',
+      departmentName: 'Department of Software Engineering',
+      workspaceId: 'ws-dept-se',
+      signedInAt: '2026-12-02T08:55:00.000Z',
+      lastSeenAt: '2026-12-02T09:14:00.000Z',
+      status: 'online',
+      source: 'server',
+      canRevoke: true,
+    },
+    staffDeviceToPortalDevice(sampleDevices[0], 'Department of Computer Science', 'ws-primary'),
+  ];
+
+  const summary = computePortalLogsSummary(portalDevices, sampleLogs);
+  assert.equal(summary.totalActiveDevices, 3);
+  assert.equal(summary.universityDevicesOnline, 1);
+  assert.equal(summary.departmentDevicesOnline, 1);
+  assert.equal(summary.staffDevicesOnline, 1);
+  assert.equal(summary.uniqueActivePortals, 3);
+
+  assert.equal(filterPortalActiveDevices(portalDevices, { tier: 'department' }).length, 1);
+  assert.equal(filterPortalActiveDevices(portalDevices, { search: 'Software Engineering' }).length, 1);
+  assert.equal(filterPortalActiveDevices(portalDevices, { tier: 'university' }).length, 1);
+});
+

@@ -1,0 +1,468 @@
+import type {
+  DepartmentPortalAccount,
+  DeptSettings,
+  UniversityBrandingConfig,
+  UniversityRegistryState,
+} from '../types';
+
+export const DEPT_ACCESS_DOC_PREFIX = 'deptacc_';
+export const UNIVERSITY_MASTER_CONFIG_ID = 'university_master';
+export const UNIVERSITY_REGISTRY_STORAGE_KEY = 'deptos_university_registry_v1';
+export const PRIMARY_DEPARTMENT_ID = 'dept-primary-cs';
+export const PRIMARY_DEPT_WORKSPACE_ID = 'ws-primary';
+export const UNIVERSITY_LEVEL_PORTAL_ID = 'uni-central';
+export const UNIVERSITY_LEVEL_WORKSPACE_ID = 'ws-university-central';
+
+const PBKDF2_ITERATIONS = 60_000;
+
+export function isUniversityLevelPortalId(id: string | null | undefined): boolean {
+  return id === UNIVERSITY_LEVEL_PORTAL_ID;
+}
+
+export function createUniversityLevelPortalDescriptor(
+  branding: UniversityBrandingConfig
+): DepartmentPortalAccount {
+  const short = String(branding.universityShortName || 'UNIV')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 6) || 'UNIV';
+  const year = new Date().getFullYear();
+  return {
+    id: UNIVERSITY_LEVEL_PORTAL_ID,
+    workspaceId: UNIVERSITY_LEVEL_WORKSPACE_ID,
+    departmentName: `${branding.universityName || 'University'} — Central Portal`,
+    shortCode: short,
+    refPrefix: `${short}-CENTRAL/${year}`,
+    hodName: 'Vice Chancellor / Registrar Office',
+    coordinatorName: 'University Administration',
+    email: '',
+    passwordHash: '',
+    passwordSalt: '',
+    credentialVersion: 1,
+    active: true,
+    logoDataUrl: branding.universityLogoDataUrl || '',
+    allowCustomDepartmentLogo: false,
+    isPrimary: false,
+    createdAt: branding.updatedAt || new Date().toISOString(),
+    updatedAt: branding.updatedAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Computes the Firestore /workspaceConfig/{configId} document ID for an isolated portal workspace.
+ * Legacy primary workspace keeps `'primary'` for full backward compatibility.
+ */
+export function getWorkspaceConfigDocId(
+  workspaceId: string,
+  primaryWorkspaceId = PRIMARY_DEPT_WORKSPACE_ID
+): string {
+  const clean = String(workspaceId || '').trim();
+  if (!clean || clean === primaryWorkspaceId) return 'primary';
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'primary';
+}
+
+/**
+ * Strict workspace isolation filter for forms loaded from shared collections (e.g. /publicForms).
+ * Forms without an explicit `workspaceId` belong strictly to the primary workspace (legacy compat).
+ */
+export function filterItemsByWorkspaceId<T extends { workspaceId?: string }>(
+  items: T[],
+  activeWorkspaceId: string,
+  primaryWorkspaceId = PRIMARY_DEPT_WORKSPACE_ID
+): T[] {
+  const target = String(activeWorkspaceId || primaryWorkspaceId).trim();
+  return items.filter((item) => {
+    const itemWs = String(item.workspaceId || '').trim();
+    if (!itemWs) {
+      return target === primaryWorkspaceId;
+    }
+    return itemWs === target;
+  });
+}
+
+/**
+ * Strict workspace isolation filter for records: only records belonging to forms
+ * owned by the currently active portal workspace are visible.
+ */
+export function filterRecordsByWorkspaceForms<T extends { formId: string }>(
+  records: T[],
+  workspaceFormIds: Set<string> | string[]
+): T[] {
+  const allowed = workspaceFormIds instanceof Set ? workspaceFormIds : new Set(workspaceFormIds);
+  if (allowed.size === 0) return [];
+  return records.filter((r) => allowed.has(r.formId));
+}
+
+const WS_SCOPED_ID_PREFIX = 'wsp_';
+
+/**
+ * Encodes a workspace-scoped document ID (valid under ^[a-zA-Z0-9_-]+$) for collections
+ * such as /contacts and /notes that do not carry a top-level workspaceId field in Firestore rules.
+ */
+export function makeWorkspaceScopedDocId(
+  workspaceId: string,
+  rawId: string,
+  primaryWorkspaceId = PRIMARY_DEPT_WORKSPACE_ID
+): string {
+  const cleanRaw = String(rawId || '').trim();
+  const cleanWs = String(workspaceId || primaryWorkspaceId).trim();
+  if (cleanWs === primaryWorkspaceId) {
+    return cleanRaw;
+  }
+  const safeWs = cleanWs.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 48) || 'ws';
+  const prefix = `${WS_SCOPED_ID_PREFIX}${safeWs}__`;
+  if (cleanRaw.startsWith(prefix)) return cleanRaw;
+  return `${prefix}${cleanRaw}`.slice(0, 120);
+}
+
+/**
+ * Checks whether a contact or note ID belongs strictly to the active portal workspace.
+ * Unprefixed legacy IDs belong strictly to the primary workspace.
+ */
+export function belongsToWorkspaceScopedId(
+  docId: string,
+  activeWorkspaceId: string,
+  primaryWorkspaceId = PRIMARY_DEPT_WORKSPACE_ID
+): boolean {
+  const id = String(docId || '').trim();
+  const target = String(activeWorkspaceId || primaryWorkspaceId).trim();
+  if (!id.startsWith(WS_SCOPED_ID_PREFIX)) {
+    return target === primaryWorkspaceId;
+  }
+  const safeWs = target.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 48) || 'ws';
+  return id.startsWith(`${WS_SCOPED_ID_PREFIX}${safeWs}__`);
+}
+
+export function normalizeDepartmentEmail(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 254);
+}
+
+export function isValidDepartmentEmail(email: string): boolean {
+  const normalized = normalizeDepartmentEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized);
+}
+
+export function buildDepartmentShortCode(departmentName: string): string {
+  const cleaned = String(departmentName || '')
+    .replace(/\b(department|of|and|the|faculty|school|institute)\b/gi, ' ')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim();
+  if (!cleaned) return 'DEPT';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 1) {
+    return words[0].slice(0, 4).toUpperCase();
+  }
+  return words
+    .slice(0, 4)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+}
+
+export function buildDepartmentRefPrefix(universityShortName: string, shortCode: string): string {
+  const uni = String(universityShortName || 'UNIV')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 6);
+  const dept = String(shortCode || 'DEPT')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 6);
+  const year = new Date().getFullYear();
+  return `${uni || 'UNIV'}-${dept || 'DEPT'}/${year}`;
+}
+
+export function buildDepartmentWorkspaceId(shortCode: string): string {
+  const slug = String(shortCode || 'dept')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 12);
+  const suffix = Math.random().toString(36).slice(2, 7);
+  return `ws-dept-${slug || 'unit'}-${suffix}`;
+}
+
+export function generateDepartmentPasswordSalt(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(input));
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Deterministic Firestore document ID for a department portal login email:
+ * `deptacc_<sha256(normalizedEmail).slice(0, 32)>`
+ */
+export async function computeDepartmentAccessDocId(email: string): Promise<string> {
+  const normalized = normalizeDepartmentEmail(email);
+  const hash = await sha256Hex(`deptos-dept-email:${normalized}`);
+  return `${DEPT_ACCESS_DOC_PREFIX}${hash.slice(0, 32)}`;
+}
+
+/**
+ * Cryptographic PBKDF2-SHA256 password hashing compatible across browser Web Crypto and Node 20+.
+ */
+export async function hashDepartmentPassword(password: string, saltHex: string): Promise<string> {
+  const secret = String(password || '');
+  const salt = String(saltHex || '');
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Web Crypto Subtle API is unavailable for password hashing.');
+  }
+  const enc = new TextEncoder();
+  const keyMaterial = await subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: enc.encode(salt),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function verifyDepartmentPassword(
+  candidatePassword: string,
+  saltHex: string,
+  expectedHashHex: string
+): Promise<boolean> {
+  if (!candidatePassword || !saltHex || !expectedHashHex) return false;
+  try {
+    const derived = await hashDepartmentPassword(candidatePassword, saltHex);
+    if (derived.length !== expectedHashHex.length) return false;
+    let diff = 0;
+    for (let i = 0; i < derived.length; i += 1) {
+      diff |= derived.charCodeAt(i) ^ expectedHashHex.charCodeAt(i);
+    }
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function createDefaultUniversityRegistry(baseSettings: DeptSettings): UniversityRegistryState {
+  const now = new Date().toISOString();
+  const universityBranding: UniversityBrandingConfig = {
+    universityName:
+      baseSettings.universityName?.trim() || 'University of Engineering and Technology Mardan',
+    universityShortName: baseSettings.universityShortName?.trim() || 'UETM',
+    tagline: baseSettings.tagline?.trim() || 'Academic Excellence · Research · Innovation',
+    address: baseSettings.address?.trim() || 'Charsadda Road, Mardan, Khyber Pakhtunkhwa',
+    universityLogoDataUrl: baseSettings.universityLogoDataUrl || '',
+    accentColor: baseSettings.accentColor || '#1B3B8C',
+    lockBrandingForDepartments: true,
+    updatedAt: now,
+  };
+
+  const deptName = baseSettings.departmentName?.trim() || 'Department of Computer Science';
+  const shortCode = buildDepartmentShortCode(deptName);
+
+  const primaryDept: DepartmentPortalAccount = {
+    id: PRIMARY_DEPARTMENT_ID,
+    workspaceId: PRIMARY_DEPT_WORKSPACE_ID,
+    departmentName: deptName,
+    shortCode,
+    refPrefix: baseSettings.refPrefix?.trim() || buildDepartmentRefPrefix(universityBranding.universityShortName || 'UETM', shortCode),
+    hodName: baseSettings.hodName?.trim() || 'Head of Department',
+    coordinatorName: baseSettings.adminName?.trim() || 'Department Coordinator',
+    email: '',
+    passwordHash: '',
+    passwordSalt: '',
+    credentialVersion: 1,
+    active: true,
+    logoDataUrl: baseSettings.logoDataUrl || '',
+    allowCustomDepartmentLogo: true,
+    isPrimary: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return {
+    universityBranding,
+    departments: [primaryDept],
+    updatedAt: now,
+  };
+}
+
+/**
+ * Applies the official University Logo, Name, Tagline, and Address configured by
+ * University Administration onto a Department Portal's settings so every printed
+ * PDF report, attendance sheet, verification pass, and certificate carries the
+ * official university identity.
+ */
+export function applyUniversityBrandingToDepartmentSettings(
+  deptSettings: DeptSettings,
+  uniBranding: UniversityBrandingConfig,
+  department?: Partial<DepartmentPortalAccount>
+): DeptSettings {
+  const next: DeptSettings = {
+    ...deptSettings,
+    universityName: uniBranding.universityName || deptSettings.universityName,
+    universityShortName: uniBranding.universityShortName || deptSettings.universityShortName,
+    tagline: uniBranding.tagline || deptSettings.tagline,
+    address: uniBranding.address || deptSettings.address,
+    universityLogoDataUrl: uniBranding.universityLogoDataUrl || deptSettings.universityLogoDataUrl,
+    universityBrandingLocked: Boolean(uniBranding.lockBrandingForDepartments),
+  };
+
+  if (uniBranding.lockBrandingForDepartments && uniBranding.accentColor) {
+    next.accentColor = uniBranding.accentColor;
+  }
+
+  if (department) {
+    if (department.id) next.departmentId = department.id;
+    if (department.departmentName) next.departmentName = department.departmentName;
+    if (department.refPrefix) next.refPrefix = department.refPrefix;
+    if (department.hodName) next.hodName = department.hodName;
+    if (department.coordinatorName) next.adminName = department.coordinatorName;
+    if (department.logoDataUrl) {
+      next.logoDataUrl = department.logoDataUrl;
+    } else if (!next.logoDataUrl && uniBranding.universityLogoDataUrl) {
+      next.logoDataUrl = uniBranding.universityLogoDataUrl;
+    }
+  }
+
+  return next;
+}
+
+export interface DepartmentWorkspaceStats {
+  workspaceId: string;
+  formsCount: number;
+  activeFormsCount: number;
+  recordsCount: number;
+  verifiedRecordsCount: number;
+  staffCount: number;
+}
+
+export interface UniversityAnalyticsSummary {
+  totalDepartments: number;
+  activeDepartments: number;
+  pausedDepartments: number;
+  configuredPortals: number;
+  totalForms: number;
+  totalRecords: number;
+  totalVerifiedRecords: number;
+}
+
+export function computeUniversityAnalytics(
+  departments: DepartmentPortalAccount[],
+  statsByWorkspace: Record<string, DepartmentWorkspaceStats>,
+  includeUniversityCentralWorkspace = false
+): UniversityAnalyticsSummary {
+  let activeDepartments = 0;
+  let pausedDepartments = 0;
+  let configuredPortals = 0;
+  let totalForms = 0;
+  let totalRecords = 0;
+  let totalVerifiedRecords = 0;
+
+  for (const dept of departments) {
+    if (dept.active) activeDepartments += 1;
+    else pausedDepartments += 1;
+    if (dept.email && dept.passwordHash) configuredPortals += 1;
+    const stats = statsByWorkspace[dept.workspaceId];
+    if (stats) {
+      totalForms += stats.formsCount;
+      totalRecords += stats.recordsCount;
+      totalVerifiedRecords += stats.verifiedRecordsCount;
+    }
+  }
+
+  if (includeUniversityCentralWorkspace) {
+    const centralStats = statsByWorkspace[UNIVERSITY_LEVEL_WORKSPACE_ID];
+    if (centralStats) {
+      totalForms += centralStats.formsCount;
+      totalRecords += centralStats.recordsCount;
+      totalVerifiedRecords += centralStats.verifiedRecordsCount;
+    }
+  }
+
+  return {
+    totalDepartments: departments.length,
+    activeDepartments,
+    pausedDepartments,
+    configuredPortals,
+    totalForms,
+    totalRecords,
+    totalVerifiedRecords,
+  };
+}
+
+export function readLocalUniversityRegistry(): UniversityRegistryState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(UNIVERSITY_REGISTRY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UniversityRegistryState;
+    if (!parsed || !parsed.universityBranding || !Array.isArray(parsed.departments)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalUniversityRegistry(registry: UniversityRegistryState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(registry));
+  } catch {
+    // Ignore storage quota errors (large logo stays in IndexedDB/Firestore)
+    try {
+      const compact: UniversityRegistryState = {
+        ...registry,
+        universityBranding: {
+          ...registry.universityBranding,
+          universityLogoDataUrl:
+            registry.universityBranding.universityLogoDataUrl.length <= 160_000
+              ? registry.universityBranding.universityLogoDataUrl
+              : '',
+        },
+        departments: registry.departments.map((d) => ({
+          ...d,
+          logoDataUrl: d.logoDataUrl && d.logoDataUrl.length <= 80_000 ? d.logoDataUrl : '',
+        })),
+      };
+      window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore
+    }
+  }
+}

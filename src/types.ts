@@ -1,4 +1,12 @@
-export type TabId = 'home' | 'forms' | 'records' | 'attendance' | 'tools' | 'logs' | 'settings';
+export type TabId =
+  | 'university'
+  | 'home'
+  | 'forms'
+  | 'records'
+  | 'attendance'
+  | 'tools'
+  | 'logs'
+  | 'settings';
 
 export type WorkspaceRole = 'Admin' | 'Coordinator' | 'Viewer';
 
@@ -39,10 +47,18 @@ export type CertificateFieldKey =
   | 'dateIssued'
   | 'certificateId';
 
-export type BuiltInCertificateTheme =
-  | 'royal-academic'
-  | 'emerald-prestige'
-  | 'modern-executive';
+export interface CertificateDetectedNameSlot {
+  x: number;
+  y: number;
+  maxWidth: number;
+  fontSize: number;
+  method: 'underline' | 'blank-band' | 'center-fallback';
+  confidence: 'high' | 'medium' | 'low';
+  clearHeightPct: number;
+  lineY?: number;
+  bandTopPct?: number;
+  bandBottomPct?: number;
+}
 
 export interface CertificateFieldLayout {
   key: CertificateFieldKey;
@@ -72,8 +88,11 @@ export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
   templateDataUrl: string;
-  builtInTheme?: BuiltInCertificateTheme;
-  certificateSubtitle?: string;
+  templateFileName?: string;
+  templateWidth?: number;
+  templateHeight?: number;
+  uploadedAt?: string;
+  detectedNameSlot?: CertificateDetectedNameSlot;
   autoMatchTextColor?: boolean;
   detectedPrimaryTextColor?: string;
   nameFieldId: string;
@@ -141,6 +160,7 @@ export interface RecordPaymentInfo {
 
 export interface DeptForm {
   id: string;
+  workspaceId?: string;
   title: string;
   description: string;
   category: string;
@@ -333,6 +353,27 @@ export interface StaffActiveDevice extends StaffDeviceTelemetry {
   source?: 'server' | 'cloud' | 'local';
 }
 
+export type PortalAccessTier = 'university' | 'department' | 'staff';
+
+export interface PortalActiveDevice extends StaffDeviceTelemetry {
+  sessionId: string;
+  portalTier: PortalAccessTier;
+  actorId: string;
+  actorName: string;
+  actorIdentifier: string;
+  roleLabel: string;
+  portalName: string;
+  departmentId?: string;
+  departmentName?: string;
+  workspaceId?: string;
+  signedInAt: string;
+  lastSeenAt: string;
+  status?: 'online' | 'offline';
+  source?: 'server' | 'cloud' | 'local';
+  isCurrentDevice?: boolean;
+  canRevoke?: boolean;
+}
+
 export type StaffAuditActionType =
   | 'portal_open'
   | 'portal_close'
@@ -348,8 +389,11 @@ export interface StaffAuditLogEntry {
   actorId: string;
   actorName: string;
   actorUsername: string;
-  actorRole: StaffRoleId | 'admin';
+  actorRole: StaffRoleId | 'admin' | 'university_admin' | 'department_admin';
   portal: string;
+  portalTier?: PortalAccessTier;
+  workspaceId?: string;
+  departmentName?: string;
   action: StaffAuditActionType;
   summary: string;
   targetId?: string;
@@ -402,6 +446,62 @@ export interface DeptSettings {
   staffAccounts?: StaffAccount[];
   staffAuditLogs?: StaffAuditLogEntry[];
   staffPortalKey?: string;
+  universityBrandingLocked?: boolean;
+  departmentId?: string;
+}
+
+export interface UniversityBrandingConfig {
+  universityName: string;
+  universityShortName?: string;
+  tagline: string;
+  address: string;
+  universityLogoDataUrl: string;
+  accentColor: string;
+  lockBrandingForDepartments: boolean;
+  updatedAt: string;
+}
+
+export interface DepartmentPortalAccount {
+  id: string;
+  workspaceId: string;
+  departmentName: string;
+  shortCode: string;
+  refPrefix: string;
+  hodName: string;
+  coordinatorName: string;
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  credentialVersion: number;
+  active: boolean;
+  logoDataUrl?: string;
+  allowCustomDepartmentLogo: boolean;
+  isPrimary?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt?: string;
+}
+
+export interface DepartmentPortalSession {
+  token: string;
+  sessionId?: string;
+  departmentId: string;
+  workspaceId: string;
+  departmentName: string;
+  shortCode: string;
+  email: string;
+  hodName: string;
+  coordinatorName: string;
+  credentialVersion: number;
+  signedInAt: string;
+  accessDocId?: string;
+  source?: 'server' | 'cloud' | 'local';
+}
+
+export interface UniversityRegistryState {
+  universityBranding: UniversityBrandingConfig;
+  departments: DepartmentPortalAccount[];
+  updatedAt: string;
 }
 
 export interface AuthUser {

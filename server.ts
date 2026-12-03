@@ -46,6 +46,7 @@ import {
   StaffServerStore,
   extractBearerToken,
 } from './src/utils/staffServerStore.ts';
+import { UniversityServerStore } from './src/utils/universityServerStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -208,10 +209,12 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
   const staffStore = new StaffServerStore('/tmp/deptos-staff-store.json');
+  const universityStore = new UniversityServerStore('/tmp/deptos-university-store.json');
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
 
   // Delegated Staff Access & Activity Audit Log API
   const staffLoginFailures = new Map<string, { count: number; resetAt: number }>();
+  const deptLoginFailures = new Map<string, { count: number; resetAt: number }>();
 
   const requireAdminStaffControl: express.RequestHandler = (req, res, next) => {
     const bearer = extractBearerToken(req.headers.authorization);
@@ -221,37 +224,46 @@ async function startServer() {
     if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
       return res.status(403).json({ ok: false, error: 'Missing required admin request header.' });
     }
-    const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : '';
-    if (secFetchSite === 'cross-site') {
-      return res.status(403).json({ ok: false, error: 'Cross-site admin request rejected.' });
-    }
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const allowedHosts = new Set<string>();
+    const addHosts = (raw: unknown) => {
+      if (typeof raw !== 'string') return;
+      for (const part of raw.split(',')) {
+        const clean = part.trim().toLowerCase();
+        if (clean) allowedHosts.add(clean);
+      }
+    };
+    addHosts(req.headers.host);
+    addHosts(req.headers['x-forwarded-host']);
+    addHosts(req.headers['x-original-host']);
+
+    let originAllowed = !originHeader;
     if (originHeader) {
       try {
         const parsedOrigin = new URL(originHeader);
-        const allowedHosts = new Set<string>();
-        const addHosts = (raw: unknown) => {
-          if (typeof raw !== 'string') return;
-          for (const part of raw.split(',')) {
-            const clean = part.trim().toLowerCase();
-            if (clean) allowedHosts.add(clean);
-          }
-        };
-        addHosts(req.headers.host);
-        addHosts(req.headers['x-forwarded-host']);
-        addHosts(req.headers['x-original-host']);
         const originHost = parsedOrigin.host.toLowerCase();
         const originHostname = parsedOrigin.hostname.toLowerCase();
         const isCloudRunPreview =
           originHostname.endsWith('.run.app') ||
           originHostname === 'localhost' ||
           originHostname === '127.0.0.1';
-        if (allowedHosts.size > 0 && !allowedHosts.has(originHost) && !isCloudRunPreview) {
+        originAllowed =
+          allowedHosts.size === 0 || allowedHosts.has(originHost) || isCloudRunPreview;
+        if (!originAllowed) {
           return res.status(403).json({ ok: false, error: 'Cross-origin admin request rejected.' });
         }
       } catch {
         return res.status(403).json({ ok: false, error: 'Invalid origin header.' });
       }
+    }
+
+    // Note: Inside embedded iframes (e.g. AI Studio preview), Chromium sends
+    // Sec-Fetch-Site: cross-site even on same-origin fetches. Only reject when
+    // Origin is absent/unverified AND Sec-Fetch-Site is explicitly cross-site
+    // on a non-preview host.
+    const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : '';
+    if (secFetchSite === 'cross-site' && !originAllowed) {
+      return res.status(403).json({ ok: false, error: 'Cross-site admin request rejected.' });
     }
     return next();
   };
@@ -446,6 +458,272 @@ async function startServer() {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
     const auditEntry = staffStore.logout(token, reason);
     return res.json({ ok: true, auditEntry });
+  });
+
+  // === University-Level Administration & Department Portal Access API ===
+  const requireUniversityAdminControl: express.RequestHandler = (req, res, next) => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer && (staffStore.verifySession(bearer) || universityStore.isActiveDepartmentToken(bearer))) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Only the University Administrator can manage university-level portal settings.',
+      });
+    }
+    return requireAdminStaffControl(req, res, next);
+  };
+
+  app.post('/api/university/sync-registry', requireUniversityAdminControl, (req, res) => {
+    const source =
+      req.body?.registry && typeof req.body.registry === 'object' ? req.body.registry : req.body;
+    const result = universityStore.syncRegistry({
+      universityBranding:
+        source?.universityBranding && typeof source.universityBranding === 'object'
+          ? source.universityBranding
+          : undefined,
+      departments: Array.isArray(source?.departments) ? source.departments : undefined,
+    });
+    return res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/university/department-login', (req, res) => {
+    const clientIp = resolveClientIp(req);
+    const now = Date.now();
+    const record = deptLoginFailures.get(clientIp);
+    if (record && record.resetAt > now && record.count >= 15) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many failed department login attempts. Please wait a few minutes and try again.',
+      });
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const deviceInfo =
+      req.body?.deviceInfo && typeof req.body.deviceInfo === 'object'
+        ? req.body.deviceInfo
+        : undefined;
+    const result = universityStore.loginDepartment(email, password, {
+      sessionId,
+      deviceInfo,
+      ipAddress: clientIp,
+    });
+    if (!result.ok) {
+      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
+      deptLoginFailures.set(clientIp, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
+      return res.status(result.status).json({ ok: false, error: result.error });
+    }
+    deptLoginFailures.delete(clientIp);
+    return res.json({
+      ok: true,
+      session: result.session,
+      department: result.department,
+      universityBranding: result.universityBranding,
+      device: result.device,
+      auditEntry: result.auditEntry,
+    });
+  });
+
+  app.get('/api/university/department-session', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      return res.status(401).json({ ok: false, active: false, reason: 'invalid' });
+    }
+    const verified = universityStore.verifyDepartmentSession(token);
+    if (!verified.ok) {
+      return res.status(401).json({
+        ok: false,
+        active: false,
+        reason: verified.reason,
+        error:
+          verified.reason === 'paused'
+            ? 'This Department Portal was paused by University Administration.'
+            : 'Department Portal credentials were updated by University Administration. Please sign in again.',
+      });
+    }
+    return res.json({
+      ok: true,
+      active: true,
+      session: verified.session,
+      universityBranding: verified.universityBranding,
+    });
+  });
+
+  app.post('/api/university/device-heartbeat', (req, res) => {
+    const clientIp = resolveClientIp(req);
+    const bearer = extractBearerToken(req.headers.authorization);
+    const deviceInfo =
+      req.body?.deviceInfo && typeof req.body.deviceInfo === 'object'
+        ? req.body.deviceInfo
+        : undefined;
+
+    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+      const updated = universityStore.heartbeatDepartmentDevice(bearer, deviceInfo, clientIp);
+      if (!updated) {
+        return res.status(401).json({ ok: false, error: 'Department session is no longer active.' });
+      }
+      return res.json({ ok: true, device: updated });
+    }
+
+    // University Super Admin device heartbeat (requires admin control header)
+    const portalRole = String(req.headers['x-deptos-admin'] || '').trim();
+    if (portalRole !== '1') {
+      return res.status(401).json({ ok: false, error: 'Authorized portal session required.' });
+    }
+    const sessionId =
+      typeof req.body?.sessionId === 'string' && req.body.sessionId.trim()
+        ? req.body.sessionId.trim()
+        : '';
+    if (!sessionId) {
+      return res.status(400).json({ ok: false, error: 'Session ID is required.' });
+    }
+    const device = universityStore.heartbeatUniversityDevice({
+      sessionId,
+      actorId: typeof req.body?.actorId === 'string' ? req.body.actorId : 'university-admin',
+      actorName: typeof req.body?.actorName === 'string' ? req.body.actorName : 'University Administrator',
+      actorEmail: typeof req.body?.actorEmail === 'string' ? req.body.actorEmail : 'admin@university.edu',
+      portalName: typeof req.body?.portalName === 'string' ? req.body.portalName : undefined,
+      workspaceId: typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : undefined,
+      departmentName: typeof req.body?.departmentName === 'string' ? req.body.departmentName : undefined,
+      signedInAt: typeof req.body?.signedInAt === 'string' ? req.body.signedInAt : undefined,
+      deviceInfo,
+      ipAddress: clientIp,
+    });
+    return res.json({ ok: true, device });
+  });
+
+  app.post('/api/university/device-logout', (req, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    if (sessionId) {
+      universityStore.removeUniversityDevice(sessionId);
+    }
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/university/active-devices', (req, res) => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    // Department Portal callers may inspect ONLY their own department's active devices & logs
+    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+      const verified = universityStore.verifyDepartmentSession(bearer);
+      if (!verified.ok) {
+        return res.status(401).json({ ok: false, error: 'Department session expired.' });
+      }
+      const devices = universityStore.listActiveDevices({
+        departmentId: verified.session.departmentId,
+        includeUniversity: false,
+      });
+      const logs = universityStore.getAuditLogs(200, {
+        workspaceId: verified.session.workspaceId,
+        departmentName: verified.session.departmentName,
+      });
+      return res.json({ ok: true, devices, logs });
+    }
+
+    // Otherwise require University Super Admin
+    const portalRole = String(req.headers['x-deptos-admin'] || '').trim();
+    if (portalRole !== '1' || (bearer && staffStore.verifySession(bearer))) {
+      return res.status(403).json({ ok: false, error: 'University administrator access required.' });
+    }
+    const workspaceId =
+      typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+        ? req.query.workspaceId.trim()
+        : undefined;
+    const includeUniversity = req.query.includeUniversity !== '0';
+    const devices = universityStore.listActiveDevices({
+      workspaceId,
+      includeUniversity,
+    });
+    const logs = universityStore.getAuditLogs(
+      250,
+      workspaceId ? { workspaceId } : undefined
+    );
+    return res.json({ ok: true, devices, logs });
+  });
+
+  app.post('/api/university/devices/:sessionId/revoke', requireUniversityAdminControl, (req, res) => {
+    const sessionId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{6,80}$/.test(sessionId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid device session ID.' });
+    }
+    const adminName =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
+    const result = universityStore.revokeDeviceBySessionId(sessionId, adminName);
+    return res.json(result);
+  });
+
+  app.post('/api/university/department-logout', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization) || (typeof req.body?.token === 'string' ? req.body.token : '');
+    if (token) {
+      universityStore.logoutDepartment(token);
+    }
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/university/departments/:deptId/revoke-sessions', requireUniversityAdminControl, (req, res) => {
+    const deptId = typeof req.params.deptId === 'string' ? req.params.deptId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,80}$/.test(deptId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid department ID.' });
+    }
+    const adminName =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim().slice(0, 80) : undefined;
+    const revokedCount = universityStore.revokeDepartmentSessions(deptId, adminName);
+    return res.json({ ok: true, revokedCount });
+  });
+
+  app.get('/api/university/workspaces/:workspaceId', (req, res) => {
+    const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,120}$/.test(workspaceId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid workspace ID.' });
+    }
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+      const verified = universityStore.verifyDepartmentSession(bearer);
+      if (!verified.ok) {
+        return res.status(401).json({ ok: false, error: 'Department session expired.' });
+      }
+      if (verified.session.workspaceId !== workspaceId) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Department portals can only access their own isolated workspace.',
+        });
+      }
+      const data = universityStore.getWorkspaceSnapshot(workspaceId);
+      return res.json({ ok: true, data });
+    }
+    return requireUniversityAdminControl(req, res, () => {
+      const data = universityStore.getWorkspaceSnapshot(workspaceId);
+      return res.json({ ok: true, data });
+    });
+  });
+
+  app.put('/api/university/workspaces/:workspaceId', (req, res) => {
+    const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{2,120}$/.test(workspaceId)) {
+      return res.status(400).json({ ok: false, error: 'Invalid workspace ID.' });
+    }
+    const rawData = req.body?.data && typeof req.body.data === 'object' ? req.body.data : req.body;
+    if (!rawData || typeof rawData !== 'object') {
+      return res.status(400).json({ ok: false, error: 'Workspace payload is required.' });
+    }
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+      const verified = universityStore.verifyDepartmentSession(bearer);
+      if (!verified.ok) {
+        return res.status(401).json({ ok: false, error: 'Department session expired.' });
+      }
+      if (verified.session.workspaceId !== workspaceId) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Department portals can only update their own isolated workspace.',
+        });
+      }
+      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData);
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    }
+    return requireUniversityAdminControl(req, res, () => {
+      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData);
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    });
   });
 
   app.get('/api/staff/audit-logs', requireAdminStaffControl, (req, res) => {

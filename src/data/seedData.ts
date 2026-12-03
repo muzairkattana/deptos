@@ -197,12 +197,25 @@ export function createBlankWorkspaceData(
     address?: string;
     logoDataUrl?: string;
     accentColor?: string;
+    includeStarterForm?: boolean;
   }
 ): WorkspacePersistedData {
   const settings = createDefaultSettings(params);
+  if (params.includeStarterForm === false) {
+    return {
+      workspaceId,
+      forms: [],
+      records: [],
+      contacts: [],
+      notes: [],
+      settings,
+      updatedAt: new Date().toISOString(),
+    };
+  }
   const welcomeFormId = `form-${workspaceId.slice(-6)}-welcome`;
   const starterForm: DeptForm = {
     id: welcomeFormId,
+    workspaceId,
     title: 'General Event & Program Registration',
     description: `Official online registration form hosted by ${settings.departmentName}, ${settings.universityName}.`,
     category: 'Event Registration',
@@ -232,7 +245,7 @@ export function createBlankWorkspaceData(
       urgent: `REMINDER — Seats are filling fast! Complete your registration here: {{FORM_URL}}`,
     },
     certificateConfig: {
-      enabled: true,
+      enabled: false,
       autoSendOnSubmit: false,
       templateDataUrl: '',
       nameFieldId: 'fullName',
@@ -358,8 +371,8 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
         urgent: `FINAL CALL — Limited seats left for the Applied AI & Cloud Summit. Register before 2026-12-18: {{FORM_URL}}`,
       },
       certificateConfig: {
-        enabled: true,
-        autoSendOnSubmit: true,
+        enabled: false,
+        autoSendOnSubmit: false,
         templateDataUrl: '',
         nameFieldId: 'fullName',
         regFieldId: 'regNo',

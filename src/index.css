@@ -118,6 +118,43 @@ textarea:focus-visible,
   animation: sheet-slide-up 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Global Search Command Palette: seamless input focus inside rounded shell */
+.search-command-input:focus,
+.search-command-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.search-input-shell:focus-within {
+  background-color: #ffffff;
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px rgba(var(--brand-primary-rgb), 0.12);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes search-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-search-enter {
+  animation: search-dialog-enter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 h1,
 h2,
 h3,

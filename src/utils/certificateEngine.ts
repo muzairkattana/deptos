@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import type {
-  BuiltInCertificateTheme,
   CertificateConfig,
+  CertificateDetectedNameSlot,
   CertificateFieldKey,
   CertificateFieldLayout,
   DeptForm,
@@ -10,55 +10,14 @@ import type {
   FormRecord,
 } from '../types';
 import { buildVerificationUrl, getRecordVerificationCode } from './deptLogic';
-import { contrastRatio, hexToRgb, relativeLuminance, rgbToHex } from './brandingEngine';
+import { contrastRatio, relativeLuminance, rgbToHex } from './brandingEngine';
 import { saveOrShareBlob, saveOrShareDataUrl } from './mobileFileShare';
 
 export const CERT_CANVAS_WIDTH = 1600;
-export const CERT_CANVAS_HEIGHT = 1131; // Landscape A4 aspect ratio (1.414)
+export const CERT_CANVAS_HEIGHT = 1131; // Standard landscape A4 reference size (1.414)
 export const DEFAULT_CERT_PRIMARY_TEXT_COLOR = '#10244E';
-
-export const BUILT_IN_CERTIFICATE_THEMES: Array<{
-  id: BuiltInCertificateTheme;
-  name: string;
-  subtitle: string;
-  primaryHex: string;
-  goldHex: string;
-  paperHex: string;
-}> = [
-  {
-    id: 'royal-academic',
-    name: 'Royal Academic',
-    subtitle: 'Deep Navy & Burnished Gold',
-    primaryHex: '#10244E',
-    goldHex: '#B88A38',
-    paperHex: '#FDFBF6',
-  },
-  {
-    id: 'emerald-prestige',
-    name: 'Emerald Prestige',
-    subtitle: 'Heritage Green & Antique Gold',
-    primaryHex: '#0D3B2E',
-    goldHex: '#C29842',
-    paperHex: '#FBFBF7',
-  },
-  {
-    id: 'modern-executive',
-    name: 'Modern Executive',
-    subtitle: 'Midnight Slate & Gold Ribbon',
-    primaryHex: '#0F172A',
-    goldHex: '#C6993F',
-    paperHex: '#FFFFFF',
-  },
-];
-
-export const CERTIFICATE_SUBTITLE_PRESETS = [
-  'OF PARTICIPATION',
-  'OF ACHIEVEMENT',
-  'OF APPRECIATION',
-  'OF EXCELLENCE',
-  'OF COMPLETION',
-  'OF MERIT',
-] as const;
+export const MISSING_CERTIFICATE_TEMPLATE_ERROR =
+  'No certificate template is uploaded for this form yet. Open Forms -> Certificates to upload your certificate artwork first.';
 
 const ALLOWED_CERT_FIELD_KEYS = new Set<CertificateFieldKey>([
   'participantName',
@@ -67,6 +26,60 @@ const ALLOWED_CERT_FIELD_KEYS = new Set<CertificateFieldKey>([
   'dateIssued',
   'certificateId',
 ]);
+
+/**
+ * Returns true only when the form has a real uploaded certificate artwork saved.
+ */
+export function hasUploadedCertificateTemplate(
+  config?: Pick<CertificateConfig, 'templateDataUrl'> | null
+): boolean {
+  return Boolean(config?.templateDataUrl && config.templateDataUrl.trim().length > 0);
+}
+
+/**
+ * Computes high-resolution canvas dimensions preserving the uploaded certificate's
+ * exact aspect ratio (max edge normalized to 1600px) so artwork is never stretched.
+ */
+export function computeCertificateCanvasSize(
+  naturalWidth?: number,
+  naturalHeight?: number
+): { width: number; height: number } {
+  if (!naturalWidth || !naturalHeight || naturalWidth <= 0 || naturalHeight <= 0) {
+    return { width: CERT_CANVAS_WIDTH, height: CERT_CANVAS_HEIGHT };
+  }
+  const rawRatio = naturalWidth / naturalHeight;
+  const clampedRatio = Math.min(2.4, Math.max(0.5, rawRatio));
+  if (clampedRatio >= 1) {
+    const width = CERT_CANVAS_WIDTH;
+    const height = Math.max(600, Math.round(width / clampedRatio));
+    return { width, height };
+  }
+  const height = CERT_CANVAS_WIDTH;
+  const width = Math.max(600, Math.round(height * clampedRatio));
+  return { width, height };
+}
+
+/**
+ * Computes aspect-accurate PDF page dimensions in millimeters so every uploaded
+ * certificate (A4 landscape, A4 portrait, US Letter, 16:9, square, etc.) exports
+ * with zero distortion and zero white margins.
+ */
+export function computeCertificatePdfPageSpec(
+  canvasWidth: number,
+  canvasHeight: number
+): { orientation: 'landscape' | 'portrait'; format: [number, number] } {
+  const safeW = Math.max(1, canvasWidth);
+  const safeH = Math.max(1, canvasHeight);
+  const ratio = safeW / safeH;
+  if (ratio >= 1) {
+    const widthMm = 297;
+    const heightMm = Math.round((widthMm / ratio) * 10) / 10;
+    return { orientation: 'landscape', format: [widthMm, heightMm] };
+  }
+  const heightMm = 297;
+  const widthMm = Math.round(heightMm * ratio * 10) / 10;
+  return { orientation: 'portrait', format: [widthMm, heightMm] };
+}
 
 /**
  * Creates default certificate overlay fields.
@@ -85,8 +98,8 @@ export function createDefaultCertificateFields(
       enabled: true,
       x: 50,
       y: 50.5,
-      maxWidth: 72,
-      fontSize: 78,
+      maxWidth: 70,
+      fontSize: 74,
       fontFamily: '"Cormorant Garamond", Georgia, serif',
       fontWeight: '700',
       color: ink,
@@ -97,7 +110,7 @@ export function createDefaultCertificateFields(
       label: 'Registration / Roll No',
       enabled: false,
       x: 50,
-      y: 57.5,
+      y: 58,
       maxWidth: 48,
       fontSize: 26,
       fontFamily: '"JetBrains Mono", monospace',
@@ -111,7 +124,7 @@ export function createDefaultCertificateFields(
       enabled: false,
       x: 50,
       y: 68.5,
-      maxWidth: 76,
+      maxWidth: 74,
       fontSize: 32,
       fontFamily: '"Plus Jakarta Sans", sans-serif',
       fontWeight: '700',
@@ -175,12 +188,10 @@ export function normalizeCertificateFields(
     });
   }
 
-  // Ensure participantName is always present
   if (!sanitized.some((f) => f.key === 'participantName')) {
     sanitized.unshift(defaults[0]);
   }
 
-  // Append any missing optional text fields (disabled)
   for (const d of defaults) {
     if (!sanitized.some((f) => f.key === d.key)) {
       sanitized.push(d);
@@ -197,6 +208,7 @@ export function normalizeCertificateConfig(
   const resolvedPrimaryColor =
     primaryTextColor || config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR;
   const autoMatchTextColor = config.autoMatchTextColor !== false;
+  const hasTemplate = hasUploadedCertificateTemplate(config);
   const normalizedFields = normalizeCertificateFields(config.fields, resolvedPrimaryColor).map(
     (field) =>
       autoMatchTextColor && field.key === 'participantName'
@@ -206,6 +218,8 @@ export function normalizeCertificateConfig(
 
   return {
     ...config,
+    enabled: hasTemplate ? Boolean(config.enabled) : false,
+    autoSendOnSubmit: hasTemplate && config.enabled ? Boolean(config.autoSendOnSubmit) : false,
     autoMatchTextColor,
     detectedPrimaryTextColor: resolvedPrimaryColor,
     fields: normalizedFields,
@@ -213,9 +227,9 @@ export function normalizeCertificateConfig(
 }
 
 /**
- * Produces a strict Candidate-Name-Only certificate configuration for blank uploaded
+ * Produces a strict Candidate-Name-Only certificate configuration for uploaded
  * certificate templates: ONLY `participantName` is enabled and drawn, all other fields
- * (Reg No, Event Title, Date, Certificate ID) are forced OFF, and QR codes are never added.
+ * are forced OFF, and QR codes are never added.
  */
 export function buildNameOnlyCertificateConfig(
   config: CertificateConfig,
@@ -228,6 +242,77 @@ export function buildNameOnlyCertificateConfig(
       ...field,
       enabled: field.key === 'participantName',
     })),
+  };
+}
+
+/**
+ * Applies a freshly uploaded & analyzed certificate template to a form's CertificateConfig.
+ * Immediately enables certificates for this form, saves template dimensions, sets primary ink color,
+ * and snaps the Candidate Name field directly into the detected blank name-filling zone.
+ */
+export function applyDetectedTemplateToConfig(
+  currentConfig: CertificateConfig,
+  upload: {
+    templateDataUrl: string;
+    templateFileName?: string;
+    width: number;
+    height: number;
+    primaryInkColor: string;
+    nameSlot: CertificateDetectedNameSlot;
+  }
+): CertificateConfig {
+  const baseFields = normalizeCertificateFields(currentConfig.fields, upload.primaryInkColor);
+  const updatedFields = baseFields.map((field) => {
+    if (field.key === 'participantName') {
+      return {
+        ...field,
+        enabled: true,
+        x: upload.nameSlot.x,
+        y: upload.nameSlot.y,
+        maxWidth: upload.nameSlot.maxWidth,
+        fontSize: upload.nameSlot.fontSize,
+        color: upload.primaryInkColor,
+        align: 'center' as const,
+      };
+    }
+    return {
+      ...field,
+      color: currentConfig.autoMatchTextColor !== false ? upload.primaryInkColor : field.color,
+    };
+  });
+
+  return {
+    ...currentConfig,
+    enabled: true,
+    templateDataUrl: upload.templateDataUrl,
+    templateFileName: upload.templateFileName || 'certificate-template.png',
+    templateWidth: upload.width,
+    templateHeight: upload.height,
+    uploadedAt: new Date().toISOString(),
+    detectedNameSlot: upload.nameSlot,
+    autoMatchTextColor: true,
+    detectedPrimaryTextColor: upload.primaryInkColor,
+    fields: updatedFields,
+  };
+}
+
+/**
+ * Removes the uploaded certificate template for a form and disables certificate generation
+ * until the owner uploads a new template.
+ */
+export function removeCertificateTemplateFromConfig(
+  currentConfig: CertificateConfig
+): CertificateConfig {
+  return {
+    ...currentConfig,
+    enabled: false,
+    autoSendOnSubmit: false,
+    templateDataUrl: '',
+    templateFileName: undefined,
+    templateWidth: undefined,
+    templateHeight: undefined,
+    uploadedAt: undefined,
+    detectedNameSlot: undefined,
   };
 }
 
@@ -277,8 +362,6 @@ export function createDefaultCertificateConfig(
     enabled: false,
     autoSendOnSubmit: false,
     templateDataUrl: '',
-    builtInTheme: 'royal-academic',
-    certificateSubtitle: 'OF PARTICIPATION',
     autoMatchTextColor: true,
     detectedPrimaryTextColor: primaryInk,
     nameFieldId: nameField?.id || 'fullName',
@@ -291,26 +374,23 @@ export function createDefaultCertificateConfig(
 }
 
 /**
- * Pure pixel analyzer that extracts the certificate template's primary text ink color.
- * Estimates the certificate paper background from the most common light/canvas tone,
- * then finds the dominant high-contrast ink color used for headings/typography across
- * the interior text region (ignoring paper background and faint borders).
+ * Estimates the dominant background/paper RGB tone from an RGBA pixel array.
  */
-export function extractPrimaryInkColorFromPixels(
+function estimatePaperBackgroundRgb(
   rgbaData: Uint8ClampedArray | number[],
-  fallbackHex = DEFAULT_CERT_PRIMARY_TEXT_COLOR
-): string {
-  const totalPixels = Math.floor(rgbaData.length / 4);
-  if (totalPixels === 0) return fallbackHex;
-
-  // Step 1: Estimate dominant paper/background tone (most frequent opaque bucket)
+  width?: number,
+  height?: number
+): { bgRgb: [number, number, number]; bgIsLight: boolean } {
   const bgBuckets = new Map<string, { count: number; rSum: number; gSum: number; bSum: number }>();
-  for (let i = 0; i < rgbaData.length; i += 4) {
-    const a = rgbaData[i + 3];
-    if (a < 180) continue;
-    const r = rgbaData[i];
-    const g = rgbaData[i + 1];
-    const b = rgbaData[i + 2];
+
+  const hasDims = Boolean(width && height && width > 4 && height > 4);
+  const xStart = hasDims ? Math.floor(width! * 0.1) : 0;
+  const xEnd = hasDims ? Math.ceil(width! * 0.9) : 0;
+  const yStart = hasDims ? Math.floor(height! * 0.1) : 0;
+  const yEnd = hasDims ? Math.ceil(height! * 0.9) : 0;
+
+  const pushPixel = (r: number, g: number, b: number, a: number) => {
+    if (a < 180) return;
     const key = `${Math.floor(r / 16)}-${Math.floor(g / 16)}-${Math.floor(b / 16)}`;
     const existing = bgBuckets.get(key);
     if (existing) {
@@ -320,6 +400,19 @@ export function extractPrimaryInkColorFromPixels(
       existing.bSum += b;
     } else {
       bgBuckets.set(key, { count: 1, rSum: r, gSum: g, bSum: b });
+    }
+  };
+
+  if (hasDims) {
+    for (let y = yStart; y < yEnd; y++) {
+      for (let x = xStart; x < xEnd; x++) {
+        const idx = (y * width! + x) * 4;
+        pushPixel(rgbaData[idx], rgbaData[idx + 1], rgbaData[idx + 2], rgbaData[idx + 3]);
+      }
+    }
+  } else {
+    for (let i = 0; i < rgbaData.length; i += 4) {
+      pushPixel(rgbaData[i], rgbaData[i + 1], rgbaData[i + 2], rgbaData[i + 3]);
     }
   }
 
@@ -337,8 +430,39 @@ export function extractPrimaryInkColorFromPixels(
     : [255, 255, 255];
 
   const bgIsLight = relativeLuminance(bgRgb[0], bgRgb[1], bgRgb[2]) >= 0.45;
+  return { bgRgb, bgIsLight };
+}
 
-  // Step 2: Cluster candidate ink pixels that have clear typographic contrast against the certificate background
+function isPixelInk(
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+  bgRgb: [number, number, number]
+): boolean {
+  if (a < 160) return false;
+  const dr = r - bgRgb[0];
+  const dg = g - bgRgb[1];
+  const db = b - bgRgb[2];
+  const distSq = dr * dr + dg * dg + db * db;
+  if (distSq >= 42 * 42) return true;
+  return contrastRatio([r, g, b], bgRgb) >= 1.55;
+}
+
+/**
+ * Pure pixel analyzer that extracts the certificate template's primary text ink color.
+ * Estimates the certificate paper background from the most common tone, then finds
+ * the dominant high-contrast ink color used for headings/typography across the interior.
+ */
+export function extractPrimaryInkColorFromPixels(
+  rgbaData: Uint8ClampedArray | number[],
+  fallbackHex = DEFAULT_CERT_PRIMARY_TEXT_COLOR
+): string {
+  const totalPixels = Math.floor(rgbaData.length / 4);
+  if (totalPixels === 0) return fallbackHex;
+
+  const { bgRgb, bgIsLight } = estimatePaperBackgroundRgb(rgbaData);
+
   const inkBuckets = new Map<string, { weight: number; rSum: number; gSum: number; bSum: number }>();
 
   for (let i = 0; i < rgbaData.length; i += 4) {
@@ -352,12 +476,10 @@ export function extractPrimaryInkColorFromPixels(
     if (ratio < 4.2) continue;
 
     const lum = relativeLuminance(r, g, b);
-    // On light certificates, primary text ink is dark (lum <= 0.35); on dark certificates, text ink is light (lum >= 0.55)
     if (bgIsLight && lum > 0.35) continue;
     if (!bgIsLight && lum < 0.55) continue;
 
     const key = `${Math.floor(r / 20)}-${Math.floor(g / 20)}-${Math.floor(b / 20)}`;
-    // Slightly prioritize crisp high-contrast ink tones typical of certificate typography
     const weight = 1 + Math.min(2, (ratio - 4.0) * 0.25);
     const existing = inkBuckets.get(key);
     if (existing) {
@@ -394,6 +516,586 @@ export function extractPrimaryInkColorFromPixels(
 }
 
 /**
+ * Pure, deterministic pixel-level analyzer that locates the exact blank name-filling
+ * area on ANY uploaded certificate template so participant names sit cleanly in the
+ * blank zone (or directly above a printed name underline) and NEVER overlap printed text.
+ */
+export function detectCertificateNameSlotFromPixels(
+  rgbaData: Uint8ClampedArray | number[],
+  width: number,
+  height: number
+): CertificateDetectedNameSlot {
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+
+  if (width < 20 || height < 20 || rgbaData.length < width * height * 4) {
+    return {
+      x: 50,
+      y: 50,
+      maxWidth: 68,
+      fontSize: 68,
+      method: 'center-fallback',
+      confidence: 'low',
+      clearHeightPct: 12,
+    };
+  }
+
+  const { bgRgb } = estimatePaperBackgroundRgb(rgbaData, width, height);
+
+  // Build binary ink grid (1 = printed ink/border/artwork, 0 = clean paper)
+  const ink = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = (rowOff + x) * 4;
+      if (
+        isPixelInk(rgbaData[idx], rgbaData[idx + 1], rgbaData[idx + 2], rgbaData[idx + 3], bgRgb)
+      ) {
+        ink[rowOff + x] = 1;
+      }
+    }
+  }
+
+  // Step 1: Detect interior content bounds (handles asymmetric side ribbons & thick ornate borders)
+  const colYStart = Math.floor(height * 0.2);
+  const colYEnd = Math.ceil(height * 0.8);
+  const colSampleRows = Math.max(1, colYEnd - colYStart);
+  const colInkRatio = new Float32Array(width);
+  for (let x = 0; x < width; x++) {
+    let cnt = 0;
+    for (let y = colYStart; y < colYEnd; y++) {
+      cnt += ink[y * width + x];
+    }
+    colInkRatio[x] = cnt / colSampleRows;
+  }
+
+  const maxLeftWalk = Math.floor(width * 0.38);
+  let leftBorderEnd = Math.floor(width * 0.08);
+  for (let x = 0; x < maxLeftWalk; x++) {
+    if (colInkRatio[x] > 0.42) {
+      leftBorderEnd = x + 1;
+    }
+  }
+  const minRightWalk = Math.ceil(width * 0.62);
+  let rightBorderStart = Math.ceil(width * 0.92);
+  for (let x = width - 1; x >= minRightWalk; x--) {
+    if (colInkRatio[x] > 0.42) {
+      rightBorderStart = x;
+    }
+  }
+
+  const padX = Math.max(2, Math.round(width * 0.04));
+  const safeLeftX = clamp(leftBorderEnd + padX, Math.floor(width * 0.08), Math.floor(width * 0.42));
+  const safeRightX = clamp(
+    rightBorderStart - padX,
+    Math.ceil(width * 0.58),
+    Math.ceil(width * 0.92)
+  );
+  const safeWidth = Math.max(10, safeRightX - safeLeftX);
+  const safeCenterX = (safeLeftX + safeRightX) / 2;
+
+  // Reference canvas height used to convert detected blank band height -> crisp font size
+  const refCanvas = computeCertificateCanvasSize(width, height);
+
+  // Step 2: Row ink density & longest horizontal run profiles
+  const rowInkRatio = new Float32Array(height);
+  const rowMaxRunLen = new Int32Array(height);
+  const rowMaxRunStart = new Int32Array(height);
+  const rowMaxRunEnd = new Int32Array(height);
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    let count = 0;
+    let curRun = 0;
+    let curStart = safeLeftX;
+    let gapAllowance = 0;
+    let bestRun = 0;
+    let bestStart = safeLeftX;
+    let bestEnd = safeLeftX;
+
+    for (let x = safeLeftX; x < safeRightX; x++) {
+      if (ink[rowOff + x]) {
+        count += 1;
+        if (curRun === 0) curStart = x;
+        curRun = x - curStart + 1;
+        gapAllowance = 0;
+        if (curRun > bestRun) {
+          bestRun = curRun;
+          bestStart = curStart;
+          bestEnd = x;
+        }
+      } else if (curRun > 0) {
+        // Allow up to 2px gap so dotted/dashed/anti-aliased name lines stay contiguous
+        gapAllowance += 1;
+        if (gapAllowance > 2) {
+          curRun = 0;
+          gapAllowance = 0;
+        }
+      }
+    }
+
+    rowInkRatio[y] = count / safeWidth;
+    rowMaxRunLen[y] = bestRun;
+    rowMaxRunStart[y] = bestStart;
+    rowMaxRunEnd[y] = bestEnd;
+  }
+
+  // Helper: check if printed ink exists inside a vertical range
+  const hasPrintedInkInRange = (yFrom: number, yTo: number): boolean => {
+    const from = clamp(Math.floor(yFrom), 0, height - 1);
+    const to = clamp(Math.ceil(yTo), 0, height - 1);
+    let inkRows = 0;
+    for (let y = from; y <= to; y++) {
+      if (rowInkRatio[y] >= 0.03) inkRows += 1;
+    }
+    return inkRows >= Math.max(2, Math.round(height * 0.012));
+  };
+
+  // Helper: find horizontal ink-free span inside a vertical band [topY..bottomY]
+  const findClearHorizontalSpan = (topY: number, bottomY: number) => {
+    const y0 = clamp(Math.floor(topY), 0, height - 1);
+    const y1 = clamp(Math.ceil(bottomY), 0, height - 1);
+    const bandRows = Math.max(1, y1 - y0 + 1);
+    let freeLeft = safeLeftX;
+    let freeRight = safeRightX;
+
+    // Walk inward from safeLeftX while columns have protruding decorative ink
+    const limitL = Math.floor((safeLeftX + safeRightX) / 2 - safeWidth * 0.15);
+    for (let x = safeLeftX; x < limitL; x++) {
+      let c = 0;
+      for (let y = y0; y <= y1; y++) c += ink[y * width + x];
+      if (c / bandRows > 0.06) {
+        freeLeft = x + 2;
+      } else {
+        break;
+      }
+    }
+    const limitR = Math.ceil((safeLeftX + safeRightX) / 2 + safeWidth * 0.15);
+    for (let x = safeRightX - 1; x > limitR; x--) {
+      let c = 0;
+      for (let y = y0; y <= y1; y++) c += ink[y * width + x];
+      if (c / bandRows > 0.06) {
+        freeRight = x - 2;
+      } else {
+        break;
+      }
+    }
+    if (freeRight - freeLeft < width * 0.28) {
+      return { freeLeft: safeLeftX, freeRight: safeRightX };
+    }
+    return { freeLeft, freeRight };
+  };
+
+  // Step 3 (Strategy A): Detect an explicit horizontal Name-Filling Underline / Dotted Rule
+  const minLineY = Math.floor(height * 0.34);
+  const maxLineY = Math.ceil(height * 0.72);
+  const maxLineThickness = Math.max(4, Math.round(height * 0.024));
+  const minLineRun = Math.round(safeWidth * 0.28);
+
+  interface UnderlineCandidate {
+    lineTop: number;
+    lineBottom: number;
+    runStart: number;
+    runEnd: number;
+    blankTop: number;
+    blankHeight: number;
+    score: number;
+  }
+
+  let bestUnderline: UnderlineCandidate | null = null;
+  let y = minLineY;
+  while (y <= maxLineY) {
+    if (rowMaxRunLen[y] >= minLineRun) {
+      const lineTop = y;
+      let lineBottom = y;
+      let runStart = rowMaxRunStart[y];
+      let runEnd = rowMaxRunEnd[y];
+      while (
+        lineBottom + 1 <= maxLineY &&
+        rowMaxRunLen[lineBottom + 1] >= minLineRun * 0.85
+      ) {
+        lineBottom += 1;
+        runStart = Math.min(runStart, rowMaxRunStart[lineBottom]);
+        runEnd = Math.max(runEnd, rowMaxRunEnd[lineBottom]);
+      }
+
+      const thickness = lineBottom - lineTop + 1;
+      const runWidth = runEnd - runStart + 1;
+      const runCenter = (runStart + runEnd) / 2;
+      const centerOffsetRatio = Math.abs(runCenter - safeCenterX) / safeWidth;
+
+      if (thickness <= maxLineThickness && centerOffsetRatio <= 0.18) {
+        // Measure clean blank whitespace directly ABOVE this line
+        let blankTop = lineTop - 1;
+        let noiseBudget = 1;
+        const blankSearchFloor = Math.floor(height * 0.14);
+        while (blankTop > blankSearchFloor) {
+          if (rowInkRatio[blankTop] <= 0.025) {
+            blankTop -= 1;
+          } else if (noiseBudget > 0 && blankTop < lineTop - 2) {
+            noiseBudget -= 1;
+            blankTop -= 1;
+          } else {
+            break;
+          }
+        }
+        blankTop = Math.min(lineTop - 1, blankTop + 1);
+        const blankHeight = lineTop - blankTop;
+        const blankHeightPct = (blankHeight / height) * 100;
+
+        const hasHeaderAbove = hasPrintedInkInRange(height * 0.05, blankTop);
+        const hasFooterBelow = hasPrintedInkInRange(lineBottom + 2, height * 0.94);
+
+        if (blankHeightPct >= 5.2 && hasHeaderAbove) {
+          const lineYPct = ((lineTop + lineBottom) / 2 / height) * 100;
+          const distFromIdealY = Math.abs(lineYPct - 54);
+          const widthRatio = runWidth / safeWidth;
+          const heightBonus = Math.min(28, blankHeightPct * 2.1);
+          const footerBonus = hasFooterBelow ? 22 : 0;
+          const score =
+            100 - distFromIdealY * 1.45 + heightBonus + widthRatio * 24 + footerBonus;
+
+          if (!bestUnderline || score > bestUnderline.score) {
+            bestUnderline = {
+              lineTop,
+              lineBottom,
+              runStart,
+              runEnd,
+              blankTop,
+              blankHeight,
+              score,
+            };
+          }
+        }
+      }
+
+      y = lineBottom + 1;
+    } else {
+      y += 1;
+    }
+  }
+
+  if (bestUnderline) {
+    const clearHeightPct = (bestUnderline.blankHeight / height) * 100;
+    const blankHeightOnRef = (bestUnderline.blankHeight / height) * refCanvas.height;
+    // Cap font size so ascenders & descenders never touch text above OR the underline below
+    const safeFontSize = Math.round(clamp(blankHeightOnRef * 0.52, 28, 82));
+    const fontHeightPct = (safeFontSize / refCanvas.height) * 100;
+
+    // Sit cleanly above the underline with ~1.4% visual gap while staying below blankTop
+    const lineTopPct = (bestUnderline.lineTop / height) * 100;
+    const blankTopPct = (bestUnderline.blankTop / height) * 100;
+    const desiredBottomGapPct = clamp(clearHeightPct * 0.16, 1.0, 2.4);
+    const idealY = lineTopPct - desiredBottomGapPct - fontHeightPct * 0.5;
+    const minSafeY = blankTopPct + fontHeightPct * 0.55 + 0.6;
+    const maxSafeY = lineTopPct - fontHeightPct * 0.48 - 0.6;
+    const finalY =
+      minSafeY <= maxSafeY
+        ? clamp(idealY, minSafeY, maxSafeY)
+        : (blankTopPct + lineTopPct) / 2;
+
+    const lineCenterX = ((bestUnderline.runStart + bestUnderline.runEnd) / 2 / width) * 100;
+    const lineWidthPct = ((bestUnderline.runEnd - bestUnderline.runStart) / width) * 100;
+
+    return {
+      x: round1(clamp(lineCenterX, 20, 80)),
+      y: round1(clamp(finalY, 22, 78)),
+      maxWidth: round1(clamp(lineWidthPct * 0.94, 38, 78)),
+      fontSize: safeFontSize,
+      method: 'underline',
+      confidence: clearHeightPct >= 7 ? 'high' : 'medium',
+      clearHeightPct: round1(clearHeightPct),
+      lineY: round1(lineTopPct),
+      bandTopPct: round1(blankTopPct),
+      bandBottomPct: round1(lineTopPct),
+    };
+  }
+
+  // Step 4 (Strategy B): Find the highest-scoring clean blank band sandwiched between text blocks
+  const bandMinY = Math.floor(height * 0.22);
+  const bandMaxY = Math.ceil(height * 0.78);
+  const minBandHeight = Math.max(5, Math.round(height * 0.052));
+
+  interface BlankBandCandidate {
+    top: number;
+    bottom: number;
+    freeLeft: number;
+    freeRight: number;
+    score: number;
+    hasAbove: boolean;
+    hasBelow: boolean;
+  }
+
+  let bestBand: BlankBandCandidate | null = null;
+  let by = bandMinY;
+  while (by <= bandMaxY) {
+    if (rowInkRatio[by] <= 0.022) {
+      const top = by;
+      let bottom = by;
+      while (bottom + 1 <= bandMaxY && rowInkRatio[bottom + 1] <= 0.022) {
+        bottom += 1;
+      }
+      const bandH = bottom - top + 1;
+      if (bandH >= minBandHeight) {
+        const hasAbove = hasPrintedInkInRange(height * 0.05, top - 1);
+        const hasBelow = hasPrintedInkInRange(bottom + 1, height * 0.95);
+        const { freeLeft, freeRight } = findClearHorizontalSpan(top + 1, bottom - 1);
+        const freeWidthRatio = (freeRight - freeLeft) / width;
+
+        if (freeWidthRatio >= 0.32 && (hasAbove || hasBelow)) {
+          const midYPct = ((top + bottom) / 2 / height) * 100;
+          const heightPct = (bandH / height) * 100;
+          const distFromCenter = Math.abs(midYPct - 50);
+
+          // Sweet spot height: 8% to 22% of certificate height
+          const heightUtility =
+            heightPct <= 20
+              ? heightPct * 2.4
+              : 48 - Math.min(18, (heightPct - 20) * 0.7);
+          const sandwichBonus = hasAbove && hasBelow ? 48 : 12;
+          const widthBonus = freeWidthRatio * 24;
+          const score = 100 - distFromCenter * 1.65 + heightUtility + sandwichBonus + widthBonus;
+
+          if (!bestBand || score > bestBand.score) {
+            bestBand = {
+              top,
+              bottom,
+              freeLeft,
+              freeRight,
+              score,
+              hasAbove,
+              hasBelow,
+            };
+          }
+        }
+      }
+      by = bottom + 1;
+    } else {
+      by += 1;
+    }
+  }
+
+  if (bestBand) {
+    const bandTopPct = (bestBand.top / height) * 100;
+    const bandBottomPct = (bestBand.bottom / height) * 100;
+    const clearHeightPct = bandBottomPct - bandTopPct;
+    const effectiveHeightForFont = Math.min(clearHeightPct, 18);
+    const bandHeightOnRef = (effectiveHeightForFont / 100) * refCanvas.height;
+    const safeFontSize = Math.round(clamp(bandHeightOnRef * 0.52, 28, 80));
+
+    // If the blank band is very tall (> 22%), position cleanly inside it closest to y = 50%
+    const rawMidY = (bandTopPct + bandBottomPct) / 2;
+    const marginInside = Math.min(clearHeightPct * 0.35, 6.5);
+    const finalY =
+      clearHeightPct > 22
+        ? clamp(50, bandTopPct + marginInside, bandBottomPct - marginInside)
+        : rawMidY;
+
+    const freeCenterX = ((bestBand.freeLeft + bestBand.freeRight) / 2 / width) * 100;
+    const freeWidthPct = ((bestBand.freeRight - bestBand.freeLeft) / width) * 100;
+
+    return {
+      x: round1(clamp(freeCenterX, 20, 80)),
+      y: round1(clamp(finalY, 22, 78)),
+      maxWidth: round1(clamp(freeWidthPct * 0.88, 38, 76)),
+      fontSize: safeFontSize,
+      method: 'blank-band',
+      confidence: bestBand.hasAbove && bestBand.hasBelow ? 'high' : 'medium',
+      clearHeightPct: round1(clearHeightPct),
+      bandTopPct: round1(bandTopPct),
+      bandBottomPct: round1(bandBottomPct),
+    };
+  }
+
+  // Step 5: Fallback when image has no detectable printed structure (e.g., pure blank sheet or photo)
+  const fallbackCenterX = (safeCenterX / width) * 100;
+  const fallbackMaxW = ((safeRightX - safeLeftX) / width) * 100 * 0.86;
+  return {
+    x: round1(clamp(fallbackCenterX, 25, 75)),
+    y: 50,
+    maxWidth: round1(clamp(fallbackMaxW, 44, 72)),
+    fontSize: 68,
+    method: 'center-fallback',
+    confidence: 'low',
+    clearHeightPct: 12,
+  };
+}
+
+export interface NamePlacementClearance {
+  isClear: boolean;
+  overlapRatio: number;
+  status: 'clear' | 'tight' | 'overlap';
+  message: string;
+}
+
+/**
+ * Pure real-time collision evaluator: checks whether a candidate name bounding box
+ * overlaps printed background text/artwork on the uploaded certificate image.
+ */
+export function evaluateNamePlacementClearanceFromPixels(
+  rgbaData: Uint8ClampedArray | number[],
+  width: number,
+  height: number,
+  field: Pick<CertificateFieldLayout, 'x' | 'y' | 'maxWidth' | 'fontSize' | 'align'>,
+  refCanvasHeight?: number
+): NamePlacementClearance {
+  if (width < 10 || height < 10 || rgbaData.length < width * height * 4) {
+    return {
+      isClear: true,
+      overlapRatio: 0,
+      status: 'clear',
+      message: 'Ready for placement',
+    };
+  }
+
+  const { bgRgb } = estimatePaperBackgroundRgb(rgbaData, width, height);
+  const effectiveRefH = refCanvasHeight || computeCertificateCanvasSize(width, height).height;
+
+  const boxWidthPx = Math.max(4, Math.round((field.maxWidth / 100) * width * 0.72));
+  const boxHeightPx = Math.max(
+    4,
+    Math.round(((field.fontSize * 1.05) / effectiveRefH) * height)
+  );
+
+  const anchorX = Math.round((field.x / 100) * width);
+  const centerY = Math.round((field.y / 100) * height);
+
+  const rawLeft =
+    field.align === 'left'
+      ? anchorX
+      : field.align === 'right'
+        ? anchorX - boxWidthPx
+        : Math.round(anchorX - boxWidthPx / 2);
+
+  const x0 = Math.max(0, Math.min(width - 1, rawLeft));
+  const x1 = Math.max(x0 + 1, Math.min(width, rawLeft + boxWidthPx));
+  const y0 = Math.max(0, Math.min(height - 1, Math.round(centerY - boxHeightPx / 2)));
+  const y1 = Math.max(y0 + 1, Math.min(height, Math.round(centerY + boxHeightPx / 2)));
+
+  let inkCount = 0;
+  let total = 0;
+
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * width;
+    for (let x = x0; x < x1; x++) {
+      const idx = (rowOff + x) * 4;
+      total += 1;
+      if (
+        isPixelInk(rgbaData[idx], rgbaData[idx + 1], rgbaData[idx + 2], rgbaData[idx + 3], bgRgb)
+      ) {
+        inkCount += 1;
+      }
+    }
+  }
+
+  const overlapRatio = total > 0 ? inkCount / total : 0;
+  if (overlapRatio < 0.015) {
+    return {
+      isClear: true,
+      overlapRatio,
+      status: 'clear',
+      message: 'Clear blank area — zero text overlap',
+    };
+  }
+  if (overlapRatio < 0.05) {
+    return {
+      isClear: true,
+      overlapRatio,
+      status: 'tight',
+      message: 'Near printed artwork — slight adjustment optional',
+    };
+  }
+  return {
+    isClear: false,
+    overlapRatio,
+    status: 'overlap',
+    message: 'Overlaps printed text — drag to blank area or click Re-Detect',
+  };
+}
+
+export interface AnalyzedCertificateTemplate {
+  primaryInkColor: string;
+  nameSlot: CertificateDetectedNameSlot;
+  width: number;
+  height: number;
+  backgroundIsLight: boolean;
+  sampleWidth: number;
+  sampleHeight: number;
+  sampledRgba: Uint8ClampedArray;
+}
+
+/**
+ * Loads an uploaded certificate image in the browser, extracts its natural dimensions,
+ * primary typography ink color, and automatically detects the clean blank name-filling zone.
+ */
+export function analyzeUploadedCertificateTemplate(
+  imageSrc: string,
+  fallbackInk = DEFAULT_CERT_PRIMARY_TEXT_COLOR
+): Promise<AnalyzedCertificateTemplate> {
+  return new Promise((resolve, reject) => {
+    if (!imageSrc || typeof document === 'undefined') {
+      reject(new Error('Certificate image data is empty or unavailable.'));
+      return;
+    }
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const naturalW = img.naturalWidth || img.width || CERT_CANVAS_WIDTH;
+        const naturalH = img.naturalHeight || img.height || CERT_CANVAS_HEIGHT;
+
+        // Downscale preserving exact aspect ratio for fast (<12ms) high-accuracy pixel analysis
+        const maxSampleEdge = 320;
+        const scale = Math.min(1, maxSampleEdge / Math.max(naturalW, naturalH));
+        const sampleWidth = Math.max(60, Math.round(naturalW * scale));
+        const sampleHeight = Math.max(60, Math.round(naturalH * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = sampleWidth;
+        canvas.height = sampleHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable for template analysis.'));
+          return;
+        }
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, sampleWidth, sampleHeight);
+        ctx.drawImage(img, 0, 0, sampleWidth, sampleHeight);
+
+        const fullData = ctx.getImageData(0, 0, sampleWidth, sampleHeight).data;
+        const nameSlot = detectCertificateNameSlotFromPixels(fullData, sampleWidth, sampleHeight);
+
+        // Extract primary ink color from interior 76% x 72% region so borders don't bias ink tone
+        const sx = Math.round(sampleWidth * 0.12);
+        const sy = Math.round(sampleHeight * 0.14);
+        const sw = Math.max(20, Math.round(sampleWidth * 0.76));
+        const sh = Math.max(20, Math.round(sampleHeight * 0.72));
+        const interiorData = ctx.getImageData(sx, sy, sw, sh).data;
+        const primaryInkColor = extractPrimaryInkColorFromPixels(interiorData, fallbackInk);
+        const { bgIsLight } = estimatePaperBackgroundRgb(fullData, sampleWidth, sampleHeight);
+
+        resolve({
+          primaryInkColor,
+          nameSlot,
+          width: naturalW,
+          height: naturalH,
+          backgroundIsLight: bgIsLight,
+          sampleWidth,
+          sampleHeight,
+          sampledRgba: new Uint8ClampedArray(fullData),
+        });
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Failed to analyze certificate template.'));
+      }
+    };
+    img.onerror = () => reject(new Error('Could not decode uploaded certificate image.'));
+    img.src = imageSrc;
+  });
+}
+
+/**
  * Inspects an uploaded certificate image (focusing on the central text area to avoid decorative borders)
  * and extracts its primary text ink color so candidate names blend seamlessly with the certificate design.
  */
@@ -401,43 +1103,9 @@ export function extractCertificatePrimaryTextColor(
   imageSrc: string,
   fallbackHex = DEFAULT_CERT_PRIMARY_TEXT_COLOR
 ): Promise<string> {
-  return new Promise((resolve) => {
-    if (!imageSrc || typeof document === 'undefined') {
-      resolve(fallbackHex);
-      return;
-    }
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      try {
-        const sampleW = 160;
-        const sampleH = 113;
-        const canvas = document.createElement('canvas');
-        canvas.width = sampleW;
-        canvas.height = sampleH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(fallbackHex);
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, sampleW, sampleH);
-        ctx.drawImage(img, 0, 0, sampleW, sampleH);
-
-        // Sample the interior 76% x 72% region so decorative corner borders don't bias text color detection
-        const sx = Math.round(sampleW * 0.12);
-        const sy = Math.round(sampleH * 0.14);
-        const sw = Math.round(sampleW * 0.76);
-        const sh = Math.round(sampleH * 0.72);
-        const data = ctx.getImageData(sx, sy, sw, sh).data;
-        resolve(extractPrimaryInkColorFromPixels(data, fallbackHex));
-      } catch {
-        resolve(fallbackHex);
-      }
-    };
-    img.onerror = () => resolve(fallbackHex);
-    img.src = imageSrc;
-  });
+  return analyzeUploadedCertificateTemplate(imageSrc, fallbackHex)
+    .then((res) => res.primaryInkColor)
+    .catch(() => fallbackHex);
 }
 
 /**
@@ -458,7 +1126,6 @@ export function fitTextFontSize(
     return baseFontSize;
   }
 
-  // Binary search for the largest integer font size that fits cleanly inside maxWidthPx
   let low = minFontSize;
   let high = baseFontSize;
   let best = minFontSize;
@@ -502,677 +1169,6 @@ function loadImg(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-function drawTrackedText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  centerX: number,
-  y: number,
-  letterSpacing: number
-): void {
-  if (!text) return;
-  if (letterSpacing <= 0) {
-    ctx.textAlign = 'center';
-    ctx.fillText(text, centerX, y);
-    return;
-  }
-  const chars = Array.from(text);
-  const widths = chars.map((ch) => ctx.measureText(ch).width);
-  const totalWidth =
-    widths.reduce((sum, w) => sum + w, 0) + letterSpacing * Math.max(0, chars.length - 1);
-  let cursor = centerX - totalWidth / 2;
-  ctx.textAlign = 'left';
-  for (let i = 0; i < chars.length; i++) {
-    ctx.fillText(chars[i], cursor, y);
-    cursor += widths[i] + letterSpacing;
-  }
-  ctx.textAlign = 'center';
-}
-
-function drawGuillocheWatermark(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  strokeColor: string
-): void {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 1.1;
-
-  // Concentric fine geometric rosette petals (diploma security paper pattern)
-  const petals = 24;
-  for (let i = 0; i < petals; i++) {
-    ctx.save();
-    ctx.rotate((i * Math.PI * 2) / petals);
-    ctx.beginPath();
-    ctx.ellipse(0, -radius * 0.42, radius * 0.16, radius * 0.44, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  for (const frac of [0.32, 0.62, 0.86, 0.96]) {
-    ctx.beginPath();
-    ctx.arc(0, 0, radius * frac, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function drawFiligreeCorner(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  scaleX: 1 | -1,
-  scaleY: 1 | -1,
-  primaryHex: string,
-  goldHex: string
-): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scaleX, scaleY);
-
-  // Outer architectural L-bracket
-  ctx.strokeStyle = primaryHex;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(0, 62);
-  ctx.lineTo(0, 0);
-  ctx.lineTo(62, 0);
-  ctx.stroke();
-
-  // Inner gold double-step bracket
-  ctx.strokeStyle = goldHex;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(10, 48);
-  ctx.lineTo(10, 10);
-  ctx.lineTo(48, 10);
-  ctx.stroke();
-
-  // Graceful curved acanthus flourishes
-  ctx.beginPath();
-  ctx.moveTo(18, 44);
-  ctx.quadraticCurveTo(18, 18, 44, 18);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(26, 36);
-  ctx.quadraticCurveTo(26, 26, 36, 26);
-  ctx.stroke();
-
-  // Engraved gold corner diamond stud
-  ctx.fillStyle = goldHex;
-  ctx.beginPath();
-  ctx.moveTo(18, 11);
-  ctx.lineTo(25, 18);
-  ctx.lineTo(18, 25);
-  ctx.lineTo(11, 18);
-  ctx.closePath();
-  ctx.fill();
-
-  // Terminal dots
-  ctx.beginPath();
-  ctx.arc(54, 10, 3, 0, Math.PI * 2);
-  ctx.arc(10, 54, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
-}
-
-function drawGoldFoilMedallionSeal(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  primaryHex: string,
-  goldDark: string,
-  goldMid: string,
-  goldLight: string,
-  shortLabel: string
-): void {
-  ctx.save();
-
-  // Dual notched ceremonial ribbon tails behind seal
-  const drawTail = (angleRad: number) => {
-    ctx.save();
-    ctx.translate(cx, cy + 28);
-    ctx.rotate(angleRad);
-    ctx.beginPath();
-    ctx.moveTo(-20, 0);
-    ctx.lineTo(20, 0);
-    ctx.lineTo(22, 86);
-    ctx.lineTo(0, 68);
-    ctx.lineTo(-22, 86);
-    ctx.closePath();
-    ctx.fillStyle = primaryHex;
-    ctx.fill();
-
-    // Inner gold trim stripes on ribbon
-    ctx.strokeStyle = goldLight;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-13, 6);
-    ctx.lineTo(-14, 74);
-    ctx.moveTo(13, 6);
-    ctx.lineTo(14, 74);
-    ctx.stroke();
-    ctx.restore();
-  };
-  drawTail(-0.28);
-  drawTail(0.28);
-
-  // Soft drop shadow beneath embossed seal
-  ctx.save();
-  ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 5;
-
-  // 24-point scalloped metallic gold seal outer contour
-  const spikes = 24;
-  const outerR = 62;
-  const innerR = 54;
-  ctx.beginPath();
-  for (let i = 0; i < spikes * 2; i++) {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const angle = (i * Math.PI) / spikes - Math.PI / 2;
-    const px = cx + Math.cos(angle) * r;
-    const py = cy + Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-
-  const foilGrad = ctx.createLinearGradient(cx - 56, cy - 56, cx + 56, cy + 56);
-  foilGrad.addColorStop(0, goldLight);
-  foilGrad.addColorStop(0.32, goldMid);
-  foilGrad.addColorStop(0.55, '#F3DF9A');
-  foilGrad.addColorStop(0.82, goldDark);
-  foilGrad.addColorStop(1, goldMid);
-  ctx.fillStyle = foilGrad;
-  ctx.fill();
-  ctx.restore();
-
-  // Concentric engraved rings
-  ctx.strokeStyle = 'rgba(255, 250, 232, 0.72)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 46, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = primaryHex;
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 41, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Deep embossed core disc (luminous warm champagne-gold for crisp legibility)
-  const coreGrad = ctx.createRadialGradient(cx - 10, cy - 12, 4, cx, cy, 38);
-  coreGrad.addColorStop(0, '#FFF5CC');
-  coreGrad.addColorStop(0.62, '#E5C068');
-  coreGrad.addColorStop(1, goldDark);
-  ctx.fillStyle = coreGrad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 38, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Star ring dots
-  ctx.fillStyle = 'rgba(255, 252, 238, 0.92)';
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI * 2) / 12;
-    ctx.beginPath();
-    ctx.arc(cx + Math.cos(a) * 32, cy + Math.sin(a) * 32, 1.35, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Center seal lettering
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = primaryHex;
-  const cleanShort = (shortLabel || 'OFFICIAL').trim().toUpperCase().slice(0, 8);
-  ctx.font = '800 15.5px "Cinzel", Georgia, serif';
-  ctx.fillText(cleanShort, cx, cy - 7);
-
-  // Micro engraved divider inside medallion
-  ctx.strokeStyle = 'rgba(16, 36, 78, 0.35)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(cx - 16, cy + 3);
-  ctx.lineTo(cx + 16, cy + 3);
-  ctx.stroke();
-
-  ctx.font = '700 8.5px "Plus Jakarta Sans", sans-serif';
-  ctx.fillStyle = primaryHex;
-  ctx.fillText('OFFICIAL SEAL', cx, cy + 13);
-
-  ctx.restore();
-}
-
-function getThemePalette(theme: BuiltInCertificateTheme, brandAccent: string) {
-  if (theme === 'emerald-prestige') {
-    return {
-      primary: '#0D3B2E',
-      primarySoft: '#165B46',
-      goldDark: '#9A742B',
-      goldMid: '#C29842',
-      goldLight: '#E8CC7D',
-      paperTop: '#FEFEF9',
-      paperBottom: '#F5F4EC',
-      mutedInk: '#4B5B53',
-      subduedInk: '#6B726E',
-      isExecutive: false,
-    };
-  }
-  if (theme === 'modern-executive') {
-    return {
-      primary: '#0F172A',
-      primarySoft: brandAccent || '#1E3A8A',
-      goldDark: '#9E7529',
-      goldMid: '#C6993F',
-      goldLight: '#E8CB7A',
-      paperTop: '#FFFFFF',
-      paperBottom: '#F8FAFC',
-      mutedInk: '#475569',
-      subduedInk: '#64748B',
-      isExecutive: true,
-    };
-  }
-  return {
-    primary: '#10244E',
-    primarySoft: '#1B3B8C',
-    goldDark: '#966E24',
-    goldMid: '#B88A38',
-    goldLight: '#E5C675',
-    paperTop: '#FFFDF8',
-    paperBottom: '#F5F0E4',
-    mutedInk: '#475569',
-    subduedInk: '#6E6250',
-    isExecutive: false,
-  };
-}
-
-/**
- * Draws a museum/university-grade ceremonial certificate template when the organization
- * hasn't uploaded a custom PNG/JPG artwork yet.
- */
-async function drawBuiltInCertificateBackground(
-  ctx: CanvasRenderingContext2D,
-  settings: DeptSettings,
-  form: DeptForm,
-  options: {
-    theme: BuiltInCertificateTheme;
-    subtitle: string;
-    hasEventTitleOverlay: boolean;
-    hasDateOverlay: boolean;
-    hasCertIdOverlay: boolean;
-    dateIssued: string;
-    certificateId: string;
-  }
-): Promise<string> {
-  const w = CERT_CANVAS_WIDTH;
-  const h = CERT_CANVAS_HEIGHT;
-  const pal = getThemePalette(options.theme, settings.accentColor || '#1B3B8C');
-  const [pr, pg, pb] = hexToRgb(pal.primary);
-  const [gr, gg, gb] = hexToRgb(pal.goldMid);
-
-  // 1. Archival Paper Base with Subtle Focal Luminance
-  const paperGrad = ctx.createLinearGradient(0, 0, w, h);
-  paperGrad.addColorStop(0, pal.paperTop);
-  paperGrad.addColorStop(0.5, '#FFFFFF');
-  paperGrad.addColorStop(1, pal.paperBottom);
-  ctx.fillStyle = paperGrad;
-  ctx.fillRect(0, 0, w, h);
-
-  const glow = ctx.createRadialGradient(w * 0.5, h * 0.45, 60, w * 0.5, h * 0.5, w * 0.65);
-  glow.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, 0.055)`);
-  glow.addColorStop(0.6, `rgba(${pr}, ${pg}, ${pb}, 0.015)`);
-  glow.addColorStop(1, `rgba(${pr}, ${pg}, ${pb}, 0.04)`);
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, w, h);
-
-  // 2. Subtle Diploma Security Guilloché Rosette Watermark
-  drawGuillocheWatermark(ctx, w / 2, h * 0.5, 310, `rgba(${gr}, ${gg}, ${gb}, 0.085)`);
-
-  // Metallic gold linear gradient for borders & rules
-  const goldGrad = ctx.createLinearGradient(0, 0, w, h);
-  goldGrad.addColorStop(0, pal.goldDark);
-  goldGrad.addColorStop(0.28, pal.goldLight);
-  goldGrad.addColorStop(0.52, pal.goldMid);
-  goldGrad.addColorStop(0.76, pal.goldLight);
-  goldGrad.addColorStop(1, pal.goldDark);
-
-  if (pal.isExecutive) {
-    // === MODERN EXECUTIVE ARCHITECTURAL FRAME ===
-    // Left deep architectural ribbon panel
-    ctx.fillStyle = pal.primary;
-    ctx.fillRect(0, 0, 76, h);
-    ctx.fillStyle = goldGrad;
-    ctx.fillRect(76, 0, 8, h);
-
-    // Right subtle balancing vertical hairline
-    ctx.fillStyle = pal.primary;
-    ctx.fillRect(w - 22, 0, 22, h);
-
-    // Top & bottom subtle corner geometric accents
-    ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, 0.16)`;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(112, 42, w - 166, h - 84);
-
-    ctx.strokeStyle = goldGrad;
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(124, 54, w - 190, h - 108);
-
-    // Corner gold precision ticks
-    drawFiligreeCorner(ctx, 134, 64, 1, 1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, w - 76, 64, -1, 1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, 134, h - 64, 1, -1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, w - 76, h - 64, -1, -1, pal.primary, pal.goldMid);
-  } else {
-    // === CLASSIC ROYAL / EMERALD CEREMONIAL DIPLOMA FRAME ===
-    // Mitered heraldic corner ribbons at all 4 outer corners (tight geometry so inner filigree stays 100% clear)
-    const drawCornerRibbon = (cx: number, cy: number, sx: 1 | -1, sy: 1 | -1) => {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(sx, sy);
-
-      // Deep outer corner triangle
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(136, 0);
-      ctx.lineTo(0, 136);
-      ctx.closePath();
-      ctx.fillStyle = pal.primary;
-      ctx.fill();
-
-      // Burnished metallic gold inner ribbon
-      ctx.beginPath();
-      ctx.moveTo(136, 0);
-      ctx.lineTo(154, 0);
-      ctx.lineTo(0, 154);
-      ctx.lineTo(0, 136);
-      ctx.closePath();
-      ctx.fillStyle = goldGrad;
-      ctx.fill();
-
-      // Secondary delicate accent stripe
-      ctx.beginPath();
-      ctx.moveTo(106, 0);
-      ctx.lineTo(114, 0);
-      ctx.lineTo(0, 114);
-      ctx.lineTo(0, 106);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(255, 248, 225, 0.34)';
-      ctx.fill();
-
-      ctx.restore();
-    };
-    drawCornerRibbon(0, 0, 1, 1);
-    drawCornerRibbon(w, 0, -1, 1);
-    drawCornerRibbon(0, h, 1, -1);
-    drawCornerRibbon(w, h, -1, -1);
-
-    // Layered engraved border frames
-    ctx.strokeStyle = pal.primary;
-    ctx.lineWidth = 10;
-    ctx.strokeRect(38, 38, w - 76, h - 76);
-
-    ctx.strokeStyle = goldGrad;
-    ctx.lineWidth = 4;
-    ctx.strokeRect(54, 54, w - 108, h - 108);
-
-    ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, 0.28)`;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(66, 66, w - 132, h - 132);
-
-    // Fine dotted security micro-frame
-    ctx.save();
-    ctx.strokeStyle = `rgba(${gr}, ${gg}, ${gb}, 0.45)`;
-    ctx.lineWidth = 1.25;
-    ctx.setLineDash([3, 7]);
-    ctx.strokeRect(74, 74, w - 148, h - 148);
-    ctx.restore();
-
-    // Hand-crafted corner filigree brackets cleanly inset inside the ivory frame
-    drawFiligreeCorner(ctx, 88, 88, 1, 1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, w - 88, 88, -1, 1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, 88, h - 88, 1, -1, pal.primary, pal.goldMid);
-    drawFiligreeCorner(ctx, w - 88, h - 88, -1, -1, pal.primary, pal.goldMid);
-  }
-
-  const centerX = pal.isExecutive ? w / 2 + 24 : w / 2;
-
-  // 3. Heraldic Institutional Crest & University / Department Lockup
-  const crestSrc = settings.universityLogoDataUrl || settings.logoDataUrl;
-  const logoImg = await loadImg(crestSrc);
-  if (logoImg) {
-    const logoSize = 104;
-    const logoY = 148;
-    ctx.save();
-    // Outer metallic gold halo
-    ctx.beginPath();
-    ctx.arc(centerX, logoY, logoSize / 2 + 10, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = goldGrad;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(centerX, logoY, logoSize / 2 + 4, 0, Math.PI * 2);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, 0.25)`;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(centerX, logoY, logoSize / 2, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.drawImage(logoImg, centerX - logoSize / 2, logoY - logoSize / 2, logoSize, logoSize);
-    ctx.restore();
-  }
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  const uniLabel = (settings.universityName || 'UNIVERSITY OF ENGINEERING AND TECHNOLOGY').toUpperCase();
-  const fittedUniSize = fitTextFontSize(uniLabel, w * 0.72, 23, 15, (sz) => {
-    ctx.font = `700 ${sz}px "Cinzel", Georgia, serif`;
-    return ctx.measureText(uniLabel).width + uniLabel.length * 2.4;
-  });
-  ctx.fillStyle = pal.primary;
-  ctx.font = `700 ${fittedUniSize}px "Cinzel", Georgia, serif`;
-  drawTrackedText(ctx, uniLabel, centerX, 232, 2.4);
-
-  // Subtle gold diamond divider between University & Department
-  const deptLabel = (settings.departmentName || '').toUpperCase();
-  if (deptLabel) {
-    ctx.fillStyle = pal.goldDark;
-    ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
-    drawTrackedText(ctx, deptLabel, centerX, 266, 3.2);
-  }
-
-  // 4. Monumental Ceremonial Title Lockup
-  ctx.fillStyle = pal.primary;
-  ctx.font = '800 62px "Cinzel", Georgia, serif';
-  drawTrackedText(ctx, 'CERTIFICATE', centerX, 344, 7.5);
-
-  const cleanSubtitle = (options.subtitle || 'OF PARTICIPATION').trim().toUpperCase();
-  ctx.fillStyle = pal.goldDark;
-  ctx.font = '700 22px "Cinzel", Georgia, serif';
-  const subTextWidth = ctx.measureText(cleanSubtitle).width + cleanSubtitle.length * 4.5;
-  drawTrackedText(ctx, cleanSubtitle, centerX, 396, 4.5);
-
-  // Flanked gold ornamental rules on both sides of subtitle
-  const ruleHalfGap = subTextWidth / 2 + 24;
-  const ruleSpan = 128;
-  ctx.strokeStyle = goldGrad;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(centerX - ruleHalfGap - ruleSpan, 396);
-  ctx.lineTo(centerX - ruleHalfGap, 396);
-  ctx.moveTo(centerX + ruleHalfGap, 396);
-  ctx.lineTo(centerX + ruleHalfGap + ruleSpan, 396);
-  ctx.stroke();
-
-  // Small gold diamonds capping the subtitle lines
-  ctx.fillStyle = pal.goldMid;
-  for (const dx of [centerX - ruleHalfGap, centerX + ruleHalfGap]) {
-    ctx.beginPath();
-    ctx.moveTo(dx, 391);
-    ctx.lineTo(dx + 5, 396);
-    ctx.lineTo(dx, 401);
-    ctx.lineTo(dx - 5, 396);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Refined italic lead-in above candidate name
-  ctx.fillStyle = pal.mutedInk;
-  ctx.font = 'italic 600 28px "Cormorant Garamond", Georgia, serif';
-  ctx.fillText('This certificate is proudly presented to', centerX, 458);
-
-  // 5. Engraved Tapering Flourish Divider Beneath Candidate Name Stage (name sits around y=568)
-  const nameRuleY = 634;
-  const nameRuleGrad = ctx.createLinearGradient(centerX - 420, nameRuleY, centerX + 420, nameRuleY);
-  nameRuleGrad.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, 0)`);
-  nameRuleGrad.addColorStop(0.18, pal.goldMid);
-  nameRuleGrad.addColorStop(0.5, pal.primary);
-  nameRuleGrad.addColorStop(0.82, pal.goldMid);
-  nameRuleGrad.addColorStop(1, `rgba(${gr}, ${gg}, ${gb}, 0)`);
-  ctx.strokeStyle = nameRuleGrad;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.moveTo(centerX - 420, nameRuleY);
-  ctx.lineTo(centerX + 420, nameRuleY);
-  ctx.stroke();
-
-  // Central ornamental gold diamond finial on name rule
-  ctx.fillStyle = pal.goldMid;
-  ctx.beginPath();
-  ctx.moveTo(centerX, nameRuleY - 7);
-  ctx.lineTo(centerX + 10, nameRuleY);
-  ctx.lineTo(centerX, nameRuleY + 7);
-  ctx.lineTo(centerX - 10, nameRuleY);
-  ctx.closePath();
-  ctx.fill();
-
-  // 6. Citation Prose & Auto-Fitted Event Title
-  ctx.fillStyle = pal.mutedInk;
-  ctx.font = 'italic 600 27px "Cormorant Garamond", Georgia, serif';
-  ctx.fillText(
-    'in recognition of active participation and valued contribution to',
-    centerX,
-    686
-  );
-
-  if (!options.hasEventTitleOverlay && form.title.trim()) {
-    const cleanTitle = form.title.trim();
-    const fittedEventSize = fitTextFontSize(cleanTitle, w * 0.72, 36, 20, (sz) => {
-      ctx.font = `700 ${sz}px "Cinzel", "Plus Jakarta Sans", serif`;
-      return ctx.measureText(cleanTitle).width;
-    });
-    ctx.fillStyle = pal.primary;
-    ctx.font = `700 ${fittedEventSize}px "Cinzel", "Plus Jakarta Sans", serif`;
-    ctx.fillText(cleanTitle, centerX, 744);
-  }
-
-  // Optional subtle venue / category subtitle line
-  const eventSubMeta = [form.venue?.trim(), settings.departmentName?.trim()]
-    .filter(Boolean)
-    .join('  ·  ');
-  if (eventSubMeta) {
-    ctx.fillStyle = pal.subduedInk;
-    ctx.font = '500 16px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(eventSubMeta, centerX, 788);
-  }
-
-  // 7. Ceremonial Footer: Dual Signature Blocks + Center Gold Foil Seal
-  const sigY = 934;
-  const leftSigX = pal.isExecutive ? 395 : 365;
-  const rightSigX = pal.isExecutive ? w - 345 : w - 365;
-  const sigHalfLen = 158;
-
-  // Signature rules with subtle gold highlight
-  ctx.strokeStyle = pal.primary;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(leftSigX - sigHalfLen, sigY);
-  ctx.lineTo(leftSigX + sigHalfLen, sigY);
-  ctx.moveTo(rightSigX - sigHalfLen, sigY);
-  ctx.lineTo(rightSigX + sigHalfLen, sigY);
-  ctx.stroke();
-
-  ctx.strokeStyle = pal.goldMid;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(leftSigX - sigHalfLen + 24, sigY + 4);
-  ctx.lineTo(leftSigX + sigHalfLen - 24, sigY + 4);
-  ctx.moveTo(rightSigX - sigHalfLen + 24, sigY + 4);
-  ctx.lineTo(rightSigX + sigHalfLen - 24, sigY + 4);
-  ctx.stroke();
-
-  if (settings.authorizedSignatureDataUrl) {
-    const sigImg = await loadImg(settings.authorizedSignatureDataUrl);
-    if (sigImg) {
-      ctx.drawImage(sigImg, rightSigX - 90, sigY - 82, 180, 74);
-    }
-  }
-
-  // Center Embossed Gold Foil Medallion Seal (or custom uploaded official stamp)
-  if (settings.officialStampDataUrl) {
-    const stampImg = await loadImg(settings.officialStampDataUrl);
-    if (stampImg) {
-      ctx.save();
-      ctx.globalAlpha = 0.9;
-      ctx.drawImage(stampImg, centerX - 66, sigY - 94, 132, 132);
-      ctx.restore();
-    }
-  } else {
-    drawGoldFoilMedallionSeal(
-      ctx,
-      centerX,
-      sigY - 28,
-      pal.primary,
-      pal.goldDark,
-      pal.goldMid,
-      pal.goldLight,
-      settings.universityShortName || settings.refPrefix || 'OFFICIAL'
-    );
-  }
-
-  ctx.fillStyle = pal.primary;
-  ctx.font = '700 21px "Cinzel", Georgia, serif';
-  ctx.fillText(settings.adminName || 'Program Coordinator', leftSigX, sigY + 29);
-  ctx.fillText(settings.hodName || 'Head of Department', rightSigX, sigY + 29);
-
-  ctx.fillStyle = pal.mutedInk;
-  ctx.font = '600 15px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(settings.adminTitle || 'Program Coordinator', leftSigX, sigY + 54);
-  ctx.fillText(settings.hodTitle || 'Head of Department', rightSigX, sigY + 54);
-
-  // 8. Quiet Archival Metadata Footer (inset safely clear of corner filigree & ribbons)
-  ctx.font = '500 13px "JetBrains Mono", monospace';
-  ctx.fillStyle = pal.subduedInk;
-  const footerMetaY = h - 104;
-  if (!options.hasDateOverlay && options.dateIssued) {
-    ctx.textAlign = 'left';
-    ctx.fillText(
-      `ISSUED: ${options.dateIssued.toUpperCase()}`,
-      pal.isExecutive ? 218 : 184,
-      footerMetaY
-    );
-  }
-  if (!options.hasCertIdOverlay && options.certificateId) {
-    ctx.textAlign = 'right';
-    ctx.fillText(
-      `CREDENTIAL ID: ${options.certificateId}`,
-      w - (pal.isExecutive ? 168 : 184),
-      footerMetaY
-    );
-  }
-  ctx.textAlign = 'center';
-
-  return pal.primary;
-}
-
 export interface RenderCertificateInput {
   form: DeptForm;
   record: FormRecord;
@@ -1195,9 +1191,9 @@ export interface RenderedCertificateBundle {
 }
 
 /**
- * Renders a high-resolution personalized Certificate onto an HTML5 Canvas using
- * the Smart Auto-Adjust Name Fitting Engine (ctx.measureText) matched to the
- * certificate's primary text ink color. Never adds a QR code.
+ * Renders a high-resolution personalized Certificate onto an HTML5 Canvas using the
+ * form's uploaded certificate template, preserving its exact aspect ratio and placing
+ * each participant's name cleanly in the detected/configured name-filling area.
  */
 export async function renderCertificateToCanvas(
   canvas: HTMLCanvasElement,
@@ -1207,16 +1203,36 @@ export async function renderCertificateToCanvas(
   verificationUrl: string;
   fittedFontSizes: Record<string, number>;
   appliedPrimaryTextColor: string;
+  canvasWidth: number;
+  canvasHeight: number;
 }> {
   const { form, record, settings, config, origin, showBoundingGuides, overrideValues } = input;
-  canvas.width = CERT_CANVAS_WIDTH;
-  canvas.height = CERT_CANVAS_HEIGHT;
+
+  if (!hasUploadedCertificateTemplate(config)) {
+    throw new Error(MISSING_CERTIFICATE_TEMPLATE_ERROR);
+  }
+
+  const bgImg = await loadImg(config.templateDataUrl);
+  if (!bgImg) {
+    throw new Error(
+      'Unable to load the saved certificate artwork. Please re-upload the certificate image.'
+    );
+  }
+
+  const naturalW = bgImg.naturalWidth || config.templateWidth || CERT_CANVAS_WIDTH;
+  const naturalH = bgImg.naturalHeight || config.templateHeight || CERT_CANVAS_HEIGHT;
+  const { width: canvasWidth, height: canvasHeight } = computeCertificateCanvasSize(
+    naturalW,
+    naturalH
+  );
+
+  canvas.width = canvasWidth;
+  canvas.height = canvasHeight;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Canvas 2D context unavailable.');
   }
 
-  // Wait briefly for web fonts (Cinzel, Cormorant Garamond) so canvas renders engraved typography crisply
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await Promise.race([
       document.fonts.ready.catch(() => undefined),
@@ -1227,16 +1243,17 @@ export async function renderCertificateToCanvas(
   let resolvedPrimaryColor =
     config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR;
 
-  const normalizedPre = normalizeCertificateConfig(config, resolvedPrimaryColor);
-  const hasEventTitleOverlay = normalizedPre.fields.some(
-    (f) => f.key === 'eventTitle' && f.enabled
-  );
-  const hasDateOverlay = normalizedPre.fields.some(
-    (f) => f.key === 'dateIssued' && f.enabled
-  );
-  const hasCertIdOverlay = normalizedPre.fields.some(
-    (f) => f.key === 'certificateId' && f.enabled
-  );
+  // Draw the uploaded certificate template cleanly at its exact natural aspect ratio
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  ctx.drawImage(bgImg, 0, 0, canvasWidth, canvasHeight);
+
+  if (config.autoMatchTextColor !== false && !config.detectedPrimaryTextColor) {
+    resolvedPrimaryColor = await extractCertificatePrimaryTextColor(
+      config.templateDataUrl,
+      DEFAULT_CERT_PRIMARY_TEXT_COLOR
+    );
+  }
 
   const certificateId =
     overrideValues?.certificateId || getCertificateId(record, settings.refPrefix);
@@ -1250,50 +1267,6 @@ export async function renderCertificateToCanvas(
       month: 'short',
       year: 'numeric',
     });
-
-  const activeTheme: BuiltInCertificateTheme = config.builtInTheme || 'royal-academic';
-  const activeSubtitle = config.certificateSubtitle || 'OF PARTICIPATION';
-  let usingBuiltInTemplate = false;
-
-  // 1. Background (Custom Uploaded Artwork or Built-in Ceremonial Diploma)
-  if (config.templateDataUrl) {
-    const bgImg = await loadImg(config.templateDataUrl);
-    if (bgImg) {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, CERT_CANVAS_WIDTH, CERT_CANVAS_HEIGHT);
-      ctx.drawImage(bgImg, 0, 0, CERT_CANVAS_WIDTH, CERT_CANVAS_HEIGHT);
-
-      // If autoMatchTextColor is enabled and no detected color was cached yet, sample it directly
-      if (config.autoMatchTextColor !== false && !config.detectedPrimaryTextColor) {
-        resolvedPrimaryColor = await extractCertificatePrimaryTextColor(
-          config.templateDataUrl,
-          DEFAULT_CERT_PRIMARY_TEXT_COLOR
-        );
-      }
-    } else {
-      usingBuiltInTemplate = true;
-      resolvedPrimaryColor = await drawBuiltInCertificateBackground(ctx, settings, form, {
-        theme: activeTheme,
-        subtitle: activeSubtitle,
-        hasEventTitleOverlay,
-        hasDateOverlay,
-        hasCertIdOverlay,
-        dateIssued,
-        certificateId,
-      });
-    }
-  } else {
-    usingBuiltInTemplate = true;
-    resolvedPrimaryColor = await drawBuiltInCertificateBackground(ctx, settings, form, {
-      theme: activeTheme,
-      subtitle: activeSubtitle,
-      hasEventTitleOverlay,
-      hasDateOverlay,
-      hasCertIdOverlay,
-      dateIssued,
-      certificateId,
-    });
-  }
 
   const normalizedConfig = normalizeCertificateConfig(config, resolvedPrimaryColor);
 
@@ -1321,13 +1294,39 @@ export async function renderCertificateToCanvas(
   };
 
   const fittedFontSizes: Record<string, number> = {};
-  const executiveXOffsetPx = usingBuiltInTemplate && activeTheme === 'modern-executive' ? 24 : 0;
+
+  // Optional visual guide showing the auto-detected blank band / underline when editing
+  if (showBoundingGuides && normalizedConfig.detectedNameSlot) {
+    const slot = normalizedConfig.detectedNameSlot;
+    if (
+      typeof slot.bandTopPct === 'number' &&
+      typeof slot.bandBottomPct === 'number' &&
+      slot.bandBottomPct > slot.bandTopPct
+    ) {
+      ctx.save();
+      const bandTopPx = (slot.bandTopPct / 100) * canvasHeight;
+      const bandBotPx = (slot.bandBottomPct / 100) * canvasHeight;
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
+      ctx.fillRect(0, bandTopPx, canvasWidth, bandBotPx - bandTopPx);
+      if (typeof slot.lineY === 'number') {
+        const linePx = (slot.lineY / 100) * canvasHeight;
+        ctx.strokeStyle = 'rgba(16, 185, 129, 0.65)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(canvasWidth * 0.14, linePx);
+        ctx.lineTo(canvasWidth * 0.86, linePx);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
 
   for (const field of normalizedConfig.fields) {
     if (!field.enabled) continue;
-    const xPx = (field.x / 100) * CERT_CANVAS_WIDTH + executiveXOffsetPx;
-    const yPx = (field.y / 100) * CERT_CANVAS_HEIGHT;
-    const maxWidthPx = (field.maxWidth / 100) * CERT_CANVAS_WIDTH;
+    const xPx = (field.x / 100) * canvasWidth;
+    const yPx = (field.y / 100) * canvasHeight;
+    const maxWidthPx = (field.maxWidth / 100) * canvasWidth;
 
     const text = (valueMap[field.key] || '').trim();
     if (!text) continue;
@@ -1343,10 +1342,10 @@ export async function renderCertificateToCanvas(
     // Optional Designer Bounding Box Guide
     if (showBoundingGuides) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(37, 99, 235, 0.45)';
+      ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
       ctx.setLineDash([8, 6]);
       ctx.lineWidth = 2;
-      const boxH = fittedSize * 1.45;
+      const boxH = fittedSize * 1.38;
       const boxX =
         field.align === 'left'
           ? xPx
@@ -1376,26 +1375,30 @@ export async function renderCertificateToCanvas(
     verificationUrl,
     fittedFontSizes,
     appliedPrimaryTextColor: resolvedPrimaryColor,
+    canvasWidth,
+    canvasHeight,
   };
 }
 
 /**
- * Generates high-resolution PNG + A4 Landscape PDF certificate assets for download or email dispatch.
+ * Generates high-resolution PNG + aspect-accurate PDF certificate assets for download or email dispatch.
  */
 export async function generateCertificateBundle(
   input: RenderCertificateInput
 ): Promise<RenderedCertificateBundle> {
   const canvas = document.createElement('canvas');
-  const { certificateId, verificationUrl } = await renderCertificateToCanvas(canvas, {
-    ...input,
-    showBoundingGuides: false,
-  });
+  const { certificateId, verificationUrl, canvasWidth, canvasHeight } =
+    await renderCertificateToCanvas(canvas, {
+      ...input,
+      showBoundingGuides: false,
+    });
 
   const pngDataUrl = canvas.toDataURL('image/png', 1.0);
+  const pageSpec = computeCertificatePdfPageSpec(canvasWidth, canvasHeight);
   const pdfDoc = new jsPDF({
-    orientation: 'landscape',
+    orientation: pageSpec.orientation,
     unit: 'mm',
-    format: 'a4',
+    format: pageSpec.format,
   });
   const pageW = pdfDoc.internal.pageSize.getWidth();
   const pageH = pdfDoc.internal.pageSize.getHeight();
@@ -1452,9 +1455,9 @@ export interface BulkCertificateExportInput {
   onProgress?: (completed: number, total: number, currentName: string) => void;
 }
 
-function resolveParticipantNameForRecord(
+export function resolveParticipantNameForRecord(
   record: FormRecord,
-  config: CertificateConfig,
+  config: Pick<CertificateConfig, 'nameFieldId'>,
   index: number
 ): string {
   return (
@@ -1476,14 +1479,16 @@ function slugifyFormTitle(title: string): string {
 }
 
 /**
- * Generates ONE combined landscape A4 PDF containing personalized certificates
- * for ALL provided participants at once. Defaults to strict Name-Only mode so only
- * the candidate's name (auto-sized & matched to the certificate ink) is placed in the blank.
+ * Generates ONE combined aspect-accurate PDF containing personalized certificates
+ * for ALL provided participants at once using the form's uploaded certificate template.
  */
 export async function downloadAllCertificatesPdf(
   input: BulkCertificateExportInput
 ): Promise<{ fileName: string; count: number }> {
   const { form, records, settings, config, origin, nameOnly = true, onProgress } = input;
+  if (!hasUploadedCertificateTemplate(config)) {
+    throw new Error(MISSING_CERTIFICATE_TEMPLATE_ERROR);
+  }
   if (records.length === 0) {
     throw new Error('No participant records available to generate certificates.');
   }
@@ -1492,11 +1497,7 @@ export async function downloadAllCertificatesPdf(
     ? buildNameOnlyCertificateConfig(config)
     : normalizeCertificateConfig(config);
 
-  if (
-    effectiveConfig.templateDataUrl &&
-    effectiveConfig.autoMatchTextColor !== false &&
-    !effectiveConfig.detectedPrimaryTextColor
-  ) {
+  if (effectiveConfig.autoMatchTextColor !== false && !effectiveConfig.detectedPrimaryTextColor) {
     const detected = await extractCertificatePrimaryTextColor(
       effectiveConfig.templateDataUrl,
       DEFAULT_CERT_PRIMARY_TEXT_COLOR
@@ -1507,20 +1508,15 @@ export async function downloadAllCertificatesPdf(
   }
 
   const canvas = document.createElement('canvas');
-  const pdfDoc = new jsPDF({
-    orientation: 'landscape',
-    unit: 'mm',
-    format: 'a4',
-  });
-  const pageW = pdfDoc.internal.pageSize.getWidth();
-  const pageH = pdfDoc.internal.pageSize.getHeight();
+  let pdfDoc: jsPDF | null = null;
+  let pageSpec: { orientation: 'landscape' | 'portrait'; format: [number, number] } | null = null;
 
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i];
     const participantName = resolveParticipantNameForRecord(record, effectiveConfig, i);
     onProgress?.(i, records.length, participantName);
 
-    await renderCertificateToCanvas(canvas, {
+    const rendered = await renderCertificateToCanvas(canvas, {
       form,
       record,
       settings,
@@ -1529,14 +1525,27 @@ export async function downloadAllCertificatesPdf(
       showBoundingGuides: false,
     });
 
-    if (i > 0) {
-      pdfDoc.addPage('a4', 'landscape');
+    if (!pdfDoc || !pageSpec) {
+      pageSpec = computeCertificatePdfPageSpec(rendered.canvasWidth, rendered.canvasHeight);
+      pdfDoc = new jsPDF({
+        orientation: pageSpec.orientation,
+        unit: 'mm',
+        format: pageSpec.format,
+      });
+    } else {
+      pdfDoc.addPage(pageSpec.format, pageSpec.orientation);
     }
-    const imgData = canvas.toDataURL('image/jpeg', 0.94);
+
+    const pageW = pdfDoc.internal.pageSize.getWidth();
+    const pageH = pdfDoc.internal.pageSize.getHeight();
+    const imgData = canvas.toDataURL('image/jpeg', 0.95);
     pdfDoc.addImage(imgData, 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
     onProgress?.(i + 1, records.length, participantName);
-    // Yield briefly so progress UI stays responsive on large batches
     await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  if (!pdfDoc) {
+    throw new Error('No participant certificates were generated.');
   }
 
   const fileName = `${slugifyFormTitle(form.title)}_all_${records.length}_certificates.pdf`;
@@ -1553,6 +1562,9 @@ export async function downloadAllCertificatesZip(
   input: BulkCertificateExportInput
 ): Promise<{ fileName: string; count: number }> {
   const { form, records, settings, config, origin, nameOnly = true, onProgress } = input;
+  if (!hasUploadedCertificateTemplate(config)) {
+    throw new Error(MISSING_CERTIFICATE_TEMPLATE_ERROR);
+  }
   if (records.length === 0) {
     throw new Error('No participant records available to generate certificates.');
   }
@@ -1561,11 +1573,7 @@ export async function downloadAllCertificatesZip(
     ? buildNameOnlyCertificateConfig(config)
     : normalizeCertificateConfig(config);
 
-  if (
-    effectiveConfig.templateDataUrl &&
-    effectiveConfig.autoMatchTextColor !== false &&
-    !effectiveConfig.detectedPrimaryTextColor
-  ) {
+  if (effectiveConfig.autoMatchTextColor !== false && !effectiveConfig.detectedPrimaryTextColor) {
     const detected = await extractCertificatePrimaryTextColor(
       effectiveConfig.templateDataUrl,
       DEFAULT_CERT_PRIMARY_TEXT_COLOR
@@ -1749,9 +1757,8 @@ export interface BatchCertificatePdfZipInput {
 }
 
 /**
- * Generates an individual A4 Landscape PDF certificate for each provided participant
- * using the existing certificate generation engine (`renderCertificateToCanvas` + `jsPDF`)
- * and downloads them bundled in a single `.zip` file.
+ * Generates an individual aspect-accurate PDF certificate for each provided participant
+ * using the form's uploaded certificate template and downloads them in a single `.zip` file.
  */
 export async function downloadBatchCertificatesPdfZip(
   input: BatchCertificatePdfZipInput
@@ -1767,19 +1774,18 @@ export async function downloadBatchCertificatesPdfZip(
     onProgress,
   } = input;
 
+  const baseConfig =
+    config || form.certificateConfig || createDefaultCertificateConfig(form, settings);
+  if (!hasUploadedCertificateTemplate(baseConfig)) {
+    throw new Error(MISSING_CERTIFICATE_TEMPLATE_ERROR);
+  }
   if (records.length === 0) {
     throw new Error('Select at least one participant record to batch export certificates.');
   }
 
-  const baseConfig =
-    config || form.certificateConfig || createDefaultCertificateConfig(form, settings);
   let effectiveConfig = buildBatchCertificateConfig(baseConfig, styleMode, customFieldKeys);
 
-  if (
-    effectiveConfig.templateDataUrl &&
-    effectiveConfig.autoMatchTextColor !== false &&
-    !effectiveConfig.detectedPrimaryTextColor
-  ) {
+  if (effectiveConfig.autoMatchTextColor !== false && !effectiveConfig.detectedPrimaryTextColor) {
     const detected = await extractCertificatePrimaryTextColor(
       effectiveConfig.templateDataUrl,
       DEFAULT_CERT_PRIMARY_TEXT_COLOR
@@ -1801,7 +1807,7 @@ export async function downloadBatchCertificatesPdfZip(
     const participantName = resolveParticipantNameForRecord(record, effectiveConfig, i);
     onProgress?.(i, records.length, participantName);
 
-    await renderCertificateToCanvas(canvas, {
+    const rendered = await renderCertificateToCanvas(canvas, {
       form,
       record,
       settings,
@@ -1810,14 +1816,15 @@ export async function downloadBatchCertificatesPdfZip(
       showBoundingGuides: false,
     });
 
+    const pageSpec = computeCertificatePdfPageSpec(rendered.canvasWidth, rendered.canvasHeight);
     const pdfDoc = new jsPDF({
-      orientation: 'landscape',
+      orientation: pageSpec.orientation,
       unit: 'mm',
-      format: 'a4',
+      format: pageSpec.format,
     });
     const pageW = pdfDoc.internal.pageSize.getWidth();
     const pageH = pdfDoc.internal.pageSize.getHeight();
-    const imgData = canvas.toDataURL('image/jpeg', 0.94);
+    const imgData = canvas.toDataURL('image/jpeg', 0.95);
     pdfDoc.addImage(imgData, 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
 
     const baseFileName = sanitizeCertificateFileName(participantName, i, usedNames);
@@ -1826,7 +1833,6 @@ export async function downloadBatchCertificatesPdfZip(
     pdfItems.push({ fileName: pdfFileName, pdfBytes });
 
     onProgress?.(i + 1, records.length, participantName);
-    // Yield briefly so progress UI stays smooth on large batches
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
@@ -1844,4 +1850,3 @@ export async function downloadBatchCertificatesPdfZip(
     pdfFileNames: pdfItems.map((item) => item.fileName),
   };
 }
-

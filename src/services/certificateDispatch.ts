@@ -3,6 +3,9 @@ import { encodeUtf8ToBase64Url, extractRecordEmail } from '../utils/deptLogic';
 import {
   createDefaultCertificateConfig,
   generateCertificateBundle,
+  getCertificateId,
+  hasUploadedCertificateTemplate,
+  MISSING_CERTIFICATE_TEMPLATE_ERROR,
   normalizeCertificateConfig,
 } from '../utils/certificateEngine';
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
@@ -77,6 +80,15 @@ export async function dispatchParticipantCertificate(params: {
     (config.emailFieldId ? record.data[config.emailFieldId] : '') ||
     extractRecordEmail(record)
   ).trim();
+
+  if (!hasUploadedCertificateTemplate(config)) {
+    return {
+      status: 'Failed',
+      certificateId: getCertificateId(record, settings.refPrefix),
+      recipientEmail,
+      error: MISSING_CERTIFICATE_TEMPLATE_ERROR,
+    };
+  }
 
   const participantName =
     record.data[config.nameFieldId] ||

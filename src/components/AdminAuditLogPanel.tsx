@@ -255,9 +255,13 @@ export const AdminAuditLogPanel: React.FC<AdminAuditLogPanelProps> = ({
             const tone = getActionTone(entry.action);
             const Icon = tone.Icon;
             const roleLabel =
-              entry.actorRole === 'admin'
-                ? 'Main Admin'
-                : STAFF_ROLE_DEFINITIONS[entry.actorRole]?.label || entry.actorRole;
+              entry.actorRole === 'university_admin'
+                ? 'University Admin'
+                : entry.actorRole === 'department_admin'
+                  ? 'Department Admin'
+                  : entry.actorRole === 'admin'
+                    ? 'Main Admin'
+                    : STAFF_ROLE_DEFINITIONS[entry.actorRole]?.label || entry.actorRole;
             return (
               <li
                 key={entry.id}

@@ -24,6 +24,7 @@ import type {
   FieldType,
   FormField,
   FormRecord,
+  DepartmentPortalAccount,
   NoteColor,
   RecordAttachment,
   RecordStatus,
@@ -33,7 +34,16 @@ import type {
   StaffAuditLogEntry,
   StaffDeviceType,
   StaffRoleId,
+  UniversityBrandingConfig,
+  UniversityRegistryState,
 } from '../types';
+import {
+  computeDepartmentAccessDocId,
+  DEPT_ACCESS_DOC_PREFIX,
+  normalizeDepartmentEmail,
+  UNIVERSITY_MASTER_CONFIG_ID,
+  verifyDepartmentPassword,
+} from '../utils/universityAdmin';
 import { getRecordVerificationCode } from '../utils/deptLogic';
 import {
   computeStaffAccessDocId,
@@ -361,7 +371,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
   const safeFormId = sanitizeFirestoreId(formId, 'form');
   if (
     safeFormId.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
-    safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX)
+    safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
+    safeFormId.startsWith(DEPT_ACCESS_DOC_PREFIX)
   ) {
     return null;
   }
@@ -369,7 +380,11 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
     const snap = await getDoc(doc(db, 'publicForms', safeFormId));
     if (!snap.exists()) return null;
     const d = snap.data();
-    if (d.category === '__staff_access__' || d.category === '__staff_portal__') {
+    if (
+      d.category === '__staff_access__' ||
+      d.category === '__staff_portal__' ||
+      d.category === '__dept_access__'
+    ) {
       return null;
     }
     const brandingRaw = (d.branding || {}) as Record<string, unknown>;
@@ -561,17 +576,23 @@ export function subscribeToLivePublicForms(
         .filter((docSnap) => {
           if (
             docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
-            docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX)
+            docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
+            docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX)
           ) {
             return false;
           }
           const cat = docSnap.data()?.category;
-          return cat !== '__staff_access__' && cat !== '__staff_portal__';
+          return (
+            cat !== '__staff_access__' &&
+            cat !== '__staff_portal__' &&
+            cat !== '__dept_access__'
+          );
         })
         .map((docSnap) => {
           const d = docSnap.data();
           return {
             id: String(d.formId || docSnap.id),
+            workspaceId: typeof d.workspaceId === 'string' && d.workspaceId.trim() ? d.workspaceId.trim() : undefined,
             title: String(d.title || 'Untitled Form'),
             description: String(d.description || ''),
             category: String(d.category || 'General'),
@@ -1440,7 +1461,11 @@ export async function syncWorkspaceToFirestore(
   };
 
   if (extras?.settings) {
-    await saveWorkspaceConfigToFirestore(extras.settings, uid);
+    const configDocId =
+      !workspaceId || workspaceId === 'ws-primary'
+        ? 'primary'
+        : workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120) || 'primary';
+    await saveWorkspaceConfigToFirestore(extras.settings, uid, configDocId);
   }
 
   for (const form of forms.slice(0, 50)) {
@@ -2558,6 +2583,385 @@ export async function checkStaffSessionStatusViaFirestore(
     return { active: true, reason: 'unreachable' };
   }
 }
+
+// ============================================================================
+// UNIVERSITY-LEVEL ADMINISTRATION & DEPARTMENT PORTAL CLOUD REGISTRY
+// ============================================================================
+
+export async function saveUniversityRegistryToFirestore(
+  registry: UniversityRegistryState,
+  ownerId: string
+): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'university_admin');
+  const configId = UNIVERSITY_MASTER_CONFIG_ID;
+  const docPath = `workspaceConfig/${configId}`;
+
+  const safeBranding: UniversityBrandingConfig = {
+    universityName: truncateString(registry.universityBranding.universityName || '', 160),
+    universityShortName: truncateString(registry.universityBranding.universityShortName || '', 40),
+    tagline: truncateString(registry.universityBranding.tagline || '', 200),
+    address: truncateString(registry.universityBranding.address || '', 240),
+    universityLogoDataUrl:
+      registry.universityBranding.universityLogoDataUrl &&
+      registry.universityBranding.universityLogoDataUrl.length <= 240_000
+        ? registry.universityBranding.universityLogoDataUrl
+        : '',
+    accentColor: truncateString(registry.universityBranding.accentColor || '#1B3B8C', 32),
+    lockBrandingForDepartments: Boolean(registry.universityBranding.lockBrandingForDepartments),
+    updatedAt: registry.universityBranding.updatedAt || new Date().toISOString(),
+  };
+
+  const safeDepartments = (registry.departments || []).slice(0, 100).map((d) => ({
+    id: sanitizeFirestoreId(d.id, 'dept'),
+    workspaceId: sanitizeFirestoreId(d.workspaceId, 'ws-primary'),
+    departmentName: truncateString(d.departmentName || 'Department', 160),
+    shortCode: truncateString(d.shortCode || 'DEPT', 16),
+    refPrefix: truncateString(d.refPrefix || 'DEPT/2026', 32),
+    hodName: truncateString(d.hodName || '', 120),
+    coordinatorName: truncateString(d.coordinatorName || '', 120),
+    email: normalizeDepartmentEmail(d.email || ''),
+    passwordHash: truncateString(d.passwordHash || '', 128),
+    passwordSalt: truncateString(d.passwordSalt || '', 128),
+    credentialVersion:
+      typeof d.credentialVersion === 'number' && Number.isFinite(d.credentialVersion)
+        ? Math.max(1, Math.floor(d.credentialVersion))
+        : 1,
+    active: d.active !== false,
+    logoDataUrl: d.logoDataUrl && d.logoDataUrl.length <= 120_000 ? d.logoDataUrl : '',
+    allowCustomDepartmentLogo: d.allowCustomDepartmentLogo !== false,
+    isPrimary: Boolean(d.isPrimary),
+    createdAt: truncateString(d.createdAt || new Date().toISOString(), 64),
+    updatedAt: truncateString(d.updatedAt || new Date().toISOString(), 64),
+    ...(d.lastLoginAt ? { lastLoginAt: truncateString(d.lastLoginAt, 64) } : {}),
+  }));
+
+  try {
+    const ref = doc(db, 'workspaceConfig', configId);
+    const snap = await getDoc(ref);
+    const settingsPayload = {
+      __kind: 'university_registry_v1',
+      universityBranding: safeBranding,
+      departments: safeDepartments,
+      updatedAt: new Date().toISOString(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        settings: settingsPayload,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        configId,
+        ownerId: safeOwnerId,
+        settings: settingsPayload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export function subscribeToUniversityRegistry(
+  onRegistry: (registry: UniversityRegistryState) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!isFirestoreConfigured || !db) return () => {};
+  return onSnapshot(
+    doc(db, 'workspaceConfig', UNIVERSITY_MASTER_CONFIG_ID),
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      const s = (d?.settings && typeof d.settings === 'object' ? d.settings : null) as Record<
+        string,
+        unknown
+      > | null;
+      if (!s || s.__kind !== 'university_registry_v1') return;
+      const uniRaw = (s.universityBranding || {}) as Record<string, unknown>;
+      const departments = Array.isArray(s.departments)
+        ? (s.departments as DepartmentPortalAccount[])
+        : [];
+      if (departments.length === 0) return;
+      onRegistry({
+        universityBranding: {
+          universityName: String(uniRaw.universityName || ''),
+          universityShortName:
+            typeof uniRaw.universityShortName === 'string'
+              ? uniRaw.universityShortName
+              : undefined,
+          tagline: String(uniRaw.tagline || ''),
+          address: String(uniRaw.address || ''),
+          universityLogoDataUrl: String(uniRaw.universityLogoDataUrl || ''),
+          accentColor: String(uniRaw.accentColor || '#1B3B8C'),
+          lockBrandingForDepartments: uniRaw.lockBrandingForDepartments !== false,
+          updatedAt: String(uniRaw.updatedAt || new Date().toISOString()),
+        },
+        departments,
+        updatedAt: String(s.updatedAt || new Date().toISOString()),
+      });
+    },
+    (error) => {
+      onError?.(new Error(error.message || 'University registry subscription failed.'));
+    }
+  );
+}
+
+/**
+ * Publishes a Department Portal's salted login lookup record to /publicForms/deptacc_<sha256(email)>
+ * so Department Heads/Coordinators can sign in with their University-assigned Email & Password
+ * from any device, browser, or shared link without needing separate Firebase Console accounts.
+ */
+export async function syncDepartmentAccessDocToFirestore(
+  dept: DepartmentPortalAccount,
+  universityBranding: UniversityBrandingConfig,
+  ownerId: string
+): Promise<string | null> {
+  if (!isFirestoreConfigured || !db) return null;
+  const normalizedEmail = normalizeDepartmentEmail(dept.email);
+  if (!normalizedEmail || !dept.passwordHash || !dept.passwordSalt) return null;
+
+  const accessDocId = await computeDepartmentAccessDocId(normalizedEmail);
+  const safeOwnerId = sanitizeFirestoreId(ownerId, 'university_admin');
+  const docPath = `publicForms/${accessDocId}`;
+
+  const brandingPayload: Record<string, string> = {
+    __kind: 'dept_access_v1',
+    departmentId: sanitizeFirestoreId(dept.id, 'dept'),
+    workspaceId: sanitizeFirestoreId(dept.workspaceId, 'ws-primary'),
+    departmentName: truncateString(dept.departmentName || 'Department', 160),
+    shortCode: truncateString(dept.shortCode || 'DEPT', 16),
+    refPrefix: truncateString(dept.refPrefix || 'DEPT/2026', 32),
+    hodName: truncateString(dept.hodName || '', 120),
+    coordinatorName: truncateString(dept.coordinatorName || '', 120),
+    email: normalizedEmail,
+    passwordHash: truncateString(dept.passwordHash, 128),
+    passwordSalt: truncateString(dept.passwordSalt, 128),
+    credentialVersion: String(Math.max(1, Math.floor(dept.credentialVersion || 1))),
+    active: dept.active ? '1' : '0',
+    universityName: truncateString(universityBranding.universityName || '', 160),
+    universityShortName: truncateString(universityBranding.universityShortName || '', 40),
+    tagline: truncateString(universityBranding.tagline || '', 200),
+    address: truncateString(universityBranding.address || '', 240),
+    accentColor: truncateString(universityBranding.accentColor || '#1B3B8C', 32),
+    lockBrandingForDepartments: universityBranding.lockBrandingForDepartments ? '1' : '0',
+  };
+  if (
+    universityBranding.universityLogoDataUrl &&
+    universityBranding.universityLogoDataUrl.length <= 220_000
+  ) {
+    brandingPayload.universityLogoDataUrl = universityBranding.universityLogoDataUrl;
+  }
+  if (dept.logoDataUrl && dept.logoDataUrl.length <= 160_000) {
+    brandingPayload.logoDataUrl = dept.logoDataUrl;
+  }
+
+  const mutableFields: Record<string, unknown> = {
+    workspaceId: sanitizeFirestoreId(dept.workspaceId, 'ws-primary'),
+    title: truncateString(`Department Portal: ${dept.departmentName}`, 200),
+    category: '__dept_access__',
+    status: dept.active ? 'Active' : 'Paused',
+    fields: [],
+    branding: brandingPayload,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const ref = doc(db, 'publicForms', accessDocId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, mutableFields);
+    } else {
+      await setDoc(ref, {
+        formId: accessDocId,
+        ownerId: safeOwnerId,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return accessDocId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function deleteDepartmentAccessDocFromFirestore(email: string): Promise<void> {
+  if (!isFirestoreConfigured || !db) return;
+  const normalized = normalizeDepartmentEmail(email);
+  if (!normalized) return;
+  try {
+    const accessDocId = await computeDepartmentAccessDocId(normalized);
+    await deleteDoc(doc(db, 'publicForms', accessDocId));
+  } catch {
+    // Ignore if already deleted
+  }
+}
+
+export type FirestoreDepartmentAuthResult =
+  | {
+      ok: true;
+      department: DepartmentPortalAccount;
+      universityBranding: UniversityBrandingConfig;
+      accessDocId: string;
+    }
+  | {
+      ok: false;
+      reason: 'not_configured' | 'not_found' | 'invalid_password' | 'paused' | 'unreachable';
+      error: string;
+    };
+
+export async function authenticateDepartmentViaFirestore(
+  emailInput: string,
+  passwordInput: string
+): Promise<FirestoreDepartmentAuthResult> {
+  if (!isFirestoreConfigured || !db) {
+    return { ok: false, reason: 'not_configured', error: 'Cloud sign-in is not configured.' };
+  }
+  const normalized = normalizeDepartmentEmail(emailInput);
+  if (!normalized) {
+    return { ok: false, reason: 'not_found', error: 'Enter your assigned Department Portal email.' };
+  }
+  if (!passwordInput) {
+    return { ok: false, reason: 'invalid_password', error: 'Enter your Department Portal password.' };
+  }
+  try {
+    const accessDocId = await computeDepartmentAccessDocId(normalized);
+    const snap = await getDoc(doc(db, 'publicForms', accessDocId));
+    if (!snap.exists()) {
+      return {
+        ok: false,
+        reason: 'not_found',
+        error: 'Invalid department portal email or password.',
+      };
+    }
+    const d = snap.data();
+    const b = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+      string,
+      unknown
+    >;
+    if (b.__kind !== 'dept_access_v1') {
+      return {
+        ok: false,
+        reason: 'not_found',
+        error: 'Invalid department portal email or password.',
+      };
+    }
+    if (d.status !== 'Active' || b.active === '0' || b.active === false) {
+      return {
+        ok: false,
+        reason: 'paused',
+        error: 'This Department Portal has been paused by University Administration.',
+      };
+    }
+    const salt = typeof b.passwordSalt === 'string' ? b.passwordSalt : '';
+    const hash = typeof b.passwordHash === 'string' ? b.passwordHash : '';
+    const valid = await verifyDepartmentPassword(passwordInput, salt, hash);
+    if (!valid) {
+      return {
+        ok: false,
+        reason: 'invalid_password',
+        error: 'Invalid department portal email or password.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const department: DepartmentPortalAccount = {
+      id: String(b.departmentId || accessDocId),
+      workspaceId: String(b.workspaceId || 'ws-primary'),
+      departmentName: String(b.departmentName || 'Department'),
+      shortCode: String(b.shortCode || 'DEPT'),
+      refPrefix: String(b.refPrefix || 'DEPT/2026'),
+      hodName: String(b.hodName || ''),
+      coordinatorName: String(b.coordinatorName || ''),
+      email: normalized,
+      passwordHash: hash,
+      passwordSalt: salt,
+      credentialVersion: Number(b.credentialVersion) || 1,
+      active: true,
+      logoDataUrl: typeof b.logoDataUrl === 'string' ? b.logoDataUrl : '',
+      allowCustomDepartmentLogo: true,
+      createdAt:
+        typeof d.createdAt?.toDate === 'function' ? d.createdAt.toDate().toISOString() : nowIso,
+      updatedAt:
+        typeof d.updatedAt?.toDate === 'function' ? d.updatedAt.toDate().toISOString() : nowIso,
+    };
+
+    const universityBranding: UniversityBrandingConfig = {
+      universityName: String(b.universityName || ''),
+      universityShortName:
+        typeof b.universityShortName === 'string' ? b.universityShortName : undefined,
+      tagline: String(b.tagline || ''),
+      address: String(b.address || ''),
+      universityLogoDataUrl:
+        typeof b.universityLogoDataUrl === 'string' ? b.universityLogoDataUrl : '',
+      accentColor: String(b.accentColor || '#1B3B8C'),
+      lockBrandingForDepartments: b.lockBrandingForDepartments !== '0',
+      updatedAt: nowIso,
+    };
+
+    return {
+      ok: true,
+      department,
+      universityBranding,
+      accessDocId,
+    };
+  } catch {
+    return {
+      ok: false,
+      reason: 'unreachable',
+      error: 'Cloud authentication temporarily unavailable.',
+    };
+  }
+}
+
+export async function checkDepartmentSessionViaFirestore(
+  accessDocId: string,
+  expectedCredentialVersion: number
+): Promise<{
+  active: boolean;
+  reason?: 'paused' | 'revoked' | 'deleted' | 'unreachable';
+  universityBranding?: UniversityBrandingConfig;
+}> {
+  if (!isFirestoreConfigured || !db || !accessDocId) {
+    return { active: true, reason: 'unreachable' };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'publicForms', accessDocId));
+    if (!snap.exists()) {
+      return { active: false, reason: 'deleted' };
+    }
+    const d = snap.data();
+    const b = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+      string,
+      unknown
+    >;
+    if (d.status !== 'Active' || b.active === '0' || b.active === false) {
+      return { active: false, reason: 'paused' };
+    }
+    const remoteVersion = Number(b.credentialVersion) || 1;
+    if (remoteVersion !== expectedCredentialVersion) {
+      return { active: false, reason: 'revoked' };
+    }
+    return {
+      active: true,
+      universityBranding: {
+        universityName: String(b.universityName || ''),
+        universityShortName:
+          typeof b.universityShortName === 'string' ? b.universityShortName : undefined,
+        tagline: String(b.tagline || ''),
+        address: String(b.address || ''),
+        universityLogoDataUrl:
+          typeof b.universityLogoDataUrl === 'string' ? b.universityLogoDataUrl : '',
+        accentColor: String(b.accentColor || '#1B3B8C'),
+        lockBrandingForDepartments: b.lockBrandingForDepartments !== '0',
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch {
+    return { active: true, reason: 'unreachable' };
+  }
+}
+
 
 
 

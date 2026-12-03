@@ -24,7 +24,6 @@ import type {
   StaffAccount,
   StaffActiveDevice,
   StaffAuditLogEntry,
-  TabId,
 } from '../types';
 import {
   DEFAULT_DEPARTMENT_LOGO_PATH,
@@ -54,6 +53,7 @@ interface SettingsViewProps {
   isRefreshingDevices?: boolean;
   staffAuditLogs?: StaffAuditLogEntry[];
   workspaceUser: { displayName: string | null; email: string | null } | null;
+  isDepartmentPortalManaged?: boolean;
   lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
   onSaveStaffAccounts?: (accounts: StaffAccount[]) => void;
@@ -87,6 +87,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isRefreshingDevices = false,
   staffAuditLogs = [],
   workspaceUser,
+  isDepartmentPortalManaged = false,
   lastCloudSyncLabel = null,
   onUpdateSettings,
   onSaveStaffAccounts,
@@ -113,6 +114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     downloadLogoToDevice,
   } = useBranding();
   const readOnly = false;
+  const uniBrandingLocked = Boolean(isDepartmentPortalManaged);
 
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
 
@@ -376,22 +378,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900">
-                  University / Main App Logo
+                <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <span>University / Main App Logo</span>
+                  {uniBrandingLocked && (
+                    <span
+                      data-testid="settings-uni-branding-locked-badge"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-[var(--brand-border)] text-[10px] font-semibold text-[var(--brand-text-on-soft)]"
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                      University Managed
+                    </span>
+                  )}
                 </p>
                 <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
-                  Shown in the app header, browser web icon (favicon), and phone home-screen app icon.
+                  {uniBrandingLocked
+                    ? 'Controlled by University Administration so every official PDF report prints the authentic university crest.'
+                    : 'Shown in the app header, browser web icon (favicon), and phone home-screen app icon.'}
                 </p>
               </div>
             </div>
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-              <label className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform shadow-2xs">
+              <label
+                className={`col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-2xs ${
+                  uniBrandingLocked
+                    ? 'bg-slate-400 cursor-not-allowed opacity-70'
+                    : 'bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] cursor-pointer active:scale-95 transition-transform'
+                }`}
+              >
                 <Upload className="w-3.5 h-3.5" />
-                {isExtractingColor ? 'Syncing…' : 'Upload University Logo'}
+                {uniBrandingLocked
+                  ? 'Managed by University'
+                  : isExtractingColor
+                    ? 'Syncing…'
+                    : 'Upload University Logo'}
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/svg+xml,image/webp"
-                  disabled={readOnly}
+                  disabled={readOnly || uniBrandingLocked}
                   aria-label="Upload university main logo"
                   onChange={handleUniversityLogoUpload}
                   className="hidden"
@@ -405,22 +428,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <Download className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
                 Save to Phone
               </button>
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={() => {
-                  onUpdateSettings({
-                    universityLogoDataUrl: DEFAULT_UNIVERSITY_LOGO_PATH,
-                    extractedLogoColor: '#1B3B8C',
-                    accentColor: '#1B3B8C',
-                  });
-                  onToast('Restored default University emblem.', 'info');
-                }}
-                className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 sm:border-transparent bg-white/80 sm:bg-transparent text-xs font-semibold sm:font-medium text-slate-600 hover:text-slate-900 disabled:opacity-40 inline-flex items-center justify-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset
-              </button>
+              {!uniBrandingLocked && (
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={() => {
+                    onUpdateSettings({
+                      universityLogoDataUrl: DEFAULT_UNIVERSITY_LOGO_PATH,
+                      extractedLogoColor: '#1B3B8C',
+                      accentColor: '#1B3B8C',
+                    });
+                    onToast('Restored default University emblem.', 'info');
+                  }}
+                  className="min-h-[42px] sm:min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200/80 sm:border-transparent bg-white/80 sm:bg-transparent text-xs font-semibold sm:font-medium text-slate-600 hover:text-slate-900 disabled:opacity-40 inline-flex items-center justify-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
+                </button>
+              )}
             </div>
           </div>
 
@@ -567,18 +592,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               id="set-uni-name"
               type="text"
-              disabled={readOnly}
+              disabled={readOnly || uniBrandingLocked}
               value={settings.universityName}
               onChange={(e) => onUpdateSettings({ universityName: e.target.value })}
               placeholder="e.g., University of Engineering and Technology Mardan"
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900"
+              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              Auto-derived App Name:{' '}
-              <strong data-testid="derived-app-short-name" className="text-[var(--brand-text-on-soft)]">
-                {appShortName}
-              </strong>{' '}
-              (updates main app title &amp; phone app name automatically)
+              {uniBrandingLocked ? (
+                <span>Managed by University Administration for unified official reports.</span>
+              ) : (
+                <>
+                  Auto-derived App Name:{' '}
+                  <strong data-testid="derived-app-short-name" className="text-[var(--brand-text-on-soft)]">
+                    {appShortName}
+                  </strong>{' '}
+                  (updates main app title &amp; phone app name automatically)
+                </>
+              )}
             </p>
           </div>
           <div>
@@ -590,13 +621,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 id="set-uni-short"
                 type="text"
                 maxLength={12}
-                disabled={readOnly}
+                disabled={readOnly || uniBrandingLocked}
                 value={settings.universityShortName || ''}
                 onChange={(e) => onUpdateSettings({ universityShortName: e.target.value })}
                 placeholder={`Auto: ${appShortName}`}
-                className="flex-1 min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-900"
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
               />
-              {settings.universityShortName && (
+              {settings.universityShortName && !uniBrandingLocked && (
                 <button
                   type="button"
                   disabled={readOnly}
@@ -1226,55 +1257,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-4 h-4 accent-[var(--brand-primary)]"
             />
           </label>
-        </div>
-      </section>
-
-      {/* 8. UI Preferences */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
-        <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
-          <Palette className="w-4 h-4 text-[var(--brand-primary)]" />
-          <h2 className="text-base font-bold text-slate-900">8. UI Preferences</h2>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <p className="text-xs font-semibold text-slate-700 mb-1.5">Table Row Density</p>
-            <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto p-1 rounded-xl bg-slate-100">
-              {(['comfortable', 'compact'] as const).map((density) => (
-                <button
-                  key={density}
-                  type="button"
-                  onClick={() => onUpdateSettings({ tableDensity: density })}
-                  className={`min-h-[42px] sm:min-h-[36px] px-4 rounded-lg text-xs font-semibold capitalize ${
-                    settings.tableDensity === density
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  {density}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="set-landing-tab" className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Default Landing Tab
-            </label>
-            <select
-              id="set-landing-tab"
-              value={settings.defaultLandingTab}
-              onChange={(e) => onUpdateSettings({ defaultLandingTab: e.target.value as TabId })}
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="home">Home Command Center</option>
-              <option value="forms">Forms Studio</option>
-              <option value="records">Records &amp; Sheets</option>
-              <option value="attendance">Attendance Check-In</option>
-              <option value="tools">Departmental Tools Hub</option>
-              <option value="logs">System Logs &amp; Live Devices</option>
-            </select>
-          </div>
         </div>
       </section>
     </div>

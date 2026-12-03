@@ -418,14 +418,18 @@ export const BatchCertificateExportModal: React.FC<BatchCertificateExportModalPr
                 );
               })}
             </select>
-            {targetForm && (
+            {targetForm && documentType === 'certificates' && (
               <p className="text-[11px] text-slate-500">
                 Template:{' '}
-                <span className="font-semibold text-slate-700">
-                  {targetForm.certificateConfig?.templateDataUrl
-                    ? 'Custom Uploaded Certificate Artwork'
-                    : 'Built-in Ceremonial Department Diploma'}
-                </span>
+                {targetForm.certificateConfig?.templateDataUrl ? (
+                  <span className="font-semibold text-emerald-700">
+                    {targetForm.certificateConfig.templateFileName || 'Uploaded Custom Certificate'}
+                  </span>
+                ) : (
+                  <span className="font-semibold text-amber-700">
+                    No certificate uploaded yet — open Forms → Certificates to upload one first
+                  </span>
+                )}
               </p>
             )}
           </div>
@@ -763,7 +767,11 @@ export const BatchCertificateExportModal: React.FC<BatchCertificateExportModalPr
             <button
               type="button"
               data-testid="batch-export-download-zip-btn"
-              disabled={isExporting || selectedCount === 0}
+              disabled={
+                isExporting ||
+                selectedCount === 0 ||
+                (documentType === 'certificates' && !targetForm?.certificateConfig?.templateDataUrl)
+              }
               onClick={handleStartBatchExport}
               className={`min-h-[40px] px-4 rounded-xl disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors ${
                 documentType === 'badges'

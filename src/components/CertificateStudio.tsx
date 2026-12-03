@@ -1,16 +1,28 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
+  AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Award,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
   Download,
   Eye,
+  EyeOff,
+  FileArchive,
   FileText,
+  FolderArchive,
+  ImagePlus,
   Mail,
-  Move,
-  Pipette,
+  RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Sparkles,
+  ScanSearch,
+  Sliders,
+  Trash2,
+  Type,
   Upload,
   Users,
 } from 'lucide-react';
@@ -23,21 +35,26 @@ import type {
   FormRecord,
 } from '../types';
 import {
-  BUILT_IN_CERTIFICATE_THEMES,
-  CERTIFICATE_SUBTITLE_PRESETS,
-  DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+  analyzeUploadedCertificateTemplate,
+  applyDetectedTemplateToConfig,
+  buildNameOnlyCertificateConfig,
+  computeCertificateCanvasSize,
   createDefaultCertificateConfig,
-  createDefaultCertificateFields,
+  DEFAULT_CERT_PRIMARY_TEXT_COLOR,
   downloadAllCertificatesPdf,
   downloadAllCertificatesZip,
+  downloadBatchCertificatesPdfZip,
   downloadCertificatePdf,
   downloadCertificatePng,
-  extractCertificatePrimaryTextColor,
+  evaluateNamePlacementClearanceFromPixels,
+  hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
+  removeCertificateTemplateFromConfig,
   renderCertificateToCanvas,
+  resolveParticipantNameForRecord,
+  type NamePlacementClearance,
 } from '../utils/certificateEngine';
-import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
-import { downloadBatchVerificationBadgesZip } from '../services/exports';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface CertificateStudioProps {
   form: DeptForm;
@@ -49,15 +66,29 @@ interface CertificateStudioProps {
 }
 
 const FONT_OPTIONS: Array<{ value: CertificateFieldLayout['fontFamily']; label: string }> = [
-  { value: '"Cormorant Garamond", Georgia, serif', label: 'Aristocratic Diploma (Cormorant)' },
-  { value: '"Cinzel", Georgia, serif', label: 'Engraved Capitals (Cinzel)' },
-  { value: 'Georgia, serif', label: 'Classic Serif (Georgia)' },
-  { value: '"Plus Jakarta Sans", sans-serif', label: 'Modern Geometric (Jakarta)' },
-  { value: '"DM Sans", sans-serif', label: 'Clean Sans (DM Sans)' },
-  { value: '"JetBrains Mono", monospace', label: 'Monospace ID (JetBrains)' },
+  { value: '"Cormorant Garamond", Georgia, serif', label: 'Cormorant Garamond (Classic Serif)' },
+  { value: '"Cinzel", Georgia, serif', label: 'Cinzel (Engraved Roman)' },
+  { value: 'Georgia, serif', label: 'Georgia (Traditional Serif)' },
+  { value: '"Plus Jakarta Sans", sans-serif', label: 'Plus Jakarta Sans (Modern)' },
+  { value: '"DM Sans", sans-serif', label: 'DM Sans (Clean Minimal)' },
+  { value: '"JetBrains Mono", monospace', label: 'JetBrains Mono (Monospace)' },
 ];
 
-const LONG_NAME_SAMPLE = 'Muhammad Abdul Rehman Bin Siddiqui Al-Qureshi';
+const WEIGHT_OPTIONS: Array<{ value: CertificateFieldLayout['fontWeight']; label: string }> = [
+  { value: '400', label: 'Regular' },
+  { value: '600', label: 'SemiBold' },
+  { value: '700', label: 'Bold' },
+  { value: '800', label: 'ExtraBold' },
+];
+
+interface CachedSampleBuffer {
+  src: string;
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+  naturalWidth: number;
+  naturalHeight: number;
+}
 
 export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   form,
@@ -67,7 +98,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   onUpdateConfig,
   onToast,
 }) => {
-  const config = useMemo<CertificateConfig>(
+  const config = useMemo(
     () =>
       normalizeCertificateConfig(
         form.certificateConfig || createDefaultCertificateConfig(form, settings)
@@ -75,27 +106,7 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     [form, settings]
   );
 
-  const [selectedKey, setSelectedKey] = useState<CertificateFieldKey>('participantName');
-  const [showGuides, setShowGuides] = useState(true);
-  const [testLongName, setTestLongName] = useState(false);
-  const [fittedFontSizes, setFittedFontSizes] = useState<Record<string, number>>({});
-  const [appliedInkColor, setAppliedInkColor] = useState<string>(
-    config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR
-  );
-  const [isDragging, setIsDragging] = useState(false);
-  const [downloading, setDownloading] = useState<'png' | 'pdf' | null>(null);
-  const [detectingColor, setDetectingColor] = useState(false);
-  const [bulkScope, setBulkScope] = useState<'all' | 'verified'>('all');
-  const [bulkNameOnly, setBulkNameOnly] = useState(true);
-  const [bulkExporting, setBulkExporting] = useState<'pdf' | 'zip' | 'badges-zip' | null>(null);
-  const [bulkProgress, setBulkProgress] = useState<{
-    completed: number;
-    total: number;
-    currentName: string;
-  } | null>(null);
-
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasTemplate = hasUploadedCertificateTemplate(config);
 
   const formRecords = useMemo(
     () => records.filter((r) => r.formId === form.id),
@@ -105,1051 +116,1385 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     () => formRecords.filter((r) => r.status === 'Verified'),
     [formRecords]
   );
-  const bulkTargetRecords = bulkScope === 'verified' ? verifiedFormRecords : formRecords;
 
-  const sampleRecord = useMemo<FormRecord>(() => {
-    const existing = records.find((r) => r.formId === form.id);
+  const [selectedFieldKey, setSelectedFieldKey] = useState<CertificateFieldKey>('participantName');
+  const [showGuides, setShowGuides] = useState(true);
+  const [stressTestLongName, setStressTestLongName] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [fittedFontSizes, setFittedFontSizes] = useState<Record<string, number>>({});
+  const [isDragging, setIsDragging] = useState(false);
+  const [isDragOverDropzone, setIsDragOverDropzone] = useState(false);
+  const [analyzingTemplate, setAnalyzingTemplate] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [downloadingFormat, setDownloadingFormat] = useState<'png' | 'pdf' | null>(null);
+  const [bulkScope, setBulkScope] = useState<'all' | 'verified'>('all');
+  const [bulkExporting, setBulkExporting] = useState<'pdf' | 'pdf-zip' | 'png-zip' | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{
+    completed: number;
+    total: number;
+    currentName: string;
+  } | null>(null);
+  const [sampleBuffer, setSampleBuffer] = useState<CachedSampleBuffer | null>(null);
+  const [showAdvancedMapping, setShowAdvancedMapping] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Keep preview index bounded when form or records change
+  useEffect(() => {
+    setPreviewIndex((prev) => {
+      if (formRecords.length === 0) return 0;
+      return Math.min(prev, formRecords.length - 1);
+    });
+  }, [form.id, formRecords.length]);
+
+  const activePreviewRecord = useMemo<FormRecord>(() => {
+    const existing = formRecords[previewIndex];
     if (existing) return existing;
     return {
-      id: 'preview-sample',
+      id: 'rec-preview-sample',
       formId: form.id,
       submittedAt: new Date().toISOString(),
       status: 'Verified',
-      syncState: 'Local Only',
+      syncState: 'Synced',
       data: {
-        [config.nameFieldId]: 'Elena Vance',
-        [config.regFieldId]: 'REG-2026-042',
-        [config.emailFieldId]: 'candidate@organization.edu',
+        [config.nameFieldId || 'fullName']: 'Muhammad Abdullah Khan',
+        [config.regFieldId || 'regNo']: 'CS-2026-042',
+        [config.emailFieldId || 'email']: 'participant@university.edu',
       },
     };
-  }, [records, form.id, config.nameFieldId, config.regFieldId, config.emailFieldId]);
+  }, [formRecords, previewIndex, form.id, config.nameFieldId, config.regFieldId, config.emailFieldId]);
 
-  const activeField =
-    config.fields.find((f) => f.key === selectedKey) || config.fields[0];
+  const activeParticipantDisplayName = useMemo(() => {
+    if (stressTestLongName) return 'Muhammad Abdul Rehman Bin Siddiqui Al-Qureshi';
+    if (formRecords.length === 0) return 'Muhammad Abdullah Khan (Sample)';
+    return resolveParticipantNameForRecord(activePreviewRecord, config, previewIndex);
+  }, [stressTestLongName, formRecords.length, activePreviewRecord, config, previewIndex]);
 
-  const updateField = (key: CertificateFieldKey, patch: Partial<CertificateFieldLayout>) => {
-    if (readOnly) return;
-    const isManualColorOverride = key === 'participantName' && patch.color !== undefined;
-    onUpdateConfig({
-      ...config,
-      autoMatchTextColor: isManualColorOverride ? false : config.autoMatchTextColor,
-      fields: config.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)),
-    });
-  };
+  const selectedField =
+    config.fields.find((f) => f.key === selectedFieldKey) || config.fields[0];
 
-  // Re-render live interactive canvas whenever template, layout, branding, or long-name toggle changes
+  const participantNameField =
+    config.fields.find((f) => f.key === 'participantName') || config.fields[0];
+
+  const isNameOnlyMode = useMemo(() => {
+    const enabledKeys = config.fields.filter((f) => f.enabled).map((f) => f.key);
+    return enabledKeys.length === 1 && enabledKeys[0] === 'participantName';
+  }, [config.fields]);
+
+  const targetBulkRecords = bulkScope === 'verified' ? verifiedFormRecords : formRecords;
+
+  // Populate cached pixel buffer for real-time overlap checking whenever template changes
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    let active = true;
-    renderCertificateToCanvas(canvas, {
-      form,
-      record: sampleRecord,
-      settings,
-      config,
-      origin: typeof window !== 'undefined' ? window.location.origin : undefined,
-      showBoundingGuides: showGuides,
-      overrideValues: testLongName ? { participantName: LONG_NAME_SAMPLE } : undefined,
-    })
+    if (!hasTemplate) {
+      setSampleBuffer(null);
+      return;
+    }
+    if (sampleBuffer && sampleBuffer.src === config.templateDataUrl) {
+      return;
+    }
+    let cancelled = false;
+    analyzeUploadedCertificateTemplate(config.templateDataUrl)
       .then((res) => {
-        if (active) {
-          setFittedFontSizes(res.fittedFontSizes);
-          setAppliedInkColor(res.appliedPrimaryTextColor);
-        }
+        if (cancelled) return;
+        setSampleBuffer({
+          src: config.templateDataUrl,
+          width: res.sampleWidth,
+          height: res.sampleHeight,
+          rgba: res.sampledRgba,
+          naturalWidth: res.width,
+          naturalHeight: res.height,
+        });
       })
       .catch(() => {
-        // Ignore transient canvas errors
+        if (!cancelled) setSampleBuffer(null);
       });
     return () => {
-      active = false;
+      cancelled = true;
     };
-  }, [form, sampleRecord, settings, config, showGuides, testLongName]);
+  }, [hasTemplate, config.templateDataUrl, sampleBuffer]);
 
-  const handleUploadTemplate = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || readOnly) return;
-    try {
-      const dataUrl = await compressImageFileToDataUrl(file, {
-        maxDim: 1600,
-        preserveAlpha: file.type === 'image/png',
-        quality: 0.88,
-      });
-      if (dataUrl) {
-        const primaryInk = await extractCertificatePrimaryTextColor(
-          dataUrl,
-          DEFAULT_CERT_PRIMARY_TEXT_COLOR
-        );
-        const nextFields = config.fields.map((f) =>
-          f.key === 'participantName'
-            ? { ...f, enabled: true, color: primaryInk }
-            : f
-        );
-        onUpdateConfig({
-          ...config,
-          templateDataUrl: dataUrl,
-          enabled: true,
-          autoMatchTextColor: true,
-          detectedPrimaryTextColor: primaryInk,
-          fields: nextFields,
-        });
-        onToast(
-          `Template saved & matched candidate name color to certificate text (${primaryInk}).`,
-          'success'
-        );
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to upload certificate template.', 'error');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleAutoDetectInkColor = async () => {
-    if (readOnly) return;
-    setDetectingColor(true);
-    try {
-      const primaryInk = config.templateDataUrl
-        ? await extractCertificatePrimaryTextColor(
-            config.templateDataUrl,
-            DEFAULT_CERT_PRIMARY_TEXT_COLOR
-          )
-        : DEFAULT_CERT_PRIMARY_TEXT_COLOR;
-      onUpdateConfig({
-        ...config,
-        autoMatchTextColor: true,
-        detectedPrimaryTextColor: primaryInk,
-        fields: config.fields.map((f) =>
-          f.key === 'participantName' ? { ...f, color: primaryInk } : f
-        ),
-      });
-      onToast(`Candidate name matched to certificate primary text color (${primaryInk}).`, 'success');
-    } finally {
-      setDetectingColor(false);
-    }
-  };
-
-  const handleApplyNameOnlyCleanMode = () => {
-    if (readOnly) return;
-    const primaryInk = config.detectedPrimaryTextColor || DEFAULT_CERT_PRIMARY_TEXT_COLOR;
-    onUpdateConfig({
-      ...config,
-      autoMatchTextColor: true,
-      detectedPrimaryTextColor: primaryInk,
-      fields: createDefaultCertificateFields(primaryInk),
-    });
-    setSelectedKey('participantName');
-    onToast('Applied clean Candidate-Name-Only layout with auto-matched primary text color.', 'success');
-  };
-
-  const positionSelectedFromPointer = (clientX: number, clientY: number) => {
-    if (readOnly || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const xPct = Math.max(
-      5,
-      Math.min(95, Math.round(((clientX - rect.left) / rect.width) * 1000) / 10)
+  // Real-time clearance / ink-overlap evaluation for Candidate Name
+  const nameClearance = useMemo<NamePlacementClearance | null>(() => {
+    if (!hasTemplate || !sampleBuffer || !participantNameField) return null;
+    const refCanvas = computeCertificateCanvasSize(
+      sampleBuffer.naturalWidth,
+      sampleBuffer.naturalHeight
     );
-    const yPct = Math.max(
-      5,
-      Math.min(95, Math.round(((clientY - rect.top) / rect.height) * 1000) / 10)
+    return evaluateNamePlacementClearanceFromPixels(
+      sampleBuffer.rgba,
+      sampleBuffer.width,
+      sampleBuffer.height,
+      {
+        x: participantNameField.x,
+        y: participantNameField.y,
+        maxWidth: participantNameField.maxWidth,
+        fontSize: fittedFontSizes.participantName || participantNameField.fontSize,
+        align: participantNameField.align,
+      },
+      refCanvas.height
     );
-    updateField(selectedKey, { x: xPct, y: yPct });
-  };
+  }, [hasTemplate, sampleBuffer, participantNameField, fittedFontSizes.participantName]);
 
-  const handleDownloadSample = async (format: 'png' | 'pdf') => {
-    setDownloading(format);
-    try {
-      const input = {
+  // Live HTML5 Canvas renderer
+  useEffect(() => {
+    if (!hasTemplate) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+
+    const timer = window.setTimeout(() => {
+      renderCertificateToCanvas(canvas, {
         form,
-        record: sampleRecord,
+        record: activePreviewRecord,
         settings,
         config,
-        origin: typeof window !== 'undefined' ? window.location.origin : undefined,
-        overrideValues: testLongName ? { participantName: LONG_NAME_SAMPLE } : undefined,
-      };
-      const fileName =
-        format === 'pdf'
-          ? await downloadCertificatePdf(input)
-          : await downloadCertificatePng(input);
-      onToast(`Downloaded sample certificate: ${fileName}`, 'success');
+        origin: window.location.origin,
+        showBoundingGuides: showGuides,
+        overrideValues: stressTestLongName
+          ? { participantName: 'Muhammad Abdul Rehman Bin Siddiqui Al-Qureshi' }
+          : undefined,
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setFittedFontSizes(res.fittedFontSizes);
+          }
+        })
+        .catch(() => {});
+    }, 35);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [hasTemplate, form, activePreviewRecord, settings, config, showGuides, stressTestLongName]);
+
+  const updateField = useCallback(
+    (key: CertificateFieldKey, patch: Partial<CertificateFieldLayout>) => {
+      const nextFields = config.fields.map((f) => (f.key === key ? { ...f, ...patch } : f));
+      const nextConfig: CertificateConfig = { ...config, fields: nextFields };
+      if (key === 'participantName' && patch.color !== undefined) {
+        nextConfig.autoMatchTextColor = false;
+      }
+      onUpdateConfig(nextConfig);
+    },
+    [config, onUpdateConfig]
+  );
+
+  const processCertificateFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      onToast('Please upload a PNG, JPG, or WebP certificate image.', 'warning');
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      onToast('Certificate image is too large (max 15 MB).', 'warning');
+      return;
+    }
+
+    setAnalyzingTemplate(true);
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Unable to read image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      // Optimize very large uploads (> 2000px edge) while keeping razor-sharp print clarity & exact aspect ratio
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode uploaded certificate image.'));
+        el.src = rawDataUrl;
+      });
+
+      const naturalW = img.naturalWidth || img.width;
+      const naturalH = img.naturalHeight || img.height;
+      const maxEdge = 1800;
+      const scale = Math.min(1, maxEdge / Math.max(naturalW, naturalH));
+      const targetW = Math.max(320, Math.round(naturalW * scale));
+      const targetH = Math.max(320, Math.round(naturalH * scale));
+
+      const comp = document.createElement('canvas');
+      comp.width = targetW;
+      comp.height = targetH;
+      const cctx = comp.getContext('2d');
+      let finalDataUrl = rawDataUrl;
+      if (cctx) {
+        cctx.fillStyle = '#FFFFFF';
+        cctx.fillRect(0, 0, targetW, targetH);
+        cctx.drawImage(img, 0, 0, targetW, targetH);
+        const isPng = file.type === 'image/png';
+        const pngAttempt = isPng ? comp.toDataURL('image/png') : comp.toDataURL('image/jpeg', 0.92);
+        // Keep stored template under ~1.2 MB so Firestore/IndexedDB sync stays fast & reliable
+        finalDataUrl =
+          pngAttempt.length > 1_400_000 ? comp.toDataURL('image/jpeg', 0.88) : pngAttempt;
+      }
+
+      // Run automatic blank name-area detection + primary typography ink extraction
+      const analysis = await analyzeUploadedCertificateTemplate(
+        finalDataUrl,
+        DEFAULT_CERT_PRIMARY_TEXT_COLOR
+      );
+
+      setSampleBuffer({
+        src: finalDataUrl,
+        width: analysis.sampleWidth,
+        height: analysis.sampleHeight,
+        rgba: analysis.sampledRgba,
+        naturalWidth: analysis.width,
+        naturalHeight: analysis.height,
+      });
+
+      const updatedConfig = applyDetectedTemplateToConfig(config, {
+        templateDataUrl: finalDataUrl,
+        templateFileName: file.name,
+        width: analysis.width,
+        height: analysis.height,
+        primaryInkColor: analysis.primaryInkColor,
+        nameSlot: analysis.nameSlot,
+      });
+
+      setSelectedFieldKey('participantName');
+      onUpdateConfig(updatedConfig);
+
+      const methodSummary =
+        analysis.nameSlot.method === 'underline'
+          ? 'detected name line'
+          : analysis.nameSlot.method === 'blank-band'
+            ? 'detected blank name area'
+            : 'centered canvas area';
+      onToast(
+        `Certificate saved for "${form.title}" — ${methodSummary} & matched ${analysis.primaryInkColor} ink for all ${formRecords.length} participant(s).`,
+        'success'
+      );
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Unable to export sample certificate.', 'error');
+      onToast(
+        err instanceof Error ? err.message : 'Failed to process certificate image.',
+        'error'
+      );
     } finally {
-      setDownloading(null);
+      setAnalyzingTemplate(false);
     }
   };
 
-  const handleBulkExportAll = async (format: 'pdf' | 'zip' | 'badges-zip') => {
-    if (bulkTargetRecords.length === 0) {
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      void processCertificateFile(file);
+    }
+  };
+
+  const handleReDetectNameSlot = async () => {
+    if (!hasTemplate || readOnly) return;
+    setAnalyzingTemplate(true);
+    try {
+      const analysis = await analyzeUploadedCertificateTemplate(
+        config.templateDataUrl,
+        DEFAULT_CERT_PRIMARY_TEXT_COLOR
+      );
+      setSampleBuffer({
+        src: config.templateDataUrl,
+        width: analysis.sampleWidth,
+        height: analysis.sampleHeight,
+        rgba: analysis.sampledRgba,
+        naturalWidth: analysis.width,
+        naturalHeight: analysis.height,
+      });
+      const updated = applyDetectedTemplateToConfig(config, {
+        templateDataUrl: config.templateDataUrl,
+        templateFileName: config.templateFileName,
+        width: analysis.width,
+        height: analysis.height,
+        primaryInkColor: analysis.primaryInkColor,
+        nameSlot: analysis.nameSlot,
+      });
+      setSelectedFieldKey('participantName');
+      onUpdateConfig(updated);
+      onToast(
+        `Snapped Candidate Name to blank area (${analysis.nameSlot.x}%, ${analysis.nameSlot.y}%) with ${analysis.primaryInkColor} ink.`,
+        'success'
+      );
+    } catch {
+      onToast('Could not re-analyze certificate artwork.', 'error');
+    } finally {
+      setAnalyzingTemplate(false);
+    }
+  };
+
+  const handleRemoveCertificate = () => {
+    setConfirmRemoveOpen(false);
+    setSampleBuffer(null);
+    onUpdateConfig(removeCertificateTemplateFromConfig(config));
+    onToast(`Removed certificate template from "${form.title}".`, 'info');
+  };
+
+  const updatePointerCoordinates = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedField || readOnly) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const xPct = Math.max(5, Math.min(95, ((clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(5, Math.min(95, ((clientY - rect.top) / rect.height) * 100));
+    updateField(selectedField.key, {
+      x: Math.round(xPct * 10) / 10,
+      y: Math.round(yPct * 10) / 10,
+    });
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (readOnly) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsDragging(true);
+    updatePointerCoordinates(e.clientX, e.clientY);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDragging || readOnly) return;
+    updatePointerCoordinates(e.clientX, e.clientY);
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isDragging) {
+      setIsDragging(false);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+    }
+  };
+
+  const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if (readOnly || !selectedField) return;
+    const step = e.shiftKey ? 2 : 0.5;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      updateField(selectedField.key, { x: Math.max(5, Math.round((selectedField.x - step) * 10) / 10) });
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      updateField(selectedField.key, { x: Math.min(95, Math.round((selectedField.x + step) * 10) / 10) });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      updateField(selectedField.key, { y: Math.max(5, Math.round((selectedField.y - step) * 10) / 10) });
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      updateField(selectedField.key, { y: Math.min(95, Math.round((selectedField.y + step) * 10) / 10) });
+    }
+  };
+
+  const handleDownloadPreview = async (format: 'png' | 'pdf') => {
+    setDownloadingFormat(format);
+    try {
+      const payload = {
+        form,
+        record: activePreviewRecord,
+        settings,
+        config,
+        origin: window.location.origin,
+        overrideValues: stressTestLongName
+          ? { participantName: 'Muhammad Abdul Rehman Bin Siddiqui Al-Qureshi' }
+          : undefined,
+      };
+      const file =
+        format === 'pdf'
+          ? await downloadCertificatePdf(payload)
+          : await downloadCertificatePng(payload);
+      onToast(`Downloaded ${file}`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to export certificate.', 'error');
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
+
+  const handleBulkExport = async (mode: 'pdf' | 'pdf-zip' | 'png-zip') => {
+    if (targetBulkRecords.length === 0) {
       onToast(
         bulkScope === 'verified'
-          ? 'No verified participants found for this form yet.'
-          : 'No participant records found for this form yet.',
+          ? 'No verified participants yet for this form.'
+          : 'No participants registered for this form yet.',
         'warning'
       );
       return;
     }
 
-    setBulkExporting(format);
-    setBulkProgress({ completed: 0, total: bulkTargetRecords.length, currentName: '' });
+    setBulkExporting(mode);
+    setBulkProgress({ completed: 0, total: targetBulkRecords.length, currentName: '' });
     try {
-      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-      const onProgress = (completed: number, total: number, currentName: string) => {
-        setBulkProgress({ completed, total, currentName });
-      };
-
-      if (format === 'badges-zip') {
-        const result = await downloadBatchVerificationBadgesZip({
+      if (mode === 'pdf') {
+        const res = await downloadAllCertificatesPdf({
           form,
-          records: bulkTargetRecords,
+          records: targetBulkRecords,
           settings,
-          format: 'both',
-          origin,
-          onProgress,
+          config,
+          origin: window.location.origin,
+          nameOnly: isNameOnlyMode,
+          onProgress: (completed, total, currentName) =>
+            setBulkProgress({ completed, total, currentName }),
         });
-        onToast(
-          `Downloaded ${result.count} participant verification badge(s) (PNG + PDF): ${result.fileName}`,
-          'success'
-        );
+        onToast(`Downloaded combined PDF for ${res.count} participant(s): ${res.fileName}`, 'success');
+      } else if (mode === 'pdf-zip') {
+        const res = await downloadBatchCertificatesPdfZip({
+          form,
+          records: targetBulkRecords,
+          settings,
+          config,
+          styleMode: isNameOnlyMode ? 'nameOnly' : 'configured',
+          origin: window.location.origin,
+          onProgress: (completed, total, currentName) =>
+            setBulkProgress({ completed, total, currentName }),
+        });
+        onToast(`Downloaded ${res.count} individual PDF certificates: ${res.fileName}`, 'success');
       } else {
-        const result =
-          format === 'pdf'
-            ? await downloadAllCertificatesPdf({
-                form,
-                records: bulkTargetRecords,
-                settings,
-                config,
-                origin,
-                nameOnly: bulkNameOnly,
-                onProgress,
-              })
-            : await downloadAllCertificatesZip({
-                form,
-                records: bulkTargetRecords,
-                settings,
-                config,
-                origin,
-                nameOnly: bulkNameOnly,
-                onProgress,
-              });
-
-        onToast(
-          `Downloaded ${result.count} ${bulkNameOnly ? 'Name-Only ' : ''}certificate(s): ${result.fileName}`,
-          'success'
-        );
+        const res = await downloadAllCertificatesZip({
+          form,
+          records: targetBulkRecords,
+          settings,
+          config,
+          origin: window.location.origin,
+          nameOnly: isNameOnlyMode,
+          onProgress: (completed, total, currentName) =>
+            setBulkProgress({ completed, total, currentName }),
+        });
+        onToast(`Downloaded ${res.count} high-res PNG certificates: ${res.fileName}`, 'success');
       }
     } catch (err) {
-      onToast(
-        err instanceof Error ? err.message : 'Bulk export failed.',
-        'error'
-      );
+      onToast(err instanceof Error ? err.message : 'Bulk certificate export failed.', 'error');
     } finally {
       setBulkExporting(null);
       setBulkProgress(null);
     }
   };
 
-  const fittedNameSize = fittedFontSizes.participantName;
-  const baseNameSize =
-    config.fields.find((f) => f.key === 'participantName')?.fontSize || 68;
-  const enabledFieldCount = config.fields.filter((f) => f.enabled).length;
+  const handleToggleAutoMatchInk = async (enabled: boolean) => {
+    if (!enabled) {
+      onUpdateConfig({ ...config, autoMatchTextColor: false });
+      return;
+    }
+    setAnalyzingTemplate(true);
+    try {
+      const analysis = await analyzeUploadedCertificateTemplate(
+        config.templateDataUrl,
+        DEFAULT_CERT_PRIMARY_TEXT_COLOR
+      );
+      onUpdateConfig(
+        normalizeCertificateConfig(
+          {
+            ...config,
+            autoMatchTextColor: true,
+            detectedPrimaryTextColor: analysis.primaryInkColor,
+            fields: config.fields.map((f) => ({
+              ...f,
+              color: analysis.primaryInkColor,
+            })),
+          },
+          analysis.primaryInkColor
+        )
+      );
+      onToast(`Matched certificate primary ink (${analysis.primaryInkColor}).`, 'success');
+    } finally {
+      setAnalyzingTemplate(false);
+    }
+  };
 
-  return (
-    <div className="p-5 sm:p-6 space-y-6">
-      {/* Enable & Automation Controls */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        <label className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3.5 cursor-pointer">
-          <div className="min-w-0">
-            <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Award className="w-4 h-4 text-[var(--brand-primary)]" />
-              Enable Certificates for this Form
-            </span>
-            <span className="text-xs text-slate-600 block mt-0.5">
-              Generates clean, QR-free certificates with each candidate&apos;s name auto-fitted in the certificate&apos;s primary text color.
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            disabled={readOnly}
-            checked={config.enabled}
-            onChange={(e) => onUpdateConfig({ ...config, enabled: e.target.checked })}
-            className="w-5 h-5 accent-[var(--brand-primary)] shrink-0"
-          />
-        </label>
+  const hiddenUploadInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="image/png,image/jpeg,image/webp"
+      data-testid="certificate-upload-input"
+      onChange={handleFileInputChange}
+      className="hidden"
+    />
+  );
 
-        <label className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3.5 cursor-pointer">
-          <div className="min-w-0">
-            <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Mail className="w-4 h-4 text-[var(--brand-primary)]" />
-              Auto-Send Certificate on Submission
-            </span>
-            <span className="text-xs text-slate-600 block mt-0.5">
-              Automatically emails the personalized PDF + PNG certificate to the candidate when they submit the form.
-            </span>
-          </div>
-          <input
-            type="checkbox"
-            disabled={readOnly || !config.enabled}
-            checked={config.enabled && config.autoSendOnSubmit}
-            onChange={(e) =>
-              onUpdateConfig({ ...config, enabled: true, autoSendOnSubmit: e.target.checked })
-            }
-            className="w-5 h-5 accent-[var(--brand-primary)] shrink-0"
-          />
-        </label>
-      </div>
+  // ============================================================================
+  // STATE 1: NO CERTIFICATE UPLOADED YET FOR THIS FORM (Zero default design!)
+  // ============================================================================
+  if (!hasTemplate) {
+    return (
+      <div className="space-y-5" data-testid="certificate-studio-empty">
+        {hiddenUploadInput}
 
-      {/* Template Upload & Field Mapping Row */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Certificate Background Template</h3>
-            <p className="text-xs text-slate-600">
-              Upload your PNG/JPG certificate artwork. Only the candidate&apos;s name is placed on top—automatically sized and matched to your certificate&apos;s primary text color (no QR code).
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={handleUploadTemplate}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={readOnly}
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
-            >
-              <Upload className="w-4 h-4 shrink-0" />
-              Upload Template (PNG/JPG)
-            </button>
-            {config.templateDataUrl && (
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={() => {
-                  onUpdateConfig({
-                    ...config,
-                    templateDataUrl: '',
-                    autoMatchTextColor: true,
-                    detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
-                    fields: config.fields.map((f) =>
-                      f.key === 'participantName'
-                        ? { ...f, color: DEFAULT_CERT_PRIMARY_TEXT_COLOR }
-                        : f
-                    ),
-                  });
-                  onToast('Switched back to built-in branded certificate template.', 'info');
-                }}
-                className="min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
-              >
-                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                Use Built-in Template
-              </button>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!readOnly) setIsDragOverDropzone(true);
+          }}
+          onDragLeave={() => setIsDragOverDropzone(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOverDropzone(false);
+            if (readOnly) return;
+            const droppedFile = e.dataTransfer.files?.[0];
+            if (droppedFile) void processCertificateFile(droppedFile);
+          }}
+          className={`rounded-2xl border-2 border-dashed p-7 sm:p-10 text-center transition-all ${
+            isDragOverDropzone
+              ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]'
+              : 'border-slate-300 bg-slate-50/70 hover:border-slate-400'
+          }`}
+        >
+          <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center justify-center mx-auto text-[var(--brand-primary)]">
+            {analyzingTemplate ? (
+              <RefreshCw className="w-6 h-6 animate-spin" />
+            ) : (
+              <ImagePlus className="w-6 h-6" />
             )}
           </div>
+
+          <h3 className="text-lg font-bold text-slate-900 mt-4 tracking-tight">
+            Upload Certificate Template for this Form
+          </h3>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1.5 max-w-xl mx-auto leading-relaxed">
+            Upload your custom blank certificate artwork (PNG, JPG, or WebP). It is saved
+            specifically for <span className="font-semibold text-slate-900">{form.title}</span>,
+            automatically detects the blank name-filling zone so names never overlap printed text,
+            matches your primary ink color, and applies to{' '}
+            <span className="font-semibold text-slate-900">
+              all {formRecords.length} participant{formRecords.length === 1 ? '' : 's'}
+            </span>
+            .
+          </p>
+
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={readOnly || analyzingTemplate}
+              data-testid="certificate-upload-btn"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors"
+            >
+              <Upload className="w-4 h-4" />
+              {analyzingTemplate ? 'Analyzing Name Area…' : 'Upload Certificate Image'}
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-500 mt-3">
+            Drag &amp; drop a file here or click upload · Supports landscape &amp; portrait certificates (PNG, JPG, WebP)
+          </p>
         </div>
 
-        {/* Built-in Ceremonial Diploma Style & Title Selector */}
-        {!config.templateDataUrl && (
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800">
-                Built-in Ceremonial Certificate Design
-              </span>
-              <div className="flex items-center gap-2">
-                <label
-                  htmlFor="cert-subtitle-select"
-                  className="text-[11px] font-semibold text-slate-500"
-                >
-                  Title:
-                </label>
-                <select
-                  id="cert-subtitle-select"
-                  data-testid="cert-subtitle-select"
-                  disabled={readOnly}
-                  value={config.certificateSubtitle || 'OF PARTICIPATION'}
-                  onChange={(e) =>
-                    onUpdateConfig({ ...config, certificateSubtitle: e.target.value })
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center gap-2 text-slate-900 font-semibold text-xs">
+              <ScanSearch className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              Smart Blank-Area Detection
+            </div>
+            <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+              Automatically finds the name underline or open horizontal blank band and sizes text so
+              participant names never collide with printed headings or signatures.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center gap-2 text-slate-900 font-semibold text-xs">
+              <Type className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              Matched Primary Ink &amp; Auto-Fit
+            </div>
+            <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+              Extracts your certificate&apos;s primary text ink color automatically and scales extra-long
+              names down cleanly so every name stays centered inside the slot.
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center gap-2 text-slate-900 font-semibold text-xs">
+              <Users className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              Applied to Every Participant
+            </div>
+            <p className="text-[11px] text-slate-600 mt-1.5 leading-relaxed">
+              Once uploaded, preview every participant live on your certificate and export all
+              certificates in one click as a combined PDF, PDF ZIP, or PNG ZIP.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // STATE 2: CUSTOM CERTIFICATE UPLOADED & SAVED FOR THIS FORM
+  // ============================================================================
+  const detectedSlot = config.detectedNameSlot;
+  const detectionLabel =
+    detectedSlot?.method === 'underline'
+      ? `Auto-detected name line at ${detectedSlot.lineY ?? detectedSlot.y}%`
+      : detectedSlot?.method === 'blank-band'
+        ? `Auto-detected blank zone (${detectedSlot.bandTopPct ?? ''}–${detectedSlot.bandBottomPct ?? ''}%)`
+        : 'Custom placement active';
+
+  return (
+    <div className="space-y-4" data-testid="certificate-studio-active">
+      {hiddenUploadInput}
+
+      {/* Top Saved Template Summary Bar */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Award className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+            <h3 className="text-sm font-bold text-slate-900 truncate">
+              {config.templateFileName || 'Saved Certificate Template'}
+            </h3>
+            <span className="text-[11px] font-medium text-emerald-700 inline-flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Saved for this form
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-1">
+            {config.templateWidth && config.templateHeight
+              ? `${config.templateWidth} × ${config.templateHeight} px · `
+              : ''}
+            {formRecords.length} participant{formRecords.length === 1 ? '' : 's'} ready ·{' '}
+            {isNameOnlyMode ? 'Clean Name-Only Mode' : `${config.fields.filter((f) => f.enabled).length} active fields`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={readOnly || analyzingTemplate}
+            onClick={() => fileInputRef.current?.click()}
+            data-testid="certificate-replace-btn"
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Replace Template
+          </button>
+
+          <button
+            type="button"
+            disabled={readOnly || analyzingTemplate}
+            onClick={handleReDetectNameSlot}
+            data-testid="certificate-redetect-btn"
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <ScanSearch className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+            {analyzingTemplate ? 'Detecting…' : 'Re-Detect Name Area'}
+          </button>
+
+          <button
+            type="button"
+            disabled={readOnly}
+            onClick={() => setConfirmRemoveOpen(true)}
+            data-testid="certificate-remove-btn"
+            className="min-h-[40px] px-3.5 rounded-xl border border-red-200 bg-red-50/50 hover:bg-red-50 disabled:opacity-45 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Remove
+          </button>
+
+          <label className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-slate-50/80 inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={readOnly}
+              checked={config.enabled}
+              onChange={(e) => onUpdateConfig({ ...config, enabled: e.target.checked })}
+              className="w-4 h-4 rounded border-slate-300 text-[var(--brand-primary)] focus:ring-[var(--brand-primary)]"
+            />
+            {config.enabled ? 'Active' : 'Paused'}
+          </label>
+        </div>
+      </div>
+
+      {/* Real-Time Placement Clearance / Overlap Feedback Strip */}
+      {nameClearance && (
+        <div
+          data-testid="certificate-clearance-banner"
+          data-clearance-status={nameClearance.status}
+          className={`rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+            nameClearance.status === 'clear'
+              ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900'
+              : nameClearance.status === 'tight'
+                ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                : 'border-red-200 bg-red-50/70 text-red-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {nameClearance.status === 'clear' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 ${
+                  nameClearance.status === 'overlap' ? 'text-red-600' : 'text-amber-600'
+                }`}
+              />
+            )}
+            <span className="font-semibold">{nameClearance.message}</span>
+            <span className="hidden md:inline text-[11px] opacity-80">· {detectionLabel}</span>
+          </div>
+          {nameClearance.status === 'overlap' && !readOnly && (
+            <button
+              type="button"
+              onClick={handleReDetectNameSlot}
+              className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              Snap to Blank Area
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main Studio Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* LEFT COLUMN: Live Interactive All-Participants Preview + Bulk Export */}
+        <div className="xl:col-span-8 space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {/* All-Participants Live Preview Switcher */}
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  type="button"
+                  data-testid="cert-prev-participant"
+                  disabled={formRecords.length <= 1}
+                  onClick={() =>
+                    setPreviewIndex((i) => (i - 1 + formRecords.length) % formRecords.length)
                   }
-                  className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800"
+                  aria-label="Previous participant"
+                  className="w-9 h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center justify-center text-slate-700 shrink-0"
                 >
-                  {CERTIFICATE_SUBTITLE_PRESETS.map((preset) => (
-                    <option key={preset} value={preset}>
-                      Certificate {preset.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
-                    </option>
-                  ))}
-                </select>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
+                <div className="min-w-0 flex-1">
+                  {formRecords.length > 0 ? (
+                    <select
+                      aria-label="Preview participant certificate"
+                      data-testid="cert-participant-select"
+                      value={previewIndex}
+                      onChange={(e) => {
+                        setStressTestLongName(false);
+                        setPreviewIndex(Number(e.target.value));
+                      }}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20"
+                    >
+                      {formRecords.map((rec, idx) => (
+                        <option key={rec.id} value={idx}>
+                          {idx + 1} / {formRecords.length} —{' '}
+                          {resolveParticipantNameForRecord(rec, config, idx)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white flex items-center text-xs text-slate-600 truncate">
+                      Sample Preview — {activeParticipantDisplayName}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="cert-next-participant"
+                  disabled={formRecords.length <= 1}
+                  onClick={() => setPreviewIndex((i) => (i + 1) % formRecords.length)}
+                  aria-label="Next participant"
+                  className="w-9 h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center justify-center text-slate-700 shrink-0"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setStressTestLongName((v) => !v)}
+                  className={`h-9 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    stressTestLongName
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)]'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Long Name Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGuides((v) => !v)}
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  {showGuides ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  Guides
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadingFormat !== null}
+                  onClick={() => handleDownloadPreview('png')}
+                  className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {downloadingFormat === 'png' ? 'PNG…' : 'PNG'}
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadingFormat !== null}
+                  onClick={() => handleDownloadPreview('pdf')}
+                  className="h-9 px-2.5 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {downloadingFormat === 'pdf' ? 'PDF…' : 'PDF'}
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Canvas Stage */}
+            <div className="p-3 sm:p-5 bg-slate-100/80 flex items-center justify-center">
+              <div className="w-full max-w-[820px] rounded-lg overflow-hidden shadow-md border border-slate-200 bg-white">
+                <canvas
+                  ref={canvasRef}
+                  tabIndex={0}
+                  data-testid="certificate-preview-canvas"
+                  onPointerDown={handleCanvasPointerDown}
+                  onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp}
+                  onPointerCancel={handleCanvasPointerUp}
+                  onKeyDown={handleCanvasKeyDown}
+                  aria-label="Interactive certificate preview. Click or drag to position participant name, or use arrow keys to nudge."
+                  className={`block w-full h-auto select-none touch-none focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)] ${
+                    readOnly ? 'cursor-default' : isDragging ? 'cursor-grabbing' : 'cursor-crosshair'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {/* Canvas Footer Hint */}
+            <div className="px-4 py-2.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Click or drag anywhere on the certificate to fine-tune{' '}
+                <strong className="text-slate-800">{selectedField?.label}</strong> · Arrow keys nudge
+                precisely
+              </span>
+              <span className="font-mono text-slate-600">
+                X {selectedField?.x ?? 50}% · Y {selectedField?.y ?? 50}% · Live{' '}
+                {fittedFontSizes[selectedField?.key || 'participantName'] ||
+                  selectedField?.fontSize ||
+                  64}
+                px
+              </span>
+            </div>
+          </div>
+
+          {/* Bulk Generate & Download All Participants Bar */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Generate Certificates for All Participants
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Automatically writes each participant&apos;s name into your saved template at full
+                  resolution with exact aspect ratio.
+                </p>
+              </div>
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => setBulkScope('all')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                    bulkScope === 'all'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All ({formRecords.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkScope('verified')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                    bulkScope === 'verified'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Verified ({verifiedFormRecords.length})
+                </button>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {BUILT_IN_CERTIFICATE_THEMES.map((theme) => {
-                const isSelected = (config.builtInTheme || 'royal-academic') === theme.id;
-                return (
-                  <button
-                    key={theme.id}
-                    type="button"
-                    data-testid={`cert-theme-${theme.id}`}
-                    disabled={readOnly}
-                    onClick={() =>
-                      onUpdateConfig({
-                        ...config,
-                        builtInTheme: theme.id,
-                        detectedPrimaryTextColor: theme.primaryHex,
-                        fields: config.fields.map((f) =>
-                          f.key === 'participantName' ? { ...f, color: theme.primaryHex } : f
-                        ),
-                      })
-                    }
-                    className={`min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-3 transition-all ${
-                      isSelected
-                        ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]/70 ring-1 ring-[var(--brand-primary)]/20'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <span
-                      className="w-8 h-8 rounded-lg border shrink-0 flex items-center justify-center shadow-2xs"
-                      style={{
-                        backgroundColor: theme.paperHex,
-                        borderColor: theme.goldHex,
-                      }}
-                    >
-                      <span
-                        className="w-4 h-4 rounded-sm border"
-                        style={{
-                          backgroundColor: theme.primaryHex,
-                          borderColor: theme.goldHex,
-                        }}
-                      />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-xs font-bold text-slate-900 truncate">
-                        {theme.name}
-                      </span>
-                      <span className="block text-[11px] text-slate-500 truncate">
-                        {theme.subtitle}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-          <div>
-            <label htmlFor="cert-map-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Candidate Name Field
-            </label>
-            <select
-              id="cert-map-name"
-              disabled={readOnly}
-              value={config.nameFieldId}
-              onChange={(e) => onUpdateConfig({ ...config, nameFieldId: e.target.value })}
-              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              {form.fields.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="cert-map-reg" className="block text-xs font-semibold text-slate-700 mb-1">
-              Registration / Roll No Field
-            </label>
-            <select
-              id="cert-map-reg"
-              disabled={readOnly}
-              value={config.regFieldId}
-              onChange={(e) => onUpdateConfig({ ...config, regFieldId: e.target.value })}
-              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="">None</option>
-              {form.fields.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="cert-map-email" className="block text-xs font-semibold text-slate-700 mb-1">
-              Candidate Email Field
-            </label>
-            <select
-              id="cert-map-email"
-              disabled={readOnly}
-              value={config.emailFieldId}
-              onChange={(e) => onUpdateConfig({ ...config, emailFieldId: e.target.value })}
-              className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
-            >
-              <option value="">Auto-detect Email</option>
-              {form.fields.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Interactive Canvas Designer + Field Inspector */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Canvas Preview (7 cols) */}
-        <div className="xl:col-span-7 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
-                onClick={() => setTestLongName((v) => !v)}
-                aria-pressed={testLongName}
-                className={`min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                  testLongName
-                    ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-primary)] text-[var(--brand-text-on-soft)]'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                }`}
+                data-testid="bulk-download-all-pdf-btn"
+                disabled={bulkExporting !== null || targetBulkRecords.length === 0}
+                onClick={() => handleBulkExport('pdf')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{testLongName ? 'Long Name: ON' : 'Test Long Name'}</span>
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>
+                  {bulkExporting === 'pdf'
+                    ? 'Building PDF…'
+                    : `All in 1 PDF (${targetBulkRecords.length})`}
+                </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setShowGuides((v) => !v)}
-                aria-pressed={showGuides}
-                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                data-testid="bulk-download-pdf-zip-btn"
+                disabled={bulkExporting !== null || targetBulkRecords.length === 0}
+                onClick={() => handleBulkExport('pdf-zip')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Eye className="w-3.5 h-3.5 shrink-0" />
-                <span>{showGuides ? 'Hide Guides' : 'Show Guides'}</span>
+                <FileArchive className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+                <span>
+                  {bulkExporting === 'pdf-zip' ? 'Zipping PDFs…' : 'Individual PDFs (ZIP)'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="bulk-download-png-zip-btn"
+                disabled={bulkExporting !== null || targetBulkRecords.length === 0}
+                onClick={() => handleBulkExport('png-zip')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <FolderArchive className="w-4 h-4 text-slate-600 shrink-0" />
+                <span>
+                  {bulkExporting === 'png-zip' ? 'Zipping PNGs…' : 'Individual PNGs (ZIP)'}
+                </span>
               </button>
             </div>
 
-            {fittedNameSize !== undefined && (
-              <span
-                data-testid="certificate-autofit-badge"
-                className="text-xs font-mono-tabular font-semibold text-slate-700"
-              >
-                Name: {fittedNameSize}px
-                {fittedNameSize < baseNameSize ? ' (Auto-Fit)' : ' (Exact)'} ·{' '}
-                {enabledFieldCount === 1 ? 'Name Only' : `${enabledFieldCount} Fields`}
-              </span>
+            {bulkProgress && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                  <span className="truncate">
+                    Generating: <strong className="text-slate-900">{bulkProgress.currentName || 'Preparing…'}</strong>
+                  </span>
+                  <span className="font-mono font-semibold shrink-0">
+                    {bulkProgress.completed} / {bulkProgress.total}
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--brand-primary)] transition-all duration-150"
+                    style={{
+                      width: `${Math.round(
+                        (bulkProgress.completed / Math.max(1, bulkProgress.total)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
             )}
           </div>
-
-          <div
-            data-no-swipe="true"
-            className="rounded-2xl border border-slate-200/90 bg-studio-mat p-4 sm:p-5 overflow-hidden"
-          >
-            <canvas
-              ref={canvasRef}
-              data-testid="certificate-studio-canvas"
-              data-qr-code="disabled"
-              data-primary-ink={appliedInkColor}
-              onPointerDown={(e) => {
-                if (readOnly) return;
-                setIsDragging(true);
-                positionSelectedFromPointer(e.clientX, e.clientY);
-              }}
-              onPointerMove={(e) => {
-                if (!isDragging) return;
-                positionSelectedFromPointer(e.clientX, e.clientY);
-              }}
-              onPointerUp={() => setIsDragging(false)}
-              onPointerLeave={() => setIsDragging(false)}
-              className={`w-full h-auto rounded-lg bg-white ring-1 ring-slate-900/10 shadow-[0_20px_48px_-18px_rgba(11,17,32,0.38)] block ${
-                readOnly ? 'cursor-default' : 'cursor-crosshair'
-              }`}
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span className="inline-flex items-center gap-1.5">
-              <Move className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-              Click or drag on the canvas to position <strong>{activeField?.label}</strong>.
-            </span>
-            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => handleDownloadSample('png')}
-                disabled={downloading !== null}
-                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                {downloading === 'png' ? 'Rendering…' : 'Sample PNG'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownloadSample('pdf')}
-                disabled={downloading !== null}
-                className="min-h-[42px] sm:min-h-[38px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-[0.98] transition-all"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                {downloading === 'pdf' ? 'Rendering…' : 'Sample PDF'}
-              </button>
-            </div>
-          </div>
         </div>
 
-        {/* Field Styling & Placement Inspector (5 cols) */}
-        <div className="xl:col-span-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                Candidate Name &amp; Text Placement
-              </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Clean Name-Only default · No QR code added
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={readOnly}
-              onClick={handleApplyNameOnlyCleanMode}
-              className="text-xs font-semibold text-[var(--brand-text-on-soft)] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Reset Name-Only
-            </button>
-          </div>
-
-          {/* Primary Ink Auto-Match Banner */}
-          <div className="rounded-xl bg-white border border-slate-200 p-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span
-                aria-hidden="true"
-                className="w-7 h-7 rounded-lg border border-slate-300 shrink-0 shadow-2xs"
-                style={{ backgroundColor: appliedInkColor }}
-              />
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900 truncate">
-                  Primary Text Ink:{' '}
-                  <span className="font-mono-tabular">{appliedInkColor}</span>
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {config.autoMatchTextColor !== false
-                    ? 'Matched to certificate ink'
-                    : 'Custom manual ink color'}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={readOnly || detectingColor}
-              onClick={handleAutoDetectInkColor}
-              className="min-h-[34px] px-2.5 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap hover:opacity-90"
-            >
-              <Pipette className="w-3 h-3" />
-              {detectingColor ? 'Matching…' : 'Auto-Match'}
-            </button>
-          </div>
-
-          {/* Field Selector Grid */}
-          <div className="grid grid-cols-2 gap-1.5">
-            {config.fields.map((field) => {
-              const active = field.key === selectedKey;
-              return (
+        {/* RIGHT COLUMN: Typography, Ink Color, Position & Extra Fields */}
+        <div className="xl:col-span-4 space-y-4">
+          {/* Typography & Placement Inspector */}
+          {selectedField && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-[var(--brand-primary)]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    {selectedField.label} Style
+                  </h4>
+                </div>
                 <button
-                  key={field.key}
                   type="button"
-                  onClick={() => setSelectedKey(field.key)}
-                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-1.5 transition-colors ${
-                    active
-                      ? 'bg-white border-[var(--brand-primary)] text-slate-900 shadow-2xs'
-                      : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
-                  }`}
+                  disabled={readOnly}
+                  onClick={() => updateField(selectedField.key, { x: 50 })}
+                  className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline disabled:opacity-45"
                 >
-                  <span className="truncate">{field.label}</span>
-                  <span
-                    className={`text-[10px] font-bold uppercase shrink-0 ${
-                      field.enabled ? 'text-emerald-700' : 'text-slate-400'
-                    }`}
-                  >
-                    {field.enabled ? 'On' : 'Off'}
-                  </span>
+                  Center X
                 </button>
-              );
-            })}
-          </div>
+              </div>
 
-          {activeField && (
-            <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-3.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">{activeField.label}</span>
-                {activeField.key !== 'participantName' ? (
-                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+              {/* Primary Ink Color Match */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Name Text Color
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
                       disabled={readOnly}
-                      checked={activeField.enabled}
-                      onChange={(e) => updateField(activeField.key, { enabled: e.target.checked })}
-                      className="w-4 h-4 accent-[var(--brand-primary)]"
+                      checked={config.autoMatchTextColor !== false}
+                      onChange={(e) => handleToggleAutoMatchInk(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-[var(--brand-primary)]"
                     />
-                    Show on Certificate
+                    Auto-match certificate ink
                   </label>
-                ) : (
-                  <span className="text-[11px] font-semibold text-[var(--brand-text-on-soft)]">
-                    Always Shown · Auto-Fit
-                  </span>
-                )}
-              </div>
-
-              {/* X / Y Position Sliders */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="cert-slider-x"
-                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    <span>Horizontal (X)</span>
-                    <span className="font-mono-tabular">{activeField.x}%</span>
-                  </label>
-                  <input
-                    id="cert-slider-x"
-                    type="range"
-                    min={5}
-                    max={95}
-                    step={0.5}
-                    disabled={readOnly}
-                    value={activeField.x}
-                    onChange={(e) => updateField(activeField.key, { x: Number(e.target.value) })}
-                    className="w-full accent-[var(--brand-primary)]"
-                  />
                 </div>
-                <div>
-                  <label
-                    htmlFor="cert-slider-y"
-                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    <span>Vertical (Y)</span>
-                    <span className="font-mono-tabular">{activeField.y}%</span>
-                  </label>
+
+                <div className="flex items-center gap-2">
                   <input
-                    id="cert-slider-y"
-                    type="range"
-                    min={5}
-                    max={95}
-                    step={0.5}
+                    type="color"
+                    aria-label="Text ink color"
                     disabled={readOnly}
-                    value={activeField.y}
-                    onChange={(e) => updateField(activeField.key, { y: Number(e.target.value) })}
-                    className="w-full accent-[var(--brand-primary)]"
+                    value={selectedField.color || config.detectedPrimaryTextColor || '#10244E'}
+                    onChange={(e) => updateField(selectedField.key, { color: e.target.value })}
+                    className="w-9 h-9 rounded-lg border border-slate-200 bg-white p-0.5 cursor-pointer shrink-0"
                   />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-mono font-semibold text-slate-900 uppercase">
+                      {selectedField.color || config.detectedPrimaryTextColor || '#10244E'}
+                    </p>
+                    <p className="text-[10px] text-slate-500 truncate">
+                      {config.autoMatchTextColor !== false
+                        ? 'Matched to your uploaded certificate typography'
+                        : 'Custom ink color selected'}
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              {/* Max Width & Base Font Size */}
-              <div className="grid grid-cols-2 gap-3">
+              {/* Font Family & Weight */}
+              <div className="space-y-2.5">
                 <div>
-                  <label
-                    htmlFor="cert-slider-width"
-                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    <span>Max Text Box</span>
-                    <span className="font-mono-tabular">{activeField.maxWidth}%</span>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Certificate Font
                   </label>
+                  <select
+                    disabled={readOnly}
+                    value={selectedField.fontFamily}
+                    onChange={(e) =>
+                      updateField(selectedField.key, {
+                        fontFamily: e.target.value as CertificateFieldLayout['fontFamily'],
+                      })
+                    }
+                    className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20"
+                  >
+                    {FONT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Weight
+                    </label>
+                    <select
+                      disabled={readOnly}
+                      value={selectedField.fontWeight}
+                      onChange={(e) =>
+                        updateField(selectedField.key, {
+                          fontWeight: e.target.value as CertificateFieldLayout['fontWeight'],
+                        })
+                      }
+                      className="w-full h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[var(--brand-primary)]/20"
+                    >
+                      {WEIGHT_OPTIONS.map((w) => (
+                        <option key={w.value} value={w.value}>
+                          {w.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Alignment
+                    </label>
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-xl border border-slate-200 bg-slate-50 h-10">
+                      {(
+                        [
+                          { id: 'left', icon: AlignLeft, label: 'Align left' },
+                          { id: 'center', icon: AlignCenter, label: 'Align center' },
+                          { id: 'right', icon: AlignRight, label: 'Align right' },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = selectedField.align === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={readOnly}
+                            aria-label={opt.label}
+                            onClick={() => updateField(selectedField.key, { align: opt.id })}
+                            className={`rounded-lg flex items-center justify-center transition-colors ${
+                              active
+                                ? 'bg-white text-[var(--brand-primary)] shadow-xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Precision Size & Position Sliders */}
+              <div className="space-y-3 pt-1">
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="font-semibold text-slate-700">Max Font Size</span>
+                    <span className="font-mono text-slate-600">{selectedField.fontSize}px</span>
+                  </div>
                   <input
-                    id="cert-slider-width"
                     type="range"
-                    min={15}
+                    min={18}
+                    max={110}
+                    step={1}
+                    disabled={readOnly}
+                    value={selectedField.fontSize}
+                    onChange={(e) =>
+                      updateField(selectedField.key, { fontSize: Number(e.target.value) })
+                    }
+                    className="w-full accent-[var(--brand-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="font-semibold text-slate-700">Max Text Box Width</span>
+                    <span className="font-mono text-slate-600">{selectedField.maxWidth}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={20}
                     max={92}
                     step={1}
                     disabled={readOnly}
-                    value={activeField.maxWidth}
+                    value={selectedField.maxWidth}
                     onChange={(e) =>
-                      updateField(activeField.key, { maxWidth: Number(e.target.value) })
+                      updateField(selectedField.key, { maxWidth: Number(e.target.value) })
                     }
                     className="w-full accent-[var(--brand-primary)]"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="cert-slider-size"
-                    className="flex justify-between text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    <span>Base Font Size</span>
-                    <span className="font-mono-tabular">{activeField.fontSize}px</span>
-                  </label>
-                  <input
-                    id="cert-slider-size"
-                    type="range"
-                    min={16}
-                    max={96}
-                    step={2}
-                    disabled={readOnly}
-                    value={activeField.fontSize}
-                    onChange={(e) =>
-                      updateField(activeField.key, { fontSize: Number(e.target.value) })
-                    }
-                    className="w-full accent-[var(--brand-primary)]"
-                  />
-                </div>
-              </div>
 
-              {/* Typography Controls */}
-              <div>
-                <label
-                  htmlFor="cert-font-family"
-                  className="block text-[11px] font-medium text-slate-600 mb-1"
-                >
-                  Font Family
-                </label>
-                <select
-                  id="cert-font-family"
-                  disabled={readOnly}
-                  value={activeField.fontFamily}
-                  onChange={(e) =>
-                    updateField(activeField.key, {
-                      fontFamily: e.target.value as CertificateFieldLayout['fontFamily'],
-                    })
-                  }
-                  className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
-                >
-                  {FONT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label
-                    htmlFor="cert-font-weight"
-                    className="block text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    Weight
-                  </label>
-                  <select
-                    id="cert-font-weight"
-                    disabled={readOnly}
-                    value={activeField.fontWeight}
-                    onChange={(e) =>
-                      updateField(activeField.key, {
-                        fontWeight: e.target.value as CertificateFieldLayout['fontWeight'],
-                      })
-                    }
-                    className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                  >
-                    <option value="400">Regular</option>
-                    <option value="600">SemiBold</option>
-                    <option value="700">Bold</option>
-                    <option value="800">ExtraBold</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="cert-text-align"
-                    className="block text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    Align
-                  </label>
-                  <select
-                    id="cert-text-align"
-                    disabled={readOnly}
-                    value={activeField.align}
-                    onChange={(e) =>
-                      updateField(activeField.key, {
-                        align: e.target.value as CertificateFieldLayout['align'],
-                      })
-                    }
-                    className="w-full min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                  >
-                    <option value="left">Left</option>
-                    <option value="center">Center</option>
-                    <option value="right">Right</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="cert-text-color"
-                    className="block text-[11px] font-medium text-slate-600 mb-1"
-                  >
-                    Text Color
-                  </label>
-                  <input
-                    id="cert-text-color"
-                    type="color"
-                    disabled={readOnly}
-                    value={activeField.color}
-                    onChange={(e) => updateField(activeField.key, { color: e.target.value })}
-                    className="w-full h-[36px] rounded-lg border border-slate-200 bg-white p-0.5 cursor-pointer"
-                  />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className="font-semibold text-slate-700">Horizontal X</span>
+                      <span className="font-mono text-slate-600">{selectedField.x}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={95}
+                      step={0.5}
+                      disabled={readOnly}
+                      value={selectedField.x}
+                      onChange={(e) =>
+                        updateField(selectedField.key, { x: Number(e.target.value) })
+                      }
+                      className="w-full accent-[var(--brand-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className="font-semibold text-slate-700">Vertical Y</span>
+                      <span className="font-mono text-slate-600">{selectedField.y}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={95}
+                      step={0.5}
+                      disabled={readOnly}
+                      value={selectedField.y}
+                      onChange={(e) =>
+                        updateField(selectedField.key, { y: Number(e.target.value) })
+                      }
+                      className="w-full accent-[var(--brand-primary)]"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
           )}
-        </div>
-      </div>
 
-      {/* Bulk Download Certificates for ALL Participants at Once */}
-      <div
-        data-testid="bulk-certificate-download-panel"
-        className="rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/45 p-4 sm:p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1 max-w-2xl">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Users className="w-4 h-4 text-[var(--brand-primary)]" />
-              Bulk Download Certificates for All Participants
-            </h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Upload your blank certificate above, drag <strong>Candidate Name</strong> onto the blank line, and download personalized certificates for all participants at once—only each participant&apos;s auto-fitted name is added.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 sm:inline-flex rounded-xl border border-slate-200 bg-white p-1 shrink-0 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setBulkScope('all')}
-              aria-pressed={bulkScope === 'all'}
-              className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
-                bulkScope === 'all'
-                  ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              All ({formRecords.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setBulkScope('verified')}
-              aria-pressed={bulkScope === 'verified'}
-              className={`min-h-[40px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-colors whitespace-nowrap ${
-                bulkScope === 'verified'
-                  ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              Verified ({verifiedFormRecords.length})
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 pt-1">
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={bulkNameOnly}
-              onChange={(e) => setBulkNameOnly(e.target.checked)}
-              className="w-4 h-4 accent-[var(--brand-primary)] shrink-0"
-            />
-            Name Only on Blank Certificate (auto-fit &amp; primary ink color — nothing else added)
-          </label>
-
-          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              data-testid="bulk-download-pdf-btn"
-              onClick={() => void handleBulkExportAll('pdf')}
-              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[44px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
-            >
-              <FileText className="w-4 h-4 shrink-0" />
-              {bulkExporting === 'pdf'
-                ? 'Building PDF…'
-                : `Download All (${bulkTargetRecords.length}) · 1 PDF`}
-            </button>
-            <button
-              type="button"
-              data-testid="bulk-download-zip-btn"
-              onClick={() => void handleBulkExportAll('zip')}
-              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
-            >
-              <Archive className="w-4 h-4 shrink-0" />
-              {bulkExporting === 'zip'
-                ? 'Packing ZIP…'
-                : `Download All PNGs (${bulkTargetRecords.length}) · ZIP`}
-            </button>
-            <button
-              type="button"
-              data-testid="bulk-download-badges-zip-btn"
-              onClick={() => void handleBulkExportAll('badges-zip')}
-              disabled={bulkExporting !== null || bulkTargetRecords.length === 0}
-              className="min-h-[44px] px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap active:scale-[0.98] transition-all"
-            >
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              {bulkExporting === 'badges-zip'
-                ? 'Packing Badges ZIP…'
-                : `Verification Badges (${bulkTargetRecords.length}) · ZIP`}
-            </button>
-          </div>
-        </div>
-
-        {bulkProgress && (
-          <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
-              <span>
-                Generating {bulkProgress.completed} of {bulkProgress.total}
-                {bulkProgress.currentName ? `: ${bulkProgress.currentName}` : '…'}
-              </span>
-              <span className="font-mono-tabular">
-                {Math.round((bulkProgress.completed / Math.max(1, bulkProgress.total)) * 100)}%
-              </span>
+          {/* Printed Text Layers (Name-Only by default; optional fields can be toggled on) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                Printed Fields
+              </h4>
+              {!isNameOnlyMode && (
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={() => {
+                    onUpdateConfig(buildNameOnlyCertificateConfig(config));
+                    setSelectedFieldKey('participantName');
+                    onToast('Switched back to clean Name-Only mode.', 'info');
+                  }}
+                  className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Name-Only
+                </button>
+              )}
             </div>
-            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className="h-full bg-[var(--brand-primary)] transition-all duration-150"
-                style={{
-                  width: `${Math.round((bulkProgress.completed / Math.max(1, bulkProgress.total)) * 100)}%`,
-                }}
-              />
+
+            <div className="space-y-1.5">
+              {config.fields.map((field) => {
+                const isSelected = field.key === selectedFieldKey;
+                const isPrimaryName = field.key === 'participantName';
+                return (
+                  <div
+                    key={field.key}
+                    onClick={() => setSelectedFieldKey(field.key)}
+                    className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        disabled={readOnly || isPrimaryName}
+                        checked={field.enabled}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          updateField(field.key, { enabled: e.target.checked });
+                          if (e.target.checked) setSelectedFieldKey(field.key);
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 text-[var(--brand-primary)]"
+                      />
+                      <span className="text-xs font-semibold text-slate-900 truncate">
+                        {field.label}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                      {field.enabled ? `${field.x}%, ${field.y}%` : 'Off'}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
-        )}
+
+          {/* Form Field Mapping & Auto-Email Delivery */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedMapping((v) => !v)}
+              className="w-full flex items-center justify-between text-left"
+            >
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-800 inline-flex items-center gap-2">
+                <Mail className="w-4 h-4 text-[var(--brand-primary)]" />
+                Field Mapping &amp; Auto-Email
+              </span>
+              <span className="text-[11px] font-semibold text-[var(--brand-primary)]">
+                {showAdvancedMapping ? 'Hide' : 'Configure'}
+              </span>
+            </button>
+
+            {showAdvancedMapping && (
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Participant Name Form Field
+                  </label>
+                  <select
+                    disabled={readOnly}
+                    value={config.nameFieldId}
+                    onChange={(e) => onUpdateConfig({ ...config, nameFieldId: e.target.value })}
+                    className="w-full h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                  >
+                    {form.fields.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Reg / Roll Field
+                    </label>
+                    <select
+                      disabled={readOnly}
+                      value={config.regFieldId}
+                      onChange={(e) => onUpdateConfig({ ...config, regFieldId: e.target.value })}
+                      className="w-full h-9 px-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    >
+                      <option value="">None</option>
+                      {form.fields.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Email Field
+                    </label>
+                    <select
+                      disabled={readOnly}
+                      value={config.emailFieldId}
+                      onChange={(e) => onUpdateConfig({ ...config, emailFieldId: e.target.value })}
+                      className="w-full h-9 px-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    >
+                      <option value="">Auto-detect</option>
+                      {form.fields.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={readOnly || !config.enabled}
+                    checked={config.autoSendOnSubmit}
+                    onChange={(e) =>
+                      onUpdateConfig({ ...config, autoSendOnSubmit: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[var(--brand-primary)]"
+                  />
+                  <span className="text-xs text-slate-700 leading-snug">
+                    <strong className="text-slate-900">Auto-email certificate</strong> immediately
+                    when a participant submits this form
+                  </span>
+                </label>
+
+                {config.autoSendOnSubmit && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={config.emailSubject}
+                      onChange={(e) => onUpdateConfig({ ...config, emailSubject: e.target.value })}
+                      placeholder="Email subject…"
+                      className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                    />
+                    <textarea
+                      rows={3}
+                      disabled={readOnly}
+                      value={config.emailBody}
+                      onChange={(e) => onUpdateConfig({ ...config, emailBody: e.target.value })}
+                      placeholder="Email body… Use {{Participant Name}}, {{Event Title}}, {{Certificate ID}}"
+                      className="w-full p-2.5 rounded-xl border border-slate-200 text-xs text-slate-900"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Automated Email Template */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5">
-        <div>
-          <h3 className="text-sm font-bold text-slate-900">Certificate Email Subject &amp; Message Template</h3>
-          <p className="text-xs text-slate-600">
-            Supports merge tags:{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Participant Name}}'}</code>{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Event Title}}'}</code>{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Certificate ID}}'}</code>{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">{'{{Department}}'}</code>
-          </p>
-        </div>
-
-        <div>
-          <label htmlFor="cert-email-subject" className="block text-xs font-semibold text-slate-700 mb-1">
-            Email Subject
-          </label>
-          <input
-            id="cert-email-subject"
-            type="text"
-            disabled={readOnly}
-            value={config.emailSubject}
-            onChange={(e) => onUpdateConfig({ ...config, emailSubject: e.target.value })}
-            className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3.5 text-sm text-slate-900"
-          />
-        </div>
-
-        <div>
-          <label htmlFor="cert-email-body" className="block text-xs font-semibold text-slate-700 mb-1">
-            Email Message Body
-          </label>
-          <textarea
-            id="cert-email-body"
-            rows={4}
-            disabled={readOnly}
-            value={config.emailBody}
-            onChange={(e) => onUpdateConfig({ ...config, emailBody: e.target.value })}
-            className="w-full rounded-xl border border-slate-200 p-3.5 text-xs text-slate-900 leading-relaxed"
-          />
-        </div>
-      </div>
+      <ConfirmDialog
+        open={confirmRemoveOpen}
+        title="Remove Saved Certificate Template?"
+        description={`This will remove the uploaded certificate image from "${form.title}" and disable certificate generation for this form until you upload a new template.`}
+        confirmLabel="Remove Certificate"
+        destructive
+        onConfirm={handleRemoveCertificate}
+        onCancel={() => setConfirmRemoveOpen(false)}
+      />
     </div>
   );
 };

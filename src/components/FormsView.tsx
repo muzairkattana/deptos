@@ -554,7 +554,9 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     <>
                       {count}
                       {form.maxResponses ? `/${form.maxResponses}` : ''} responses · {form.status}
-                      {form.certificateConfig?.enabled ? ' · Certs ON' : ''}
+                      {form.certificateConfig?.enabled && form.certificateConfig?.templateDataUrl
+                        ? ' · Certs ON'
+                        : ''}
                     </>
                   )}
                 </p>

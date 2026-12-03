@@ -40,8 +40,12 @@ import {
 } from '../utils/linkShortener';
 import { QrVerificationScanner } from './QrVerificationScanner';
 import { LivePageDataScanner } from './LivePageDataScanner';
+import {
+  BrevoEmailBroadcastHub,
+  type BulkEmailInitialScope,
+} from './BrevoEmailBroadcastHub';
 
-export type ToolSubTab = 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
+export type ToolSubTab = 'bulk-email' | 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
@@ -51,6 +55,8 @@ interface ToolsViewProps {
   contacts: DeptContact[];
   notes: DeptNote[];
   settings: DeptSettings;
+  bulkEmailInitialScope?: BulkEmailInitialScope | null;
+  onUpdateRecord?: (recordId: string, patch: Partial<FormRecord>) => void;
   onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
   onCommitNewTable: (form: DeptForm, records: FormRecord[]) => void;
   onAppendToExistingForm: (formId: string, records: FormRecord[]) => void;
@@ -79,6 +85,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   contacts,
   notes,
   settings,
+  bulkEmailInitialScope,
+  onUpdateRecord,
   onOpenScannedRecord,
   onCommitNewTable,
   onAppendToExistingForm,
@@ -284,15 +292,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
+              Brevo bulk email &amp; campaign studio, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
             </p>
           </div>
           <div
             role="tablist"
             aria-label="Departmental tools"
-            className="grid grid-cols-2 sm:inline-flex items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
+            className="grid grid-cols-2 sm:inline-flex flex-wrap items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
           >
             {[
+              { id: 'bulk-email', label: 'Bulk Email', icon: Mail },
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
               { id: 'page-scanner', label: 'Page Scanner', icon: ScanText },
               { id: 'contacts', label: 'Contacts & Share', icon: Users },
@@ -321,6 +330,19 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* === MODULE 0: BREVO BULK EMAIL & PARTICIPANT BROADCAST STUDIO === */}
+      {activeSubTab === 'bulk-email' && (
+        <BrevoEmailBroadcastHub
+          forms={forms}
+          records={records}
+          contacts={contacts}
+          settings={settings}
+          initialScope={bulkEmailInitialScope}
+          onUpdateRecord={onUpdateRecord}
+          onToast={onToast}
+        />
+      )}
 
       {/* === MODULE 1: LIVE CAMERA QR VERIFICATION SCANNER === */}
       {activeSubTab === 'qr-scanner' && (

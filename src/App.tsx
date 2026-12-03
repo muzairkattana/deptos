@@ -158,6 +158,7 @@ import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
 import { HomeView } from './components/HomeView';
 import type { FormsLaunchTab } from './components/FormsView';
 import type { ToolSubTab } from './components/ToolsView';
+import type { BulkEmailInitialScope } from './components/BrevoEmailBroadcastHub';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate, type LoginPortalSection } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
@@ -340,7 +341,8 @@ export default function App() {
   const [selectedFormId, setSelectedFormId] = useState<string>('');
   const [formsLaunchTab, setFormsLaunchTab] = useState<FormsLaunchTab>('preview');
   const [formsLaunchTrigger, setFormsLaunchTrigger] = useState<number>(0);
-  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('qr-scanner');
+  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('bulk-email');
+  const [bulkEmailScope, setBulkEmailScope] = useState<BulkEmailInitialScope | null>(null);
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
   const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
 
@@ -6313,6 +6315,16 @@ export default function App() {
                   onUpdateRecord={handleUpdateRecord}
                   onDeleteRecords={handleDeleteRecords}
                   onOpenExport={(formId) => setExportFormId(formId)}
+                  onOpenBulkEmail={({ formId, selectedRecordIds }) => {
+                    setBulkEmailScope({
+                      mode: 'specific_form',
+                      formId,
+                      selectedRecordIds,
+                      nonce: Date.now(),
+                    });
+                    setToolsSubTab('bulk-email');
+                    navigateTab('tools');
+                  }}
                   onOpenFileImporter={() => setFileImporterOpen(true)}
                   onOpenPageScanner={() => {
                     setToolsSubTab('page-scanner');
@@ -6352,6 +6364,13 @@ export default function App() {
                   contacts={contacts}
                   notes={notes}
                   settings={settings}
+                  bulkEmailInitialScope={bulkEmailScope}
+                  onUpdateRecord={(recordId, patch) => {
+                    const existing = records.find((r) => r.id === recordId);
+                    if (existing) {
+                      handleUpdateRecord({ ...existing, ...patch });
+                    }
+                  }}
                   onOpenScannedRecord={(record) => {
                     setSelectedFormId(record.formId);
                     setExternalRecordFilter(null);

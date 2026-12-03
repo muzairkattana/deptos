@@ -12,6 +12,7 @@ import {
   FileArchive,
   ImagePlus,
   LayoutGrid,
+  Mail,
   Plus,
   QrCode,
   RefreshCw,
@@ -109,6 +110,7 @@ interface RecordsViewProps {
   onUpdateRecord: (record: FormRecord) => void;
   onDeleteRecords: (recordIds: string[]) => void;
   onOpenExport: (formId: string) => void;
+  onOpenBulkEmail?: (params: { formId: string; selectedRecordIds?: string[] }) => void;
   onOpenFileImporter?: () => void;
   onOpenPageScanner?: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
@@ -132,6 +134,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   onUpdateRecord,
   onDeleteRecords,
   onOpenExport,
+  onOpenBulkEmail,
   onOpenFileImporter,
   onOpenPageScanner,
   onToast,
@@ -830,6 +833,28 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               </span>
             </button>
 
+            {onOpenBulkEmail && (
+              <button
+                type="button"
+                data-testid="records-bulk-email-btn"
+                onClick={() =>
+                  activeForm &&
+                  onOpenBulkEmail({
+                    formId: activeForm.id,
+                    selectedRecordIds: selectedIds.length > 0 ? selectedIds : undefined,
+                  })
+                }
+                disabled={!activeForm || formRecords.length === 0}
+                title="Send announcements, verification badges, certificates, or links to these participants via Brevo"
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/85 hover:bg-indigo-100/80 disabled:opacity-45 text-indigo-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Mail className="w-4 h-4 text-indigo-700 shrink-0" />
+                <span className="truncate">
+                  Bulk Email{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => activeForm && onOpenExport(activeForm.id)}
@@ -1442,6 +1467,22 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Badges ZIP ({selectedIds.length})</span>
             </button>
+            {onOpenBulkEmail && activeForm && (
+              <button
+                type="button"
+                data-testid="bulk-bar-email-btn"
+                onClick={() =>
+                  onOpenBulkEmail({
+                    formId: activeForm.id,
+                    selectedRecordIds: selectedIds,
+                  })
+                }
+                className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Mail className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Email ({selectedIds.length})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSelectedIds([])}

@@ -9,6 +9,7 @@ import {
   normalizeCertificateConfig,
 } from '../utils/certificateEngine';
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
+import { fetchBrevoStatus, sendBrevoSingleEmail } from './brevoClient';
 
 function sanitizeHeader(v: string): string {
   return String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -54,7 +55,7 @@ export interface CertificateDispatchResult {
   status: 'Sent' | 'Failed';
   certificateId: string;
   recipientEmail: string;
-  channel?: 'gmail' | 'apps_script' | 'webhook';
+  channel?: 'brevo' | 'gmail' | 'apps_script' | 'webhook';
   error?: string;
 }
 
@@ -137,14 +138,8 @@ export async function dispatchParticipantCertificate(params: {
   );
 
   const pngBase64 = bundle.pngDataUrl.replace(/^data:image\/\w+;base64,/, '');
-
-  // Channel 1: Direct Gmail OAuth (if user signed in with Google Workspace)
-  const gmailToken = getWorkspaceAccessToken();
-  if (gmailToken) {
-    try {
-      const boundary = 'orgos_cert_mixed_59210';
-      const accent = settings.accentColor || '#2563EB';
-      const htmlBody = `<!doctype html>
+  const accent = settings.accentColor || '#2563EB';
+  const htmlBody = `<!doctype html>
 <html>
   <body style="margin:0;padding:24px;background:#F8FAFC;font-family:Arial,Helvetica,sans-serif;color:#0F172A;">
     <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;overflow:hidden;">
@@ -163,6 +158,59 @@ export async function dispatchParticipantCertificate(params: {
     </div>
   </body>
 </html>`;
+
+  // Channel 0: Brevo Server Email API (best for reliable high-volume certificate delivery)
+  try {
+    const brevoStatus = await fetchBrevoStatus();
+    if (brevoStatus.configured && brevoStatus.connected) {
+      const brevoRes = await sendBrevoSingleEmail({
+        to: { email: recipientEmail, name: participantName },
+        sender: {
+          name: settings.departmentName || brevoStatus.defaultSenderName || 'Department Portal',
+          email: brevoStatus.defaultSenderEmail || undefined,
+        },
+        subject,
+        htmlContent: htmlBody,
+        textContent: bodyText,
+        attachments: [
+          {
+            name: `${bundle.fileNameBase}.pdf`,
+            content: bundle.pdfBase64,
+          },
+          {
+            name: `${bundle.fileNameBase}.png`,
+            content: pngBase64,
+          },
+        ],
+        tags: ['certificate', form.category || 'event'],
+      });
+      if (brevoRes.ok) {
+        return {
+          status: 'Sent',
+          certificateId: bundle.certificateId,
+          recipientEmail,
+          channel: 'brevo',
+        };
+      }
+      // If Brevo failed and no other connector is active, return Brevo's exact message
+      if (!getWorkspaceAccessToken() && !settings.appsScriptUrl?.trim() && settings.externalConnectorType === 'none') {
+        return {
+          status: 'Failed',
+          certificateId: bundle.certificateId,
+          recipientEmail,
+          error: brevoRes.error || 'Brevo certificate delivery failed.',
+        };
+      }
+    }
+  } catch {
+    // Fall through to secondary channels
+  }
+
+  // Channel 1: Direct Gmail OAuth (if user signed in with Google Workspace)
+  const gmailToken = getWorkspaceAccessToken();
+  if (gmailToken) {
+    try {
+      const boundary = 'orgos_cert_mixed_59210';
 
       const safePdf = sanitizeHeader(`${bundle.fileNameBase}.pdf`).replace(/"/g, '');
       const safePng = sanitizeHeader(`${bundle.fileNameBase}.png`).replace(/"/g, '');
@@ -303,6 +351,6 @@ export async function dispatchParticipantCertificate(params: {
     certificateId: bundle.certificateId,
     recipientEmail,
     error:
-      'No email connector active. Connect Google Workspace (Gmail) or configure your Universal Apps Script / Webhook URL in Settings.',
+      'No email connector active. Add BREVO_API_KEY in Settings > Secrets, connect Google Workspace (Gmail), or configure Apps Script / Webhook.',
   };
 }

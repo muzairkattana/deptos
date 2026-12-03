@@ -1,0 +1,1462 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Award,
+  Bell,
+  CalendarClock,
+  CheckCircle2,
+  Eye,
+  FileText,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Mail,
+  Megaphone,
+  Paperclip,
+  Pause,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
+import type { DeptContact, DeptForm, DeptSettings, FormRecord } from '../types';
+import {
+  buildBrandedEmailHtml,
+  buildPresetEmailTemplate,
+  chunkRecipients,
+  interpolateEmailTokens,
+  isValidEmailAddress,
+  resolveEmailAudience,
+  sanitizePublicEmailUrl,
+  type BrevoAttachmentInput,
+  type EmailAudienceMode,
+  type EmailBroadcastPreset,
+  type EmailRecipientCandidate,
+  type EmailStatusFilter,
+} from '../utils/brevoEmailEngine';
+import { buildShareableFormUrl } from '../utils/deptLogic';
+import { hasUploadedCertificateTemplate } from '../utils/certificateEngine';
+import {
+  buildCertificateAttachmentForRecipient,
+  buildVerificationBadgeAttachment,
+  createBrevoCampaign,
+  fetchBrevoStatus,
+  sendBrevoBatchEmails,
+  sendBrevoSingleEmail,
+  type BrevoStatusResponse,
+} from '../services/brevoClient';
+
+export interface BulkEmailInitialScope {
+  mode?: EmailAudienceMode;
+  formId?: string;
+  preset?: EmailBroadcastPreset;
+  selectedRecordIds?: string[];
+  nonce?: number;
+}
+
+interface BrevoEmailBroadcastHubProps {
+  forms: DeptForm[];
+  records: FormRecord[];
+  contacts: DeptContact[];
+  settings: DeptSettings;
+  initialScope?: BulkEmailInitialScope | null;
+  onUpdateRecord?: (recordId: string, patch: Partial<FormRecord>) => void;
+  onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
+}
+
+const PRESET_OPTIONS: Array<{
+  id: EmailBroadcastPreset;
+  label: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'announcement', label: 'Announcement', subtitle: 'Event / Workshop Update', icon: Megaphone },
+  { id: 'verification_badge', label: 'Verification Badge', subtitle: 'QR Pass PNG or Link', icon: QrCode },
+  { id: 'certificate', label: 'Certificates', subtitle: 'Personalized PDF + Link', icon: Award },
+  { id: 'form_link', label: 'Form Link', subtitle: 'Registration Invite', icon: Link2 },
+  { id: 'reminder', label: 'Reminder', subtitle: 'Check-In Notice', icon: Bell },
+  { id: 'custom', label: 'Custom Email', subtitle: 'Any Message / File', icon: FileText },
+];
+
+const MERGE_TOKENS = [
+  '{{Participant Name}}',
+  '{{Reg No}}',
+  '{{Event Title}}',
+  '{{Verification Code}}',
+  '{{Verification Link}}',
+  '{{Certificate ID}}',
+  '{{Form Link}}',
+];
+
+export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
+  forms,
+  records,
+  contacts,
+  settings,
+  initialScope,
+  onUpdateRecord,
+  onToast,
+}) => {
+  // Brevo server connection status
+  const [brevoStatus, setBrevoStatus] = useState<BrevoStatusResponse | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [senderName, setSenderName] = useState(settings.departmentName || 'Department Portal');
+  const [senderEmail, setSenderEmail] = useState('');
+  const [replyToEmail, setReplyToEmail] = useState('');
+
+  // Audience targeting state
+  const [audienceMode, setAudienceMode] = useState<EmailAudienceMode>(
+    forms.length > 0 ? 'specific_form' : 'all_participants'
+  );
+  const [selectedFormId, setSelectedFormId] = useState<string>(forms[0]?.id || '');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<EmailStatusFilter>('all');
+  const [audienceSearch, setAudienceSearch] = useState('');
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
+  const [lockedRecordIds, setLockedRecordIds] = useState<Set<string> | null>(null);
+
+  // Composer state
+  const [preset, setPreset] = useState<EmailBroadcastPreset>('announcement');
+  const [subject, setSubject] = useState('');
+  const [bodyText, setBodyText] = useState('');
+  const [ctaLabel, setCtaLabel] = useState('');
+  const [ctaUrl, setCtaUrl] = useState('');
+  const [bannerImageUrl, setBannerImageUrl] = useState('');
+  const [includeVerificationBox, setIncludeVerificationBox] = useState(false);
+
+  // Personalized & shared attachments
+  const [attachVerificationBadge, setAttachVerificationBadge] = useState(false);
+  const [attachCertificatePdf, setAttachCertificatePdf] = useState(false);
+  const [sharedAttachment, setSharedAttachment] = useState<BrevoAttachmentInput | null>(null);
+
+  // Preview & campaign mode
+  const [composerTab, setComposerTab] = useState<'compose' | 'preview'>('compose');
+  const [previewRecipientId, setPreviewRecipientId] = useState<string>('');
+  const [showCampaignScheduler, setShowCampaignScheduler] = useState(false);
+  const [campaignName, setCampaignName] = useState('');
+  const [campaignScheduledAt, setCampaignScheduledAt] = useState('');
+  const [campaignSending, setCampaignSending] = useState(false);
+
+  // Live batch send progress state
+  const [isSending, setIsSending] = useState(false);
+  const pauseRequestedRef = useRef(false);
+  const [progressTotal, setProgressTotal] = useState(0);
+  const [progressProcessed, setProgressProcessed] = useState(0);
+  const [sentIds, setSentIds] = useState<Set<string>>(() => new Set());
+  const [failedMap, setFailedMap] = useState<Record<string, string>>({});
+  const [lastSummary, setLastSummary] = useState<{
+    sent: number;
+    failed: number;
+    mode: string;
+  } | null>(null);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const loadBrevoStatus = useCallback(async (force = false) => {
+    setLoadingStatus(true);
+    const st = await fetchBrevoStatus(force);
+    setBrevoStatus(st);
+    setSenderEmail((prev) => prev || st.defaultSenderEmail || '');
+    setSenderName((prev) => prev || st.defaultSenderName || settings.departmentName || 'Department Portal');
+    setLoadingStatus(false);
+  }, [settings.departmentName]);
+
+  useEffect(() => {
+    void loadBrevoStatus(false);
+  }, [loadBrevoStatus]);
+
+  // Apply external navigation scope (e.g. from RecordsView "Email Participants")
+  useEffect(() => {
+    if (!initialScope) return;
+    if (initialScope.mode) setAudienceMode(initialScope.mode);
+    if (initialScope.formId) setSelectedFormId(initialScope.formId);
+    if (initialScope.selectedRecordIds && initialScope.selectedRecordIds.length > 0) {
+      setLockedRecordIds(new Set(initialScope.selectedRecordIds));
+    } else {
+      setLockedRecordIds(null);
+    }
+    if (initialScope.preset) {
+      applyPreset(initialScope.preset, initialScope.formId || selectedFormId);
+    }
+    setExcludedIds(new Set());
+  }, [initialScope?.nonce]);
+
+  // Ensure selectedFormId stays valid
+  useEffect(() => {
+    if (forms.length > 0 && !forms.some((f) => f.id === selectedFormId)) {
+      setSelectedFormId(forms[0].id);
+    }
+  }, [forms, selectedFormId]);
+
+  const activeForm = useMemo(
+    () => forms.find((f) => f.id === selectedFormId) || forms[0],
+    [forms, selectedFormId]
+  );
+
+  const formCategories = useMemo(() => {
+    const set = new Set<string>();
+    forms.forEach((f) => set.add(f.category || 'General'));
+    return ['All', ...Array.from(set).sort()];
+  }, [forms]);
+
+  const applyPreset = useCallback(
+    (nextPreset: EmailBroadcastPreset, targetFormId?: string) => {
+      setPreset(nextPreset);
+      const formObj = forms.find((f) => f.id === (targetFormId || selectedFormId)) || forms[0];
+      const formUrl = formObj ? buildShareableFormUrl(formObj.id, origin) : '';
+      const tpl = buildPresetEmailTemplate({
+        preset: nextPreset,
+        form: formObj,
+        settings,
+        formUrl,
+      });
+      setSubject(tpl.subject);
+      setBodyText(tpl.body);
+      setCtaLabel(tpl.ctaLabel);
+      setCtaUrl(tpl.ctaUrl);
+      setIncludeVerificationBox(tpl.includeVerificationBox);
+      setAttachVerificationBadge(nextPreset === 'verification_badge');
+      setAttachCertificatePdf(nextPreset === 'certificate');
+      if (nextPreset === 'certificate') {
+        setStatusFilter('cert_pending');
+      } else if (statusFilter === 'cert_pending') {
+        setStatusFilter('all');
+      }
+    },
+    [forms, origin, selectedFormId, settings, statusFilter]
+  );
+
+  // Initialize default announcement template on first mount
+  useEffect(() => {
+    if (!subject && !bodyText) {
+      applyPreset('announcement');
+    }
+  }, []);
+
+  // Resolve targeted audience
+  const audience = useMemo(
+    () =>
+      resolveEmailAudience({
+        mode: audienceMode,
+        forms,
+        records,
+        contacts,
+        settings,
+        formId: audienceMode === 'specific_form' ? selectedFormId : undefined,
+        category: audienceMode === 'category' ? selectedCategory : undefined,
+        statusFilter,
+        searchQuery: audienceSearch,
+        selectedRecordIds: lockedRecordIds || undefined,
+        origin,
+      }),
+    [
+      audienceMode,
+      forms,
+      records,
+      contacts,
+      settings,
+      selectedFormId,
+      selectedCategory,
+      statusFilter,
+      audienceSearch,
+      lockedRecordIds,
+      origin,
+    ]
+  );
+
+  const selectedRecipients = useMemo(
+    () => audience.recipients.filter((r) => !excludedIds.has(r.id)),
+    [audience.recipients, excludedIds]
+  );
+
+  const certReadyRecipientCount = useMemo(
+    () =>
+      selectedRecipients.filter(
+        (r) => r.form && hasUploadedCertificateTemplate(r.form.certificateConfig)
+      ).length,
+    [selectedRecipients]
+  );
+
+  const previewRecipient: EmailRecipientCandidate = useMemo(() => {
+    const found =
+      audience.recipients.find((r) => r.id === previewRecipientId) ||
+      selectedRecipients[0] ||
+      audience.recipients[0];
+    if (found) return found;
+    return {
+      id: 'sample',
+      sourceType: 'record',
+      email: 'participant@university.edu.pk',
+      name: 'Muhammad Abdullah Khan',
+      regNo: 'FA22-BCS-014',
+      formTitle: activeForm?.title || 'Department Symposium 2026',
+      formCategory: activeForm?.category || 'Workshop',
+      status: 'Verified',
+      certificateId: `${settings.refPrefix || 'DEPT'}-CERT-1024`,
+      verificationCode: `${settings.refPrefix || 'DEPT'}-VER-8842`,
+      verificationUrl: `${origin || 'https://portal.university.edu'}/?verify=sample`,
+      formUrl: activeForm ? buildShareableFormUrl(activeForm.id, origin) : '',
+    };
+  }, [audience.recipients, previewRecipientId, selectedRecipients, activeForm, settings, origin]);
+
+  const fallbackFormUrl = useMemo(
+    () => (activeForm ? buildShareableFormUrl(activeForm.id, origin) : ''),
+    [activeForm, origin]
+  );
+
+  const previewSubject = useMemo(
+    () => interpolateEmailTokens(subject, previewRecipient, settings, fallbackFormUrl),
+    [subject, previewRecipient, settings, fallbackFormUrl]
+  );
+
+  const previewHtml = useMemo(() => {
+    const resolvedBody = interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl);
+    const resolvedCtaUrl = interpolateEmailTokens(ctaUrl, previewRecipient, settings, fallbackFormUrl);
+    const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
+    return buildBrandedEmailHtml({
+      subject: previewSubject,
+      bodyText: resolvedBody,
+      settings,
+      recipient: previewRecipient,
+      bannerImageUrl,
+      ctaLabel,
+      ctaUrl: resolvedCtaUrl,
+      includeVerificationBox,
+      subtitle: activePresetMeta?.subtitle || settings.universityName,
+    });
+  }, [
+    bodyText,
+    ctaUrl,
+    ctaLabel,
+    bannerImageUrl,
+    includeVerificationBox,
+    preset,
+    previewRecipient,
+    previewSubject,
+    settings,
+    fallbackFormUrl,
+  ]);
+
+  const toggleRecipient = (id: string) => {
+    setExcludedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSelectAllVisible = () => {
+    setExcludedIds(new Set());
+  };
+
+  const handleClearSelection = () => {
+    setExcludedIds(new Set(audience.recipients.map((r) => r.id)));
+  };
+
+  const handleInsertToken = (token: string) => {
+    setBodyText((prev) => `${prev}${prev.endsWith(' ') || prev.endsWith('\n') || !prev ? '' : ' '}${token}`);
+  };
+
+  const handleUploadSharedAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onToast('Attachment must be 5 MB or smaller.', 'warning');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+      if (!base64) {
+        onToast('Could not read file attachment.', 'error');
+        return;
+      }
+      setSharedAttachment({ name: file.name, content: base64 });
+      onToast(`Attached ${file.name} to broadcast.`, 'success');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const runBulkSend = async (targets: EmailRecipientCandidate[]) => {
+    if (targets.length === 0) {
+      onToast('Select at least one recipient with a valid email address.', 'warning');
+      return;
+    }
+    if (!subject.trim() || !bodyText.trim()) {
+      onToast('Enter both an email subject and message body before sending.', 'warning');
+      return;
+    }
+    if (!brevoStatus?.configured) {
+      onToast('Add BREVO_API_KEY in Settings > Secrets to send live emails via Brevo.', 'warning');
+      return;
+    }
+
+    const senderObj = {
+      name: senderName.trim() || settings.departmentName || 'Department Portal',
+      email: senderEmail.trim() || brevoStatus.defaultSenderEmail || undefined,
+    };
+    const replyToObj = isValidEmailAddress(replyToEmail)
+      ? { email: replyToEmail.trim(), name: senderObj.name }
+      : undefined;
+
+    const needsUniquePerRecipientAttachment =
+      (attachVerificationBadge || attachCertificatePdf) &&
+      targets.some((t) => t.sourceType === 'record');
+
+    setIsSending(true);
+    pauseRequestedRef.current = false;
+    setProgressTotal(targets.length);
+    setProgressProcessed(0);
+    setLastSummary(null);
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const nextFailed: Record<string, string> = {};
+    const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
+
+    try {
+      if (!needsUniquePerRecipientAttachment) {
+        // High-throughput personalized batch mode (50 recipients per Brevo API call — handles 1,000+ smoothly!)
+        const chunks = chunkRecipients(targets, 50);
+        for (const chunk of chunks) {
+          if (pauseRequestedRef.current) break;
+
+          const versions = chunk.map((recipient) => {
+            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
+            const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
+            const html = buildBrandedEmailHtml({
+              subject: sub,
+              bodyText: body,
+              settings,
+              recipient,
+              bannerImageUrl,
+              ctaLabel,
+              ctaUrl: resolvedCta,
+              includeVerificationBox,
+              subtitle: activePresetMeta?.subtitle || settings.universityName,
+            });
+            return {
+              email: recipient.email,
+              name: recipient.name,
+              subject: sub,
+              htmlContent: html,
+            };
+          });
+
+          const res = await sendBrevoBatchEmails({
+            sender: senderObj,
+            replyTo: replyToObj,
+            defaultSubject: versions[0].subject,
+            defaultHtmlContent: versions[0].htmlContent,
+            versions,
+            attachments: sharedAttachment ? [sharedAttachment] : undefined,
+            tags: ['deptos', preset, activeForm?.category || 'broadcast'],
+          });
+
+          if (res.ok) {
+            sentCount += chunk.length;
+            setSentIds((prev) => {
+              const copy = new Set(prev);
+              chunk.forEach((r) => copy.add(r.id));
+              return copy;
+            });
+          } else {
+            failedCount += chunk.length;
+            chunk.forEach((r) => {
+              nextFailed[r.id] = res.error || 'Batch delivery failed';
+            });
+          }
+          setProgressProcessed((prev) => prev + chunk.length);
+        }
+      } else {
+        // Personalized per-recipient attachment mode (Unique QR Verification Badge PNG and/or Personalized Certificate PDF)
+        for (const recipient of targets) {
+          if (pauseRequestedRef.current) break;
+          try {
+            const attachments: BrevoAttachmentInput[] = [];
+            if (sharedAttachment) attachments.push(sharedAttachment);
+
+            let certAttached = false;
+            if (attachVerificationBadge && recipient.form && recipient.record) {
+              const badgeAtt = await buildVerificationBadgeAttachment(
+                recipient.form,
+                recipient.record,
+                settings,
+                origin
+              );
+              attachments.push(badgeAtt);
+            }
+
+            if (attachCertificatePdf && recipient.form && recipient.record) {
+              const certRes = await buildCertificateAttachmentForRecipient(
+                recipient.form,
+                recipient.record,
+                settings,
+                origin
+              );
+              if (!certRes.ok) {
+                throw new Error(certRes.error);
+              }
+              attachments.push(certRes.attachment);
+              certAttached = true;
+            }
+
+            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
+            const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
+            const html = buildBrandedEmailHtml({
+              subject: sub,
+              bodyText: body,
+              settings,
+              recipient,
+              bannerImageUrl,
+              ctaLabel,
+              ctaUrl: resolvedCta,
+              includeVerificationBox,
+              subtitle: activePresetMeta?.subtitle || settings.universityName,
+            });
+
+            const res = await sendBrevoSingleEmail({
+              to: { email: recipient.email, name: recipient.name },
+              sender: senderObj,
+              replyTo: replyToObj,
+              subject: sub,
+              htmlContent: html,
+              textContent: body,
+              attachments: attachments.length > 0 ? attachments : undefined,
+              tags: ['deptos', preset, recipient.formCategory || 'event'],
+            });
+
+            if (res.ok) {
+              sentCount += 1;
+              setSentIds((prev) => {
+                const copy = new Set(prev);
+                copy.add(recipient.id);
+                return copy;
+              });
+              if (certAttached && recipient.record && onUpdateRecord) {
+                onUpdateRecord(recipient.record.id, {
+                  certificateStatus: 'Sent',
+                  certificateId: recipient.certificateId,
+                  certificateSentAt: new Date().toISOString(),
+                });
+              }
+            } else {
+              failedCount += 1;
+              nextFailed[recipient.id] = res.error || 'Delivery failed';
+            }
+          } catch (err) {
+            failedCount += 1;
+            nextFailed[recipient.id] = err instanceof Error ? err.message : 'Failed to prepare email';
+          }
+          setProgressProcessed((prev) => prev + 1);
+        }
+      }
+
+      setFailedMap(nextFailed);
+      setLastSummary({
+        sent: sentCount,
+        failed: failedCount,
+        mode: needsUniquePerRecipientAttachment ? 'Personalized Attachments' : 'High-Speed Batch',
+      });
+
+      if (sentCount > 0 && failedCount === 0) {
+        onToast(`Sent ${sentCount} email${sentCount === 1 ? '' : 's'} via Brevo.`, 'success');
+      } else if (sentCount > 0) {
+        onToast(`Sent ${sentCount}, ${failedCount} failed. Use Retry Failed to resend.`, 'warning');
+      } else if (failedCount > 0) {
+        const firstErr = Object.values(nextFailed)[0] || 'Check Brevo sender & API secret.';
+        onToast(`Email dispatch failed: ${firstErr}`, 'error');
+      }
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleRetryFailed = () => {
+    const retryList = selectedRecipients.filter((r) => Boolean(failedMap[r.id]));
+    void runBulkSend(retryList);
+  };
+
+  const handleCreateBrevoCampaign = async (sendNow: boolean) => {
+    if (selectedRecipients.length === 0) {
+      onToast('Select at least one recipient for the Brevo campaign.', 'warning');
+      return;
+    }
+    if (!subject.trim() || !bodyText.trim()) {
+      onToast('Subject and message content are required.', 'warning');
+      return;
+    }
+    if (!brevoStatus?.configured) {
+      onToast('Add BREVO_API_KEY in Settings > Secrets first.', 'warning');
+      return;
+    }
+    setCampaignSending(true);
+    try {
+      const res = await createBrevoCampaign({
+        name:
+          campaignName.trim() ||
+          `${activeForm?.title || settings.departmentName} — ${preset} (${new Date().toISOString().slice(0, 10)})`,
+        subject: subject.trim(),
+        sender: {
+          name: senderName.trim() || settings.departmentName,
+          email: senderEmail.trim() || brevoStatus.defaultSenderEmail || undefined,
+        },
+        htmlContent: previewHtml,
+        recipients: selectedRecipients.map((r) => ({ email: r.email, name: r.name })),
+        scheduledAt: !sendNow && campaignScheduledAt.trim() ? campaignScheduledAt.trim().replace('T', ' ') + ':00' : undefined,
+        sendNow,
+      });
+      if (!res.ok) {
+        onToast(res.error || 'Could not create Brevo campaign.', 'error');
+      } else {
+        onToast(
+          res.dispatchedNow
+            ? `Brevo Campaign #${res.campaignId} created and sent to ${selectedRecipients.length} recipients.`
+            : `Brevo Campaign #${res.campaignId} created${res.scheduledAt ? ` (scheduled for ${res.scheduledAt})` : ' as draft'} for ${selectedRecipients.length} recipients.`,
+          'success'
+        );
+        setShowCampaignScheduler(false);
+      }
+    } finally {
+      setCampaignSending(false);
+    }
+  };
+
+  const failedCount = Object.keys(failedMap).length;
+  const progressPct = progressTotal > 0 ? Math.round((progressProcessed / progressTotal) * 100) : 0;
+
+  return (
+    <div data-testid="brevo-email-hub" className="space-y-5">
+      {/* Top Brevo Connection & Verified Sender Header */}
+      <section className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
+              <Mail className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Bulk Email &amp; Participant Broadcast Studio
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Send announcements, event flyers, registration links, QR verification badges, and personalized PDF certificates to hundreds or thousands of participants via Brevo.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {loadingStatus ? (
+              <span className="text-xs text-slate-500 inline-flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Checking Brevo…
+              </span>
+            ) : brevoStatus?.connected ? (
+              <span
+                data-testid="brevo-status-connected"
+                className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Brevo Ready
+                {typeof brevoStatus.creditsRemaining === 'number' && (
+                  <span className="font-mono-tabular text-slate-500 font-normal">
+                    · {brevoStatus.creditsRemaining.toLocaleString()} credits
+                  </span>
+                )}
+              </span>
+            ) : (
+              <span
+                data-testid="brevo-status-unconfigured"
+                className="text-xs font-semibold text-amber-700 inline-flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600" />
+                {brevoStatus?.configured ? 'Verify Brevo Key' : 'Secret Required'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadBrevoStatus(true)}
+              className="min-h-[34px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {!loadingStatus && !brevoStatus?.connected && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">Server-side Brevo setup needed:</span>{' '}
+              {brevoStatus?.message ||
+                'Add BREVO_API_KEY in AI Studio Settings > Secrets so the server can send emails securely without exposing your key in the browser.'}
+            </div>
+          </div>
+        )}
+
+        {/* Sender Identity Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div>
+            <label htmlFor="brevo-sender-name" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Sender Display Name
+            </label>
+            <input
+              id="brevo-sender-name"
+              type="text"
+              value={senderName}
+              onChange={(e) => setSenderName(e.target.value)}
+              placeholder="Department of Computer Science"
+              className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="brevo-sender-email" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Verified Brevo Sender Email
+            </label>
+            {brevoStatus?.senders && brevoStatus.senders.length > 1 ? (
+              <select
+                id="brevo-sender-email"
+                value={senderEmail}
+                onChange={(e) => setSenderEmail(e.target.value)}
+                className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 bg-white"
+              >
+                {brevoStatus.senders.map((s) => (
+                  <option key={s.email} value={s.email}>
+                    {s.email} {s.name ? `(${s.name})` : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id="brevo-sender-email"
+                type="email"
+                value={senderEmail}
+                onChange={(e) => setSenderEmail(e.target.value)}
+                placeholder="Auto-uses your verified Brevo sender"
+                className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+              />
+            )}
+          </div>
+          <div>
+            <label htmlFor="brevo-reply-to" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Reply-To Email (Optional)
+            </label>
+            <input
+              id="brevo-reply-to"
+              type="email"
+              value={replyToEmail}
+              onChange={(e) => setReplyToEmail(e.target.value)}
+              placeholder="coordinator@university.edu.pk"
+              className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Main 2-Column Workspace: Left Audience Targeting | Right Composer & Preview */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT COLUMN: AUDIENCE TARGETING */}
+        <section className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+              <Users className="w-4 h-4 text-[var(--brand-primary)]" />
+              1. Target Audience
+            </h3>
+            <span className="text-xs font-mono-tabular font-semibold text-[var(--brand-primary)]">
+              {selectedRecipients.length} selected
+            </span>
+          </div>
+
+          {lockedRecordIds && lockedRecordIds.size > 0 && (
+            <div className="rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-800">
+                Filtered to {lockedRecordIds.size} hand-picked record{lockedRecordIds.size === 1 ? '' : 's'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLockedRecordIds(null)}
+                className="text-[var(--brand-primary)] font-semibold hover:underline"
+              >
+                Show All
+              </button>
+            </div>
+          )}
+
+          {/* Audience Scope Selector */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+            {(
+              [
+                { id: 'specific_form', label: 'Specific Form' },
+                { id: 'all_participants', label: 'All Participants' },
+                { id: 'category', label: 'Event / Workshop' },
+                { id: 'contacts', label: 'Contacts Dir.' },
+              ] as Array<{ id: EmailAudienceMode; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`audience-mode-${tab.id}`}
+                onClick={() => {
+                  setAudienceMode(tab.id);
+                  setLockedRecordIds(null);
+                  setExcludedIds(new Set());
+                }}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  audienceMode === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Conditional Form or Category Dropdown */}
+          {audienceMode === 'specific_form' && (
+            <div>
+              <label htmlFor="brevo-target-form" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Select Form / Event / Workshop
+              </label>
+              <select
+                id="brevo-target-form"
+                value={selectedFormId}
+                onChange={(e) => {
+                  setSelectedFormId(e.target.value);
+                  setExcludedIds(new Set());
+                }}
+                className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 bg-white"
+              >
+                {forms.length === 0 ? (
+                  <option value="">No forms created yet</option>
+                ) : (
+                  forms.map((f) => {
+                    const count = records.filter((r) => r.formId === f.id).length;
+                    return (
+                      <option key={f.id} value={f.id}>
+                        {f.title} ({f.category || 'General'} · {count})
+                      </option>
+                    );
+                  })
+                )}
+              </select>
+            </div>
+          )}
+
+          {audienceMode === 'category' && (
+            <div>
+              <label htmlFor="brevo-target-category" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Filter by Category (Workshops, Events, Seminars, etc.)
+              </label>
+              <select
+                id="brevo-target-category"
+                value={selectedCategory}
+                onChange={(e) => {
+                  setSelectedCategory(e.target.value);
+                  setExcludedIds(new Set());
+                }}
+                className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 bg-white"
+              >
+                {formCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat === 'All' ? 'All Categories' : cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Participant Status Filter */}
+          {audienceMode !== 'contacts' && (
+            <div>
+              <label htmlFor="brevo-status-filter" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Participant Group Filter
+              </label>
+              <select
+                id="brevo-status-filter"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value as EmailStatusFilter);
+                  setExcludedIds(new Set());
+                }}
+                className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 bg-white"
+              >
+                <option value="all">All Registered Participants</option>
+                <option value="verified">Verified Participants Only</option>
+                <option value="pending">Pending Verification Only</option>
+                <option value="checked_in">Checked-In / Attended Only</option>
+                <option value="cert_pending">Certificate Not Sent Yet</option>
+              </select>
+            </div>
+          )}
+
+          {/* Audience Quality Summary Strip */}
+          <div className="grid grid-cols-3 gap-2 pt-0.5 text-center">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-2 px-2">
+              <div className="text-sm font-bold font-mono-tabular text-slate-900">
+                {audience.recipients.length}
+              </div>
+              <div className="text-[10px] font-medium text-slate-500">Valid Emails</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-2 px-2">
+              <div className="text-sm font-bold font-mono-tabular text-amber-700">
+                {audience.skippedNoEmail}
+              </div>
+              <div className="text-[10px] font-medium text-slate-500">No Email</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-2 px-2">
+              <div className="text-sm font-bold font-mono-tabular text-slate-600">
+                {audience.skippedDuplicateEmail}
+              </div>
+              <div className="text-[10px] font-medium text-slate-500">Deduped</div>
+            </div>
+          </div>
+
+          {/* Search & Select Controls */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={audienceSearch}
+                onChange={(e) => setAudienceSearch(e.target.value)}
+                placeholder="Search name, email, reg no…"
+                aria-label="Search target recipients"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSelectAllVisible}
+              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 whitespace-nowrap"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              onClick={handleClearSelection}
+              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 whitespace-nowrap"
+            >
+              None
+            </button>
+          </div>
+
+          {/* Scrollable Recipient Roster */}
+          <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
+            {audience.recipients.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                No recipients with valid email addresses match this filter.
+              </div>
+            ) : (
+              audience.recipients.slice(0, 250).map((recipient) => {
+                const checked = !excludedIds.has(recipient.id);
+                const isSent = sentIds.has(recipient.id);
+                const failReason = failedMap[recipient.id];
+                const isPreviewed = previewRecipient.id === recipient.id;
+                return (
+                  <div
+                    key={recipient.id}
+                    className={`px-3 py-2.5 flex items-center gap-2.5 text-xs transition-colors ${
+                      isPreviewed ? 'bg-[var(--brand-soft-bg)]/50' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleRecipient(recipient.id)}
+                      aria-label={`Select ${recipient.name}`}
+                      className="w-3.5 h-3.5 accent-[var(--brand-primary)] shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPreviewRecipientId(recipient.id)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 truncate">
+                          {recipient.name}
+                        </span>
+                        {isSent ? (
+                          <span className="text-[10px] font-semibold text-emerald-700 shrink-0">
+                            Sent
+                          </span>
+                        ) : failReason ? (
+                          <span className="text-[10px] font-semibold text-red-600 shrink-0" title={failReason}>
+                            Failed
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                            {recipient.regNo || recipient.status}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {recipient.email} · {recipient.formTitle}
+                      </div>
+                    </button>
+                  </div>
+                );
+              })
+            )}
+            {audience.recipients.length > 250 && (
+              <div className="px-3 py-2 bg-slate-50 text-[11px] text-slate-500 text-center">
+                Showing first 250 in roster — all {selectedRecipients.length.toLocaleString()} selected recipients will be emailed in paced batches.
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT COLUMN: COMPOSER, ATTACHMENTS & LIVE PREVIEW */}
+        <section className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[var(--brand-primary)]" />
+              2. Compose Email &amp; Attachments
+            </h3>
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => setComposerTab('compose')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  composerTab === 'compose'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Edit Content
+              </button>
+              <button
+                type="button"
+                data-testid="brevo-preview-tab-btn"
+                onClick={() => setComposerTab('preview')}
+                className={`px-3 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  composerTab === 'preview'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Inbox Preview
+              </button>
+            </div>
+          </div>
+
+          {/* 6 One-Click Email Mode Presets */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {PRESET_OPTIONS.map((item) => {
+              const Icon = item.icon;
+              const active = preset === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`email-preset-${item.id}`}
+                  onClick={() => applyPreset(item.id)}
+                  className={`p-2.5 rounded-xl border text-left transition-colors ${
+                    active
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]/60'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        active ? 'text-[var(--brand-primary)]' : 'text-slate-500'
+                      }`}
+                    />
+                    <span className="text-xs font-bold text-slate-900 truncate">{item.label}</span>
+                  </div>
+                  <span className="block text-[10px] text-slate-500 mt-0.5 truncate">
+                    {item.subtitle}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {composerTab === 'compose' ? (
+            <div className="space-y-3.5">
+              {/* Subject */}
+              <div>
+                <label htmlFor="brevo-email-subject" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Email Subject
+                </label>
+                <input
+                  id="brevo-email-subject"
+                  data-testid="brevo-subject-input"
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="Enter email subject (supports {{Participant Name}}, {{Event Title}})"
+                  className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 font-medium"
+                />
+              </div>
+
+              {/* Message Body + Personalization Merge Chips */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label htmlFor="brevo-email-body" className="text-[11px] font-semibold text-slate-600">
+                    Email Message
+                  </label>
+                  <span className="text-[10px] text-slate-400">Click token to insert:</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {MERGE_TOKENS.map((tok) => (
+                    <button
+                      key={tok}
+                      type="button"
+                      onClick={() => handleInsertToken(tok)}
+                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-mono-tabular font-semibold text-slate-700"
+                    >
+                      {tok}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  id="brevo-email-body"
+                  data-testid="brevo-body-input"
+                  rows={6}
+                  value={bodyText}
+                  onChange={(e) => setBodyText(e.target.value)}
+                  placeholder="Write your personalized message..."
+                  className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900 leading-relaxed"
+                />
+              </div>
+
+              {/* CTA Link & Hosted Banner Image Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="brevo-cta-label" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Action Button Label (Optional)
+                  </label>
+                  <input
+                    id="brevo-cta-label"
+                    type="text"
+                    value={ctaLabel}
+                    onChange={(e) => setCtaLabel(e.target.value)}
+                    placeholder="e.g., Open Verification Badge"
+                    className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="brevo-cta-url" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Action Button URL / Token
+                  </label>
+                  <input
+                    id="brevo-cta-url"
+                    type="text"
+                    value={ctaUrl}
+                    onChange={(e) => setCtaUrl(e.target.value)}
+                    placeholder="{{Verification Link}} or https://..."
+                    className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="brevo-banner-url" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Event Flyer / Banner Image URL (Optional HTTPS Image)
+                </label>
+                <div className="relative">
+                  <ImageIcon className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="brevo-banner-url"
+                    type="url"
+                    value={bannerImageUrl}
+                    onChange={(e) => setBannerImageUrl(e.target.value)}
+                    placeholder="https://example.edu/workshop-banner.jpg"
+                    className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900"
+                  />
+                </div>
+                {bannerImageUrl.trim() && !sanitizePublicEmailUrl(bannerImageUrl) && (
+                  <p className="text-[11px] text-red-600 mt-1">
+                    Banner URL must start with https:// or http://.
+                  </p>
+                )}
+              </div>
+
+              {/* Personalized Attachments & Official Details Toggles */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                  Personalized Attachments &amp; Verification Card
+                </div>
+
+                {audienceMode !== 'contacts' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={attachVerificationBadge}
+                        onChange={(e) => setAttachVerificationBadge(e.target.checked)}
+                        className="w-3.5 h-3.5 mt-0.5 accent-[var(--brand-primary)]"
+                      />
+                      <div>
+                        <span className="block text-xs font-semibold text-slate-800">
+                          Attach QR Verification Badge (PNG)
+                        </span>
+                        <span className="block text-[10px] text-slate-500">
+                          Generates each participant&apos;s unique QR badge
+                        </span>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={attachCertificatePdf}
+                        onChange={(e) => setAttachCertificatePdf(e.target.checked)}
+                        className="w-3.5 h-3.5 mt-0.5 accent-[var(--brand-primary)]"
+                      />
+                      <div>
+                        <span className="block text-xs font-semibold text-slate-800">
+                          Attach Personalized Certificate (PDF)
+                        </span>
+                        <span className="block text-[10px] text-slate-500">
+                          {certReadyRecipientCount}/{selectedRecipients.length} have uploaded template
+                        </span>
+                      </div>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeVerificationBox}
+                      onChange={(e) => setIncludeVerificationBox(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
+                    />
+                    Include Official Verification Details &amp; Link Box
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    {sharedAttachment ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-primary)] bg-white border border-[var(--brand-border)] rounded-lg px-2.5 py-1">
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span className="max-w-[160px] truncate">{sharedAttachment.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSharedAttachment(null)}
+                          aria-label="Remove attachment"
+                          className="text-slate-400 hover:text-red-600"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ) : (
+                      <label className="min-h-[32px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                        <Paperclip className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                        Attach Flyer / PDF
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp,.csv"
+                          onChange={handleUploadSharedAttachment}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* SANDBOXED LIVE INBOX HTML PREVIEW */
+            <div className="space-y-2.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
+                <div>
+                  <span className="text-slate-500 font-medium">Previewing for:</span>{' '}
+                  <strong className="text-slate-900">{previewRecipient.name}</strong>{' '}
+                  <span className="text-slate-500">&lt;{previewRecipient.email}&gt;</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 font-medium">Subject:</span>{' '}
+                  <strong className="text-slate-900">{previewSubject || '(No subject)'}</strong>
+                </div>
+                {(attachVerificationBadge || attachCertificatePdf || sharedAttachment) && (
+                  <div className="text-[11px] text-[var(--brand-primary)] font-medium">
+                    Attachments:{' '}
+                    {[
+                      attachVerificationBadge ? 'QR_Verification_Badge.png' : '',
+                      attachCertificatePdf ? 'Official_Certificate.pdf' : '',
+                      sharedAttachment?.name || '',
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </div>
+                )}
+              </div>
+              <iframe
+                title="Live email HTML preview"
+                data-testid="brevo-email-preview-iframe"
+                sandbox=""
+                srcDoc={previewHtml}
+                className="w-full h-[430px] rounded-xl border border-slate-200 bg-slate-100"
+              />
+            </div>
+          )}
+
+          {/* Live Send Progress Bar */}
+          {(isSending || lastSummary) && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800">
+                  {isSending
+                    ? `Sending via Brevo… ${progressProcessed} / ${progressTotal}`
+                    : `Completed (${lastSummary?.mode}): ${lastSummary?.sent} sent, ${lastSummary?.failed} failed`}
+                </span>
+                <span className="font-mono-tabular font-bold text-[var(--brand-primary)]">
+                  {isSending ? `${progressPct}%` : 'Done'}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className="h-full bg-[var(--brand-primary)] transition-all duration-200"
+                  style={{ width: `${isSending ? progressPct : 100}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Optional Brevo Campaign Scheduler Drawer */}
+          {showCampaignScheduler && (
+            <div className="rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/40 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900">
+                    Create Tracked Brevo Campaign (EmailCampaigns API)
+                  </h4>
+                  <p className="text-[11px] text-slate-600">
+                    Imports the {selectedRecipients.length} selected recipients into a Brevo Contact List and creates a scheduled or instant Brevo Campaign.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCampaignScheduler(false)}
+                  aria-label="Close campaign scheduler"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="brevo-camp-name" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Campaign Name
+                  </label>
+                  <input
+                    id="brevo-camp-name"
+                    type="text"
+                    value={campaignName}
+                    onChange={(e) => setCampaignName(e.target.value)}
+                    placeholder={`${activeForm?.title || settings.departmentName} Broadcast`}
+                    className="w-full h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="brevo-camp-schedule" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Schedule Date &amp; Time (Optional)
+                  </label>
+                  <input
+                    id="brevo-camp-schedule"
+                    type="datetime-local"
+                    value={campaignScheduledAt}
+                    onChange={(e) => setCampaignScheduledAt(e.target.value)}
+                    className="w-full h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={campaignSending || selectedRecipients.length === 0}
+                  onClick={() => void handleCreateBrevoCampaign(false)}
+                  className="min-h-[36px] px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {campaignSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CalendarClock className="w-3.5 h-3.5" />}
+                  {campaignScheduledAt ? 'Schedule Campaign' : 'Save Campaign Draft'}
+                </button>
+                <button
+                  type="button"
+                  disabled={campaignSending || selectedRecipients.length === 0}
+                  onClick={() => void handleCreateBrevoCampaign(true)}
+                  className="min-h-[36px] px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {campaignSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  Create &amp; Send Campaign Now
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Primary Action Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="brevo-send-bulk-btn"
+                disabled={isSending || selectedRecipients.length === 0}
+                onClick={() => void runBulkSend(selectedRecipients)}
+                className="min-h-[42px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                {isSending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span>
+                  {isSending
+                    ? 'Sending…'
+                    : `Send to ${selectedRecipients.length.toLocaleString()} Recipient${selectedRecipients.length === 1 ? '' : 's'}`}
+                </span>
+              </button>
+
+              {isSending && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    pauseRequestedRef.current = true;
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 inline-flex items-center gap-1.5"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  Stop
+                </button>
+              )}
+
+              {!isSending && failedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRetryFailed}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 inline-flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Retry Failed ({failedCount})
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="brevo-campaign-toggle-btn"
+              onClick={() => setShowCampaignScheduler((prev) => !prev)}
+              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+              Brevo Campaign / Schedule
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

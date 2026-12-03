@@ -2,14 +2,17 @@ import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import type {
   CertificateConfig,
+  CertificateCustomLayer,
   CertificateDetectedNameSlot,
   CertificateFieldKey,
   CertificateFieldLayout,
+  CertificateFileNamePattern,
+  CertificateTextTransform,
   DeptForm,
   DeptSettings,
   FormRecord,
 } from '../types';
-import { buildVerificationUrl, getRecordVerificationCode } from './deptLogic';
+import { buildVerificationUrl, extractRecordEmail, getRecordVerificationCode } from './deptLogic';
 import { contrastRatio, relativeLuminance, rgbToHex } from './brandingEngine';
 import { saveOrShareBlob, saveOrShareDataUrl } from './mobileFileShare';
 
@@ -215,6 +218,19 @@ export function normalizeCertificateConfig(
         ? { ...field, color: resolvedPrimaryColor }
         : field
   );
+  const normalizedCustomLayers: CertificateCustomLayer[] = Array.isArray(config.customLayers)
+    ? config.customLayers
+        .filter((l) => Boolean(l && typeof l.id === 'string'))
+        .map((layer) => ({
+          ...layer,
+          color: layer.color || resolvedPrimaryColor,
+          align: layer.align || 'center',
+          fontFamily: layer.fontFamily || '"Plus Jakarta Sans", sans-serif',
+          fontWeight: layer.fontWeight || '600',
+          maxWidth: Number.isFinite(layer.maxWidth) ? layer.maxWidth : 52,
+          fontSize: Number.isFinite(layer.fontSize) ? layer.fontSize : 28,
+        }))
+    : [];
 
   return {
     ...config,
@@ -222,14 +238,20 @@ export function normalizeCertificateConfig(
     autoSendOnSubmit: hasTemplate && config.enabled ? Boolean(config.autoSendOnSubmit) : false,
     autoMatchTextColor,
     detectedPrimaryTextColor: resolvedPrimaryColor,
+    detectedInkPalette:
+      Array.isArray(config.detectedInkPalette) && config.detectedInkPalette.length > 0
+        ? config.detectedInkPalette
+        : [resolvedPrimaryColor],
+    fileNamePattern: config.fileNamePattern || 'name',
+    customLayers: normalizedCustomLayers,
     fields: normalizedFields,
   };
 }
 
 /**
  * Produces a strict Candidate-Name-Only certificate configuration for uploaded
- * certificate templates: ONLY `participantName` is enabled and drawn, all other fields
- * are forced OFF, and QR codes are never added.
+ * certificate templates: ONLY `participantName` is enabled and drawn, all other fields,
+ * custom layers, and media overlays are forced OFF, and QR codes are never added.
  */
 export function buildNameOnlyCertificateConfig(
   config: CertificateConfig,
@@ -242,13 +264,23 @@ export function buildNameOnlyCertificateConfig(
       ...field,
       enabled: field.key === 'participantName',
     })),
+    customLayers: (normalized.customLayers || []).map((layer) => ({
+      ...layer,
+      enabled: false,
+    })),
+    stampOverlay: normalized.stampOverlay
+      ? { ...normalized.stampOverlay, enabled: false }
+      : undefined,
+    signatureOverlay: normalized.signatureOverlay
+      ? { ...normalized.signatureOverlay, enabled: false }
+      : undefined,
   };
 }
 
 /**
  * Applies a freshly uploaded & analyzed certificate template to a form's CertificateConfig.
- * Immediately enables certificates for this form, saves template dimensions, sets primary ink color,
- * and snaps the Candidate Name field directly into the detected blank name-filling zone.
+ * Immediately enables certificates for this form, saves template dimensions, sets primary ink color
+ * and extracted ink swatches, and snaps the Candidate Name field directly into the detected blank zone.
  */
 export function applyDetectedTemplateToConfig(
   currentConfig: CertificateConfig,
@@ -258,6 +290,7 @@ export function applyDetectedTemplateToConfig(
     width: number;
     height: number;
     primaryInkColor: string;
+    inkPalette?: string[];
     nameSlot: CertificateDetectedNameSlot;
   }
 ): CertificateConfig {
@@ -281,6 +314,11 @@ export function applyDetectedTemplateToConfig(
     };
   });
 
+  const palette =
+    upload.inkPalette && upload.inkPalette.length > 0
+      ? upload.inkPalette
+      : [upload.primaryInkColor];
+
   return {
     ...currentConfig,
     enabled: true,
@@ -292,6 +330,7 @@ export function applyDetectedTemplateToConfig(
     detectedNameSlot: upload.nameSlot,
     autoMatchTextColor: true,
     detectedPrimaryTextColor: upload.primaryInkColor,
+    detectedInkPalette: palette,
     fields: updatedFields,
   };
 }
@@ -317,6 +356,24 @@ export function removeCertificateTemplateFromConfig(
 }
 
 /**
+ * Pure text case transformation for certificate typography (e.g., turning messy
+ * student inputs like "muhammad ali" or "ALI KHAN" into clean Title Case).
+ */
+export function applyCertificateTextTransform(
+  text: string,
+  transform: CertificateTextTransform = 'original'
+): string {
+  const clean = String(text ?? '').trim();
+  if (!clean || transform === 'original') return clean;
+  if (transform === 'upper') return clean.toUpperCase();
+  if (transform === 'lower') return clean.toLowerCase();
+  // Smart Title Case preserving hyphens & apostrophes (e.g., "al-qureshi" -> "Al-Qureshi")
+  return clean
+    .toLowerCase()
+    .replace(/(^|[\s\-'])[a-z]/g, (m) => m.toUpperCase());
+}
+
+/**
  * Produces a filesystem-safe, deduplicated filename base for bulk certificate exports.
  */
 export function sanitizeCertificateFileName(
@@ -337,6 +394,55 @@ export function sanitizeCertificateFileName(
   let suffix = 2;
   while (usedNames.has(candidate)) {
     candidate = `${baseSlug}_${suffix}_certificate`;
+    suffix += 1;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
+/**
+ * Formats certificate filenames according to admin-selected naming pattern
+ * ('name', 'reg_name', 'index_name', 'name_certid') with guaranteed deduplication.
+ */
+export function formatCertificateFileName(params: {
+  participantName: string;
+  regNo?: string;
+  certificateId?: string;
+  index: number;
+  pattern?: CertificateFileNamePattern;
+  usedNames?: Set<string>;
+}): string {
+  const { participantName, regNo, certificateId, index, pattern = 'name', usedNames } = params;
+  const slugify = (v: string, maxLen = 36) =>
+    String(v || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, maxLen);
+
+  if (pattern === 'name') {
+    return sanitizeCertificateFileName(participantName, index, usedNames);
+  }
+
+  const nameSlug = slugify(participantName, 36) || `participant_${index + 1}`;
+  const regSlug = slugify(regNo || '', 24);
+  const certSlug = slugify(certificateId || '', 28);
+  const idxPrefix = String(index + 1).padStart(3, '0');
+
+  let base = `${nameSlug}_certificate`;
+  if (pattern === 'reg_name') {
+    base = regSlug ? `${regSlug}_${nameSlug}_certificate` : `${nameSlug}_certificate`;
+  } else if (pattern === 'index_name') {
+    base = `${idxPrefix}_${nameSlug}_certificate`;
+  } else if (pattern === 'name_certid') {
+    base = certSlug ? `${nameSlug}_${certSlug}` : `${nameSlug}_certificate`;
+  }
+
+  if (!usedNames) return base;
+  let candidate = base;
+  let suffix = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `${base}_${suffix}`;
     suffix += 1;
   }
   usedNames.add(candidate);
@@ -513,6 +619,80 @@ export function extractPrimaryInkColorFromPixels(
     bestInk.gSum / bestInk.weight,
     bestInk.bSum / bestInk.weight
   );
+}
+
+/**
+ * Extracts up to `maxColors` distinct high-contrast ink swatches directly from an
+ * uploaded certificate image (headings, seals, accent borders) so admins can pick
+ * any matching ink tone from their artwork in one click.
+ */
+export function extractInkPaletteFromPixels(
+  rgbaData: Uint8ClampedArray | number[],
+  fallbackHex = DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+  maxColors = 5
+): string[] {
+  const totalPixels = Math.floor(rgbaData.length / 4);
+  if (totalPixels === 0) return [fallbackHex];
+
+  const { bgRgb, bgIsLight } = estimatePaperBackgroundRgb(rgbaData);
+  const buckets = new Map<string, { weight: number; rSum: number; gSum: number; bSum: number }>();
+
+  for (let i = 0; i < rgbaData.length; i += 4) {
+    const a = rgbaData[i + 3];
+    if (a < 200) continue;
+    const r = rgbaData[i];
+    const g = rgbaData[i + 1];
+    const b = rgbaData[i + 2];
+
+    const ratio = contrastRatio([r, g, b], bgRgb);
+    if (ratio < 2.6) continue;
+    const lum = relativeLuminance(r, g, b);
+    if (bgIsLight && lum > 0.62) continue;
+    if (!bgIsLight && lum < 0.35) continue;
+
+    const key = `${Math.floor(r / 24)}-${Math.floor(g / 24)}-${Math.floor(b / 24)}`;
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    const weight = 1 + Math.min(2, (ratio - 2.4) * 0.25) + (sat > 45 ? 0.55 : 0);
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.weight += weight;
+      existing.rSum += r * weight;
+      existing.gSum += g * weight;
+      existing.bSum += b * weight;
+    } else {
+      buckets.set(key, { weight, rSum: r * weight, gSum: g * weight, bSum: b * weight });
+    }
+  }
+
+  const sorted = Array.from(buckets.values()).sort((a, b) => b.weight - a.weight);
+  const chosenRgb: Array<[number, number, number]> = [];
+  const palette: string[] = [];
+
+  // Ensure primary ink is first
+  const primaryHex = extractPrimaryInkColorFromPixels(rgbaData, fallbackHex);
+  const pR = parseInt(primaryHex.slice(1, 3), 16) || 16;
+  const pG = parseInt(primaryHex.slice(3, 5), 16) || 36;
+  const pB = parseInt(primaryHex.slice(5, 7), 16) || 78;
+  chosenRgb.push([pR, pG, pB]);
+  palette.push(primaryHex);
+
+  for (const b of sorted) {
+    if (palette.length >= maxColors) break;
+    const r = Math.round(b.rSum / b.weight);
+    const g = Math.round(b.gSum / b.weight);
+    const bl = Math.round(b.bSum / b.weight);
+    const tooClose = chosenRgb.some(([cr, cg, cb]) => {
+      const dr = r - cr;
+      const dg = g - cg;
+      const db = bl - cb;
+      return dr * dr + dg * dg + db * db < 52 * 52;
+    });
+    if (tooClose) continue;
+    chosenRgb.push([r, g, bl]);
+    palette.push(rgbToHex(r, g, bl));
+  }
+
+  return palette;
 }
 
 /**
@@ -1015,6 +1195,7 @@ export function evaluateNamePlacementClearanceFromPixels(
 
 export interface AnalyzedCertificateTemplate {
   primaryInkColor: string;
+  inkPalette: string[];
   nameSlot: CertificateDetectedNameSlot;
   width: number;
   height: number;
@@ -1026,7 +1207,8 @@ export interface AnalyzedCertificateTemplate {
 
 /**
  * Loads an uploaded certificate image in the browser, extracts its natural dimensions,
- * primary typography ink color, and automatically detects the clean blank name-filling zone.
+ * primary typography ink color, harmonious ink palette, and automatically detects the
+ * clean blank name-filling zone.
  */
 export function analyzeUploadedCertificateTemplate(
   imageSrc: string,
@@ -1074,10 +1256,12 @@ export function analyzeUploadedCertificateTemplate(
         const sh = Math.max(20, Math.round(sampleHeight * 0.72));
         const interiorData = ctx.getImageData(sx, sy, sw, sh).data;
         const primaryInkColor = extractPrimaryInkColorFromPixels(interiorData, fallbackInk);
+        const inkPalette = extractInkPaletteFromPixels(fullData, primaryInkColor, 5);
         const { bgIsLight } = estimatePaperBackgroundRgb(fullData, sampleWidth, sampleHeight);
 
         resolve({
           primaryInkColor,
+          inkPalette,
           nameSlot,
           width: naturalW,
           height: naturalH,
@@ -1093,6 +1277,53 @@ export function analyzeUploadedCertificateTemplate(
     img.onerror = () => reject(new Error('Could not decode uploaded certificate image.'));
     img.src = imageSrc;
   });
+}
+
+/**
+ * Converts Page 1 of an uploaded PDF certificate template into a crisp high-resolution
+ * data URL so admins can upload PDFs exported directly from Canva, Illustrator, or PowerPoint.
+ */
+export async function convertPdfFirstPageToImageDataUrl(
+  file: File
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.min.mjs',
+    import.meta.url
+  ).toString();
+
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjs.getDocument({ data: new Uint8Array(arrayBuffer) });
+  const pdf = await loadingTask.promise;
+  if (pdf.numPages < 1) {
+    throw new Error('The uploaded PDF contains no pages.');
+  }
+  const page = await pdf.getPage(1);
+  const baseViewport = page.getViewport({ scale: 1 });
+  const maxEdge = 1800;
+  const scale = Math.min(3, Math.max(1.2, maxEdge / Math.max(baseViewport.width, baseViewport.height)));
+  const viewport = page.getViewport({ scale });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(320, Math.round(viewport.width));
+  canvas.height = Math.max(320, Math.round(viewport.height));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context unavailable for PDF rendering.');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+  const pngAttempt = canvas.toDataURL('image/png');
+  const finalDataUrl =
+    pngAttempt.length > 1_400_000 ? canvas.toDataURL('image/jpeg', 0.9) : pngAttempt;
+
+  return {
+    dataUrl: finalDataUrl,
+    width: canvas.width,
+    height: canvas.height,
+  };
 }
 
 /**
@@ -1176,6 +1407,10 @@ export interface RenderCertificateInput {
   config: CertificateConfig;
   origin?: string;
   showBoundingGuides?: boolean;
+  /** Optional layer ID (built-in key or custom layer id or 'stamp'/'signature') highlighted in editor */
+  activeLayerId?: string;
+  /** Optional vertical magnetic snap guide X% drawn while dragging */
+  snapXGuidePct?: number | null;
   overrideValues?: Partial<
     Record<'participantName' | 'regNo' | 'eventTitle' | 'dateIssued' | 'certificateId', string>
   >;
@@ -1190,10 +1425,149 @@ export interface RenderedCertificateBundle {
   fileNameBase: string;
 }
 
+function measureTextWithTracking(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  letterSpacingPx: number
+): number {
+  const baseWidth = ctx.measureText(text).width;
+  if (!letterSpacingPx || text.length <= 1) return baseWidth;
+  return Math.max(0, baseWidth + (text.length - 1) * letterSpacingPx);
+}
+
+function drawTextWithTracking(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  align: 'left' | 'center' | 'right',
+  letterSpacingPx: number
+): void {
+  if (!letterSpacingPx || Math.abs(letterSpacingPx) < 0.05 || text.length <= 1) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return;
+  }
+  const chars = Array.from(text);
+  const widths = chars.map((ch) => ctx.measureText(ch).width);
+  const totalWidth =
+    widths.reduce((sum, w) => sum + w, 0) + Math.max(0, chars.length - 1) * letterSpacingPx;
+
+  let cursorX = x;
+  if (align === 'center') cursorX = x - totalWidth / 2;
+  else if (align === 'right') cursorX = x - totalWidth;
+
+  ctx.textAlign = 'left';
+  for (let i = 0; i < chars.length; i += 1) {
+    ctx.fillText(chars[i], cursorX, y);
+    cursorX += widths[i] + letterSpacingPx;
+  }
+}
+
+/**
+ * Pure magnetic snap helper for effortless center alignment while dragging layers on canvas.
+ */
+export function snapCertificateCoordinate(
+  xPct: number,
+  yPct: number,
+  detectedSlot?: CertificateDetectedNameSlot,
+  snapThresholdPct = 1.2
+): { x: number; y: number; snapXGuidePct: number | null } {
+  const clampedX = Math.max(5, Math.min(95, xPct));
+  const clampedY = Math.max(5, Math.min(95, yPct));
+
+  const targets: number[] = [50];
+  if (detectedSlot && Math.abs(detectedSlot.x - 50) > 1.5) {
+    targets.push(detectedSlot.x);
+  }
+
+  for (const target of targets) {
+    if (Math.abs(clampedX - target) <= snapThresholdPct) {
+      return {
+        x: Math.round(target * 10) / 10,
+        y: Math.round(clampedY * 10) / 10,
+        snapXGuidePct: target,
+      };
+    }
+  }
+
+  return {
+    x: Math.round(clampedX * 10) / 10,
+    y: Math.round(clampedY * 10) / 10,
+    snapXGuidePct: null,
+  };
+}
+
+/**
+ * Pure canvas hit-testing helper: finds which visible layer (custom layer, built-in field,
+ * stamp, or signature) is under a clicked (xPct, yPct) point so users can click & drag
+ * any element directly on the certificate canvas.
+ */
+export function findCertificateLayerAtPoint(
+  xPct: number,
+  yPct: number,
+  config: CertificateConfig
+): string | null {
+  // Check custom layers first (drawn on top)
+  const customLayers = config.customLayers || [];
+  for (let i = customLayers.length - 1; i >= 0; i -= 1) {
+    const layer = customLayers[i];
+    if (!layer.enabled) continue;
+    const halfW = Math.max(8, Math.min(45, layer.maxWidth / 2));
+    const left =
+      layer.align === 'left'
+        ? layer.x
+        : layer.align === 'right'
+          ? layer.x - layer.maxWidth
+          : layer.x - halfW;
+    const right = left + layer.maxWidth;
+    const halfH = Math.max(2.6, (layer.fontSize / CERT_CANVAS_HEIGHT) * 85);
+    if (xPct >= left && xPct <= right && Math.abs(yPct - layer.y) <= halfH) {
+      return layer.id;
+    }
+  }
+
+  // Check built-in fields
+  for (let i = config.fields.length - 1; i >= 0; i -= 1) {
+    const field = config.fields[i];
+    if (!field.enabled) continue;
+    const left =
+      field.align === 'left'
+        ? field.x
+        : field.align === 'right'
+          ? field.x - field.maxWidth
+          : field.x - field.maxWidth / 2;
+    const right = left + field.maxWidth;
+    const halfH = Math.max(3.2, (field.fontSize / CERT_CANVAS_HEIGHT) * 88);
+    if (xPct >= left && xPct <= right && Math.abs(yPct - field.y) <= halfH) {
+      return field.key;
+    }
+  }
+
+  // Check media overlays (stamp / signature)
+  if (config.signatureOverlay?.enabled) {
+    const s = config.signatureOverlay;
+    const halfW = Math.max(4, s.widthPct / 2);
+    if (Math.abs(xPct - s.x) <= halfW && Math.abs(yPct - s.y) <= halfW * 0.75) {
+      return 'signature';
+    }
+  }
+  if (config.stampOverlay?.enabled) {
+    const st = config.stampOverlay;
+    const halfW = Math.max(4, st.widthPct / 2);
+    if (Math.abs(xPct - st.x) <= halfW && Math.abs(yPct - st.y) <= halfW) {
+      return 'stamp';
+    }
+  }
+
+  return null;
+}
+
 /**
  * Renders a high-resolution personalized Certificate onto an HTML5 Canvas using the
  * form's uploaded certificate template, preserving its exact aspect ratio and placing
- * each participant's name cleanly in the detected/configured name-filling area.
+ * each participant's name (plus any enabled fields, custom layers, or stamp/signature overlays)
+ * cleanly without distortion.
  */
 export async function renderCertificateToCanvas(
   canvas: HTMLCanvasElement,
@@ -1206,7 +1580,17 @@ export async function renderCertificateToCanvas(
   canvasWidth: number;
   canvasHeight: number;
 }> {
-  const { form, record, settings, config, origin, showBoundingGuides, overrideValues } = input;
+  const {
+    form,
+    record,
+    settings,
+    config,
+    origin,
+    showBoundingGuides,
+    activeLayerId,
+    snapXGuidePct,
+    overrideValues,
+  } = input;
 
   if (!hasUploadedCertificateTemplate(config)) {
     throw new Error(MISSING_CERTIFICATE_TEMPLATE_ERROR);
@@ -1289,8 +1673,8 @@ export async function renderCertificateToCanvas(
     participantName,
     regNo,
     eventTitle,
-    dateIssued: `Issued: ${dateIssued}`,
-    certificateId: `ID: ${certificateId}`,
+    dateIssued,
+    certificateId,
   };
 
   const fittedFontSizes: Record<string, number> = {};
@@ -1322,52 +1706,183 @@ export async function renderCertificateToCanvas(
     }
   }
 
-  for (const field of normalizedConfig.fields) {
-    if (!field.enabled) continue;
-    const xPx = (field.x / 100) * canvasWidth;
-    const yPx = (field.y / 100) * canvasHeight;
-    const maxWidthPx = (field.maxWidth / 100) * canvasWidth;
+  // Optional magnetic center snap guide while dragging
+  if (showBoundingGuides && typeof snapXGuidePct === 'number') {
+    const guideX = (snapXGuidePct / 100) * canvasWidth;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(217, 70, 239, 0.78)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(guideX, 0);
+    ctx.lineTo(guideX, canvasHeight);
+    ctx.stroke();
+    ctx.restore();
+  }
 
-    const text = (valueMap[field.key] || '').trim();
-    if (!text) continue;
+  // Optional Official Stamp & Authorized Signature overlays (off by default)
+  const drawMediaOverlay = async (
+    overlay: CertificateConfig['stampOverlay'],
+    src: string | undefined,
+    id: 'stamp' | 'signature'
+  ) => {
+    if (!overlay?.enabled || !src) return;
+    const mediaImg = await loadImg(src);
+    if (!mediaImg) return;
+    const targetW = (Math.max(4, Math.min(36, overlay.widthPct)) / 100) * canvasWidth;
+    const ratio = (mediaImg.naturalHeight || 1) / Math.max(1, mediaImg.naturalWidth || 1);
+    const targetH = targetW * ratio;
+    const cx = (overlay.x / 100) * canvasWidth;
+    const cy = (overlay.y / 100) * canvasHeight;
+    ctx.save();
+    ctx.globalAlpha = overlay.opacity ?? 0.92;
+    ctx.drawImage(mediaImg, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+    ctx.restore();
 
-    // Smart Auto-Adjust Text Fitting via ctx.measureText()
-    const minSize = field.key === 'participantName' ? 18 : 14;
-    const fittedSize = fitTextFontSize(text, maxWidthPx, field.fontSize, minSize, (size) => {
-      ctx.font = `${field.fontWeight} ${size}px ${field.fontFamily}`;
-      return ctx.measureText(text).width;
-    });
-    fittedFontSizes[field.key] = fittedSize;
-
-    // Optional Designer Bounding Box Guide
     if (showBoundingGuides) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(37, 99, 235, 0.55)';
-      ctx.setLineDash([8, 6]);
-      ctx.lineWidth = 2;
+      ctx.strokeStyle =
+        activeLayerId === id ? 'rgba(37, 99, 235, 0.9)' : 'rgba(100, 116, 139, 0.45)';
+      ctx.lineWidth = activeLayerId === id ? 2.5 : 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+      ctx.restore();
+    }
+  };
+
+  await drawMediaOverlay(normalizedConfig.stampOverlay, settings.officialStampDataUrl, 'stamp');
+  await drawMediaOverlay(
+    normalizedConfig.signatureOverlay,
+    settings.authorizedSignatureDataUrl,
+    'signature'
+  );
+
+  // Unified text layer drawer for built-in fields + custom dynamic layers
+  const drawTextLayer = (params: {
+    id: string;
+    rawValue: string;
+    x: number;
+    y: number;
+    maxWidth: number;
+    fontSize: number;
+    fontFamily: string;
+    fontWeight: string;
+    italic?: boolean;
+    textTransform?: CertificateTextTransform;
+    letterSpacing?: number;
+    prefix?: string;
+    suffix?: string;
+    color: string;
+    align: 'left' | 'center' | 'right';
+    minFontSize: number;
+  }) => {
+    const transformed = applyCertificateTextTransform(params.rawValue, params.textTransform);
+    if (!transformed) return;
+    const text = `${params.prefix ?? ''}${transformed}${params.suffix ?? ''}`.trim();
+    if (!text) return;
+
+    const xPx = (params.x / 100) * canvasWidth;
+    const yPx = (params.y / 100) * canvasHeight;
+    const maxWidthPx = (params.maxWidth / 100) * canvasWidth;
+    const fontStyle = params.italic ? 'italic ' : '';
+    const spacing = Number.isFinite(params.letterSpacing) ? params.letterSpacing! : 0;
+
+    const fittedSize = fitTextFontSize(text, maxWidthPx, params.fontSize, params.minFontSize, (size) => {
+      ctx.font = `${fontStyle}${params.fontWeight} ${size}px ${params.fontFamily}`;
+      const scaledSpacing = spacing * (size / Math.max(1, params.fontSize));
+      return measureTextWithTracking(ctx, text, scaledSpacing);
+    });
+    fittedFontSizes[params.id] = fittedSize;
+    const appliedSpacing = spacing * (fittedSize / Math.max(1, params.fontSize));
+
+    if (showBoundingGuides) {
+      const isSelected = activeLayerId ? activeLayerId === params.id : params.id === 'participantName';
+      ctx.save();
+      ctx.strokeStyle = isSelected ? 'rgba(37, 99, 235, 0.85)' : 'rgba(100, 116, 139, 0.45)';
+      ctx.setLineDash(isSelected ? [8, 5] : [5, 5]);
+      ctx.lineWidth = isSelected ? 2.5 : 1.5;
       const boxH = fittedSize * 1.38;
       const boxX =
-        field.align === 'left'
+        params.align === 'left'
           ? xPx
-          : field.align === 'right'
+          : params.align === 'right'
             ? xPx - maxWidthPx
             : xPx - maxWidthPx / 2;
       ctx.strokeRect(boxX, yPx - boxH / 2, maxWidthPx, boxH);
       ctx.restore();
     }
 
+    ctx.save();
+    ctx.font = `${fontStyle}${params.fontWeight} ${fittedSize}px ${params.fontFamily}`;
+    ctx.fillStyle = params.color;
+    ctx.textBaseline = 'middle';
+    drawTextWithTracking(ctx, text, xPx, yPx, params.align || 'center', appliedSpacing);
+    ctx.restore();
+  };
+
+  for (const field of normalizedConfig.fields) {
+    if (!field.enabled) continue;
+    const defaultPrefix =
+      field.prefix !== undefined
+        ? field.prefix
+        : field.key === 'dateIssued'
+          ? 'Issued: '
+          : field.key === 'certificateId'
+            ? 'ID: '
+            : '';
+
     const fillInk =
       normalizedConfig.autoMatchTextColor !== false && field.key === 'participantName'
         ? resolvedPrimaryColor
         : field.color || resolvedPrimaryColor;
 
-    ctx.save();
-    ctx.font = `${field.fontWeight} ${fittedSize}px ${field.fontFamily}`;
-    ctx.fillStyle = fillInk;
-    ctx.textAlign = field.align || 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, xPx, yPx);
-    ctx.restore();
+    drawTextLayer({
+      id: field.key,
+      rawValue: valueMap[field.key] || '',
+      x: field.x,
+      y: field.y,
+      maxWidth: field.maxWidth,
+      fontSize: field.fontSize,
+      fontFamily: field.fontFamily,
+      fontWeight: field.fontWeight,
+      italic: field.italic,
+      textTransform: field.textTransform,
+      letterSpacing: field.letterSpacing,
+      prefix: defaultPrefix,
+      suffix: field.suffix,
+      color: fillInk,
+      align: field.align || 'center',
+      minFontSize: field.key === 'participantName' ? 18 : 14,
+    });
+  }
+
+  // Render any enabled custom dynamic form-field or static text layers
+  for (const layer of normalizedConfig.customLayers || []) {
+    if (!layer.enabled) continue;
+    const rawValue =
+      layer.sourceType === 'staticText'
+        ? layer.staticText || ''
+        : layer.formFieldId
+          ? record.data[layer.formFieldId] || ''
+          : '';
+    drawTextLayer({
+      id: layer.id,
+      rawValue,
+      x: layer.x,
+      y: layer.y,
+      maxWidth: layer.maxWidth,
+      fontSize: layer.fontSize,
+      fontFamily: layer.fontFamily,
+      fontWeight: layer.fontWeight,
+      italic: layer.italic,
+      textTransform: layer.textTransform,
+      letterSpacing: layer.letterSpacing,
+      prefix: layer.prefix,
+      suffix: layer.suffix,
+      color: layer.color || resolvedPrimaryColor,
+      align: layer.align || 'center',
+      minFontSize: 13,
+    });
   }
 
   return {
@@ -1603,7 +2118,19 @@ export async function downloadAllCertificatesZip(
 
     const pngDataUrl = canvas.toDataURL('image/png', 1.0);
     const base64 = pngDataUrl.includes(',') ? pngDataUrl.split(',')[1] : pngDataUrl;
-    const baseFileName = sanitizeCertificateFileName(participantName, i, usedNames);
+    const regNo =
+      (effectiveConfig.regFieldId ? record.data[effectiveConfig.regFieldId] : '') ||
+      record.data.regNo ||
+      '';
+    const certId = getCertificateId(record, settings.refPrefix);
+    const baseFileName = formatCertificateFileName({
+      participantName,
+      regNo,
+      certificateId: certId,
+      index: i,
+      pattern: effectiveConfig.fileNamePattern,
+      usedNames,
+    });
     zip.file(`${baseFileName}.png`, base64, { base64: true });
 
     onProgress?.(i + 1, records.length, participantName);
@@ -1710,7 +2237,19 @@ export function resolveBatchCertificateExportPlan(params: {
   const usedNames = new Set<string>();
   const entries: BatchCertificatePlanEntry[] = targetRecords.map((record, idx) => {
     const participantName = resolveParticipantNameForRecord(record, effectiveConfig, idx);
-    const baseFileName = sanitizeCertificateFileName(participantName, idx, usedNames);
+    const regNo =
+      (effectiveConfig.regFieldId ? record.data[effectiveConfig.regFieldId] : '') ||
+      record.data.regNo ||
+      '';
+    const certId = getCertificateId(record, settings.refPrefix);
+    const baseFileName = formatCertificateFileName({
+      participantName,
+      regNo,
+      certificateId: certId,
+      index: idx,
+      pattern: effectiveConfig.fileNamePattern,
+      usedNames,
+    });
     return {
       record,
       participantName,
@@ -1827,7 +2366,18 @@ export async function downloadBatchCertificatesPdfZip(
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
     pdfDoc.addImage(imgData, 'JPEG', 0, 0, pageW, pageH, undefined, 'FAST');
 
-    const baseFileName = sanitizeCertificateFileName(participantName, i, usedNames);
+    const regNo =
+      (effectiveConfig.regFieldId ? record.data[effectiveConfig.regFieldId] : '') ||
+      record.data.regNo ||
+      '';
+    const baseFileName = formatCertificateFileName({
+      participantName,
+      regNo,
+      certificateId: rendered.certificateId,
+      index: i,
+      pattern: effectiveConfig.fileNamePattern,
+      usedNames,
+    });
     const pdfFileName = `${baseFileName}.pdf`;
     const pdfBytes = pdfDoc.output('arraybuffer');
     pdfItems.push({ fileName: pdfFileName, pdfBytes });
@@ -1850,3 +2400,182 @@ export async function downloadBatchCertificatesPdfZip(
     pdfFileNames: pdfItems.map((item) => item.fileName),
   };
 }
+
+export interface CertificateParticipantAudit {
+  total: number;
+  verifiedCount: number;
+  sentCount: number;
+  failedCount: number;
+  pendingCount: number;
+  validEmailCount: number;
+  missingEmailCount: number;
+  missingNameIndices: number[];
+  duplicateNameCount: number;
+  longestName: { index: number; name: string; length: number } | null;
+  shortestName: { index: number; name: string; length: number } | null;
+  inconsistentCaseCount: number;
+}
+
+/**
+ * Pure Pre-Flight Quality Audit across ALL participants in a form so admins catch
+ * extra-long names, missing names, duplicate names, ALL-CAPS/lowercase formatting,
+ * and missing email addresses BEFORE generating or emailing certificates in bulk.
+ */
+export function auditParticipantsForCertificates(params: {
+  records: ReadonlyArray<FormRecord>;
+  config: Pick<CertificateConfig, 'nameFieldId' | 'emailFieldId'>;
+}): CertificateParticipantAudit {
+  const { records, config } = params;
+  let verifiedCount = 0;
+  let sentCount = 0;
+  let failedCount = 0;
+  let pendingCount = 0;
+  let validEmailCount = 0;
+  let missingEmailCount = 0;
+  let inconsistentCaseCount = 0;
+  const missingNameIndices: number[] = [];
+  const nameCounts = new Map<string, number>();
+
+  let longestName: { index: number; name: string; length: number } | null = null;
+  let shortestName: { index: number; name: string; length: number } | null = null;
+
+  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  records.forEach((record, index) => {
+    if (record.status === 'Verified') verifiedCount += 1;
+    if (record.certificateStatus === 'Sent') sentCount += 1;
+    else if (record.certificateStatus === 'Failed') failedCount += 1;
+    else pendingCount += 1;
+
+    const email = (
+      (config.emailFieldId ? record.data[config.emailFieldId] : '') ||
+      extractRecordEmail(record)
+    ).trim();
+    if (email && emailRe.test(email)) validEmailCount += 1;
+    else missingEmailCount += 1;
+
+    const rawName = (
+      record.data[config.nameFieldId] ||
+      record.data.fullName ||
+      Object.values(record.data)[0] ||
+      ''
+    ).trim();
+
+    if (!rawName) {
+      missingNameIndices.push(index);
+      return;
+    }
+
+    const norm = rawName.toLowerCase().replace(/\s+/g, ' ');
+    nameCounts.set(norm, (nameCounts.get(norm) || 0) + 1);
+
+    // Check if name is all lowercase or all uppercase (Title Case candidate)
+    if (rawName === rawName.toLowerCase() || (rawName.length > 3 && rawName === rawName.toUpperCase())) {
+      inconsistentCaseCount += 1;
+    }
+
+    if (!longestName || rawName.length > longestName.length) {
+      longestName = { index, name: rawName, length: rawName.length };
+    }
+    if (!shortestName || rawName.length < shortestName.length) {
+      shortestName = { index, name: rawName, length: rawName.length };
+    }
+  });
+
+  let duplicateNameCount = 0;
+  for (const count of nameCounts.values()) {
+    if (count > 1) duplicateNameCount += count - 1;
+  }
+
+  return {
+    total: records.length,
+    verifiedCount,
+    sentCount,
+    failedCount,
+    pendingCount,
+    validEmailCount,
+    missingEmailCount,
+    missingNameIndices,
+    duplicateNameCount,
+    longestName,
+    shortestName,
+    inconsistentCaseCount,
+  };
+}
+
+/**
+ * Pure CSV generator for the Official Certificate Issuance Register — maps every
+ * participant's Certificate ID, Name, Registration No, Email, Delivery Status,
+ * Issued Timestamp, and Verification URL for university archiving & audits.
+ */
+export function buildCertificateIssuanceRegisterCsv(params: {
+  form: DeptForm;
+  records: ReadonlyArray<FormRecord>;
+  config: CertificateConfig;
+  settings: DeptSettings;
+  origin?: string;
+}): string {
+  const { form, records, config, settings, origin } = params;
+  const esc = (value: unknown) => {
+    const s = String(value ?? '');
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+
+  const headers = [
+    'Sr. No',
+    'Certificate ID',
+    'Participant Name',
+    'Registration / Roll No',
+    'Email',
+    'Record Status',
+    'Certificate Delivery',
+    'Sent At',
+    'Event / Form',
+    'Verification URL',
+  ];
+
+  const rows = records.map((record, index) => {
+    const nameField = config.fields.find((f) => f.key === 'participantName');
+    const rawName = resolveParticipantNameForRecord(record, config, index);
+    const formattedName = applyCertificateTextTransform(rawName, nameField?.textTransform);
+    const regNo =
+      (config.regFieldId ? record.data[config.regFieldId] : '') || record.data.regNo || '';
+    const email = (
+      (config.emailFieldId ? record.data[config.emailFieldId] : '') ||
+      extractRecordEmail(record)
+    ).trim();
+    const certId = getCertificateId(record, settings.refPrefix);
+    const verifyCode = getRecordVerificationCode(record, settings.refPrefix);
+    const verifyUrl = buildVerificationUrl(record.id, verifyCode, origin);
+
+    return [
+      index + 1,
+      certId,
+      formattedName,
+      regNo,
+      email,
+      record.status,
+      record.certificateStatus || 'Pending',
+      record.certificateSentAt || '',
+      form.title,
+      verifyUrl,
+    ].map(esc);
+  });
+
+  return [headers.map(esc).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+}
+
+export async function downloadCertificateIssuanceRegisterCsv(params: {
+  form: DeptForm;
+  records: ReadonlyArray<FormRecord>;
+  config: CertificateConfig;
+  settings: DeptSettings;
+  origin?: string;
+}): Promise<string> {
+  const csv = buildCertificateIssuanceRegisterCsv(params);
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const fileName = `${slugifyFormTitle(params.form.title)}_certificate_register.csv`;
+  await saveOrShareBlob(blob, fileName, `${params.form.title} — Certificate Issuance Register`);
+  return fileName;
+}
+

@@ -1,16 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCertificateTextTransform,
   applyDetectedTemplateToConfig,
+  auditParticipantsForCertificates,
+  buildCertificateIssuanceRegisterCsv,
   computeCertificateCanvasSize,
   computeCertificatePdfPageSpec,
   createDefaultCertificateConfig,
   detectCertificateNameSlotFromPixels,
   evaluateNamePlacementClearanceFromPixels,
+  extractInkPaletteFromPixels,
   extractPrimaryInkColorFromPixels,
+  findCertificateLayerAtPoint,
+  formatCertificateFileName,
   hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
   removeCertificateTemplateFromConfig,
+  snapCertificateCoordinate,
 } from './certificateEngine';
 import { createDemoWorkspaceData } from '../data/seedData';
 
@@ -248,3 +255,210 @@ test('template guards, applyDetectedTemplateToConfig, removeCertificateTemplateF
   assert.equal(portraitPdf.orientation, 'portrait');
   assert.equal(portraitPdf.format[1], 297);
 });
+
+test('applyCertificateTextTransform converts original, smart Title Case, UPPERCASE, and lowercase accurately', () => {
+  assert.equal(applyCertificateTextTransform('  muhammad ali al-qureshi ', 'title'), 'Muhammad Ali Al-Qureshi');
+  assert.equal(applyCertificateTextTransform("o'connor smith", 'title'), "O'Connor Smith");
+  assert.equal(applyCertificateTextTransform('Zainab Tariq', 'upper'), 'ZAINAB TARIQ');
+  assert.equal(applyCertificateTextTransform('ZAINAB TARIQ', 'lower'), 'zainab tariq');
+  assert.equal(applyCertificateTextTransform('  Dr. Bilal  ', 'original'), 'Dr. Bilal');
+});
+
+test('extractInkPaletteFromPixels extracts multiple distinct ink colors from uploaded certificate artwork', () => {
+  const W = 200;
+  const H = 140;
+  const buf = createPixelBuffer(W, H, [252, 250, 245]);
+  paintRect(buf, W, H, 10, 10, 90, 22, [20, 42, 92]); // deep navy
+  paintRect(buf, W, H, 20, 50, 80, 56, [186, 134, 34]); // warm gold
+  paintRect(buf, W, H, 25, 72, 75, 80, [16, 108, 72]); // emerald accent
+
+  const palette = extractInkPaletteFromPixels(buf, '#0F172A', 5);
+  assert.ok(palette.length >= 2, `Expected at least 2 distinct swatches, got ${palette.length}`);
+  assert.ok(
+    palette.every((hex) => /^#[0-9A-F]{6}$/.test(hex)),
+    `Expected valid uppercase hex swatches, got ${JSON.stringify(palette)}`
+  );
+  // Ensure distinct colors (no exact duplicates)
+  assert.equal(new Set(palette).size, palette.length);
+});
+
+test('formatCertificateFileName supports all patterns and guarantees collision-free deduplication', () => {
+  const used = new Set<string>();
+  const f1 = formatCertificateFileName({
+    participantName: 'Ayesha Khan',
+    regNo: 'FA22-BCS-014',
+    certificateId: 'CS-CERT-1001',
+    index: 0,
+    pattern: 'reg_name',
+    usedNames: used,
+  });
+  assert.equal(f1, 'fa22_bcs_014_ayesha_khan_certificate');
+
+  const f1Dup = formatCertificateFileName({
+    participantName: 'Ayesha Khan',
+    regNo: 'FA22-BCS-014',
+    certificateId: 'CS-CERT-1001',
+    index: 1,
+    pattern: 'reg_name',
+    usedNames: used,
+  });
+  assert.equal(f1Dup, 'fa22_bcs_014_ayesha_khan_certificate_2');
+
+  const fIdx = formatCertificateFileName({
+    participantName: 'Bilal Ahmed',
+    index: 4,
+    pattern: 'index_name',
+  });
+  assert.equal(fIdx, '005_bilal_ahmed_certificate');
+
+  const fCert = formatCertificateFileName({
+    participantName: 'Bilal Ahmed',
+    certificateId: 'CS-2026-099',
+    index: 0,
+    pattern: 'name_certid',
+  });
+  assert.equal(fCert, 'bilal_ahmed_cs_2026_099');
+});
+
+test('snapCertificateCoordinate magnetically snaps near 50% center and asymmetric detected slot center', () => {
+  const centerSnap = snapCertificateCoordinate(50.7, 48.3);
+  assert.equal(centerSnap.x, 50);
+  assert.equal(centerSnap.snapXGuidePct, 50);
+
+  const freeMove = snapCertificateCoordinate(37.4, 62.2);
+  assert.equal(freeMove.x, 37.4);
+  assert.equal(freeMove.snapXGuidePct, null);
+
+  const slotSnap = snapCertificateCoordinate(61.5, 48.0, {
+    x: 62.2,
+    y: 48.0,
+    maxWidth: 55,
+    fontSize: 60,
+    method: 'underline',
+    confidence: 'high',
+    clearHeightPct: 14,
+  });
+  assert.equal(slotSnap.x, 62.2);
+  assert.equal(slotSnap.snapXGuidePct, 62.2);
+});
+
+test('findCertificateLayerAtPoint resolves custom layers, built-in fields, and media overlays in z-order', () => {
+  const demo = createDemoWorkspaceData();
+  const baseCfg = createDefaultCertificateConfig(demo.forms[0], demo.settings);
+  const cfg = normalizeCertificateConfig({
+    ...baseCfg,
+    templateDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    enabled: true,
+    customLayers: [
+      {
+        id: 'custom_role',
+        label: 'Role',
+        sourceType: 'staticText',
+        staticText: 'Best Presenter',
+        enabled: true,
+        x: 50,
+        y: 66,
+        fontSize: 30,
+        fontWeight: '700',
+        color: '#0F172A',
+        fontFamily: '"Cormorant Garamond", Georgia, serif',
+        align: 'center',
+        maxWidth: 40,
+      },
+    ],
+    stampOverlay: {
+      enabled: true,
+      x: 82,
+      y: 80,
+      widthPct: 12,
+      opacity: 0.9,
+    },
+  });
+
+  const nameField = cfg.fields.find((f) => f.key === 'participantName')!;
+  assert.equal(findCertificateLayerAtPoint(nameField.x, nameField.y, cfg), 'participantName');
+  assert.equal(findCertificateLayerAtPoint(50, 66, cfg), 'custom_role');
+  assert.equal(findCertificateLayerAtPoint(82, 80, cfg), 'stamp');
+  assert.equal(findCertificateLayerAtPoint(10, 10, cfg), null);
+});
+
+test('auditParticipantsForCertificates and buildCertificateIssuanceRegisterCsv audit quality and produce valid register CSV', () => {
+  const demo = createDemoWorkspaceData();
+  const form = demo.forms[0];
+  const cfg = normalizeCertificateConfig({
+    ...createDefaultCertificateConfig(form, demo.settings),
+    templateDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    enabled: true,
+  });
+  const nameField = cfg.fields.find((f) => f.key === 'participantName')!;
+  nameField.textTransform = 'title';
+
+  const sampleRecords = [
+    {
+      id: 'rec-1',
+      formId: form.id,
+      status: 'Verified' as const,
+      submittedAt: '2026-05-01T10:00:00.000Z',
+      syncState: 'Synced' as const,
+      certificateStatus: 'Sent' as const,
+      certificateSentAt: '2026-05-02T12:00:00.000Z',
+      data: {
+        [cfg.nameFieldId]: 'muhammad hamza tariq qureshi',
+        [cfg.emailFieldId]: 'hamza@university.edu',
+        [cfg.regFieldId]: 'FA22-BCS-001',
+      },
+    },
+    {
+      id: 'rec-2',
+      formId: form.id,
+      status: 'Pending' as const,
+      submittedAt: '2026-05-01T10:05:00.000Z',
+      syncState: 'Synced' as const,
+      data: {
+        [cfg.nameFieldId]: 'SARA ALI',
+        [cfg.emailFieldId]: 'invalid-email',
+        [cfg.regFieldId]: 'FA22-BCS-002',
+      },
+    },
+    {
+      id: 'rec-3',
+      formId: form.id,
+      status: 'Verified' as const,
+      submittedAt: '2026-05-01T10:10:00.000Z',
+      syncState: 'Synced' as const,
+      data: {
+        [cfg.nameFieldId]: 'SARA ALI',
+        [cfg.emailFieldId]: 'sara2@university.edu',
+        [cfg.regFieldId]: 'FA22-BCS-003',
+      },
+    },
+  ];
+
+  const audit = auditParticipantsForCertificates({ records: sampleRecords, config: cfg });
+  assert.equal(audit.total, 3);
+  assert.equal(audit.verifiedCount, 2);
+  assert.equal(audit.sentCount, 1);
+  assert.equal(audit.pendingCount, 2);
+  assert.equal(audit.validEmailCount, 2);
+  assert.equal(audit.missingEmailCount, 1);
+  assert.equal(audit.duplicateNameCount, 1);
+  assert.equal(audit.inconsistentCaseCount, 3);
+  assert.equal(audit.longestName?.name, 'muhammad hamza tariq qureshi');
+  assert.equal(audit.shortestName?.name, 'SARA ALI');
+
+  const csv = buildCertificateIssuanceRegisterCsv({
+    form,
+    records: sampleRecords,
+    config: cfg,
+    settings: demo.settings,
+    origin: 'https://portal.example.edu',
+  });
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 4);
+  assert.match(lines[0], /"Certificate ID"/);
+  assert.match(lines[1], /"Muhammad Hamza Tariq Qureshi"/);
+  assert.match(lines[1], /"Sent"/);
+  assert.match(lines[2], /"Sara Ali"/);
+  assert.match(lines[1], /https:\/\/portal\.example\.edu\//);
+});
+

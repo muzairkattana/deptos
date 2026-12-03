@@ -47,6 +47,20 @@ export type CertificateFieldKey =
   | 'dateIssued'
   | 'certificateId';
 
+export type CertificateFontFamily =
+  | '"Cormorant Garamond", Georgia, serif'
+  | '"Playfair Display", Georgia, serif'
+  | '"Great Vibes", cursive'
+  | '"Cinzel", Georgia, serif'
+  | 'Georgia, serif'
+  | '"Plus Jakarta Sans", sans-serif'
+  | '"DM Sans", sans-serif'
+  | '"JetBrains Mono", monospace';
+
+export type CertificateTextTransform = 'original' | 'title' | 'upper' | 'lower';
+
+export type CertificateFileNamePattern = 'name' | 'reg_name' | 'index_name' | 'name_certid';
+
 export interface CertificateDetectedNameSlot {
   x: number;
   y: number;
@@ -72,16 +86,46 @@ export interface CertificateFieldLayout {
   maxWidth: number;
   /** Base font size in px on 1600px reference canvas */
   fontSize: number;
-  fontFamily:
-    | '"Cormorant Garamond", Georgia, serif'
-    | '"Cinzel", Georgia, serif'
-    | 'Georgia, serif'
-    | '"Plus Jakarta Sans", sans-serif'
-    | '"DM Sans", sans-serif'
-    | '"JetBrains Mono", monospace';
+  fontFamily: CertificateFontFamily;
   fontWeight: '400' | '600' | '700' | '800';
   color: string;
   align: 'left' | 'center' | 'right';
+  italic?: boolean;
+  textTransform?: CertificateTextTransform;
+  letterSpacing?: number;
+  prefix?: string;
+  suffix?: string;
+}
+
+export interface CertificateCustomLayer {
+  id: string;
+  label: string;
+  sourceType: 'formField' | 'staticText';
+  formFieldId?: string;
+  staticText?: string;
+  enabled: boolean;
+  x: number;
+  y: number;
+  maxWidth: number;
+  fontSize: number;
+  fontFamily: CertificateFontFamily;
+  fontWeight: '400' | '600' | '700' | '800';
+  color: string;
+  align: 'left' | 'center' | 'right';
+  italic?: boolean;
+  textTransform?: CertificateTextTransform;
+  letterSpacing?: number;
+  prefix?: string;
+  suffix?: string;
+}
+
+export interface CertificateMediaOverlay {
+  enabled: boolean;
+  x: number;
+  y: number;
+  /** Width as percentage of canvas width (6-32) */
+  widthPct: number;
+  opacity?: number;
 }
 
 export interface CertificateConfig {
@@ -95,6 +139,11 @@ export interface CertificateConfig {
   detectedNameSlot?: CertificateDetectedNameSlot;
   autoMatchTextColor?: boolean;
   detectedPrimaryTextColor?: string;
+  detectedInkPalette?: string[];
+  fileNamePattern?: CertificateFileNamePattern;
+  customLayers?: CertificateCustomLayer[];
+  stampOverlay?: CertificateMediaOverlay;
+  signatureOverlay?: CertificateMediaOverlay;
   nameFieldId: string;
   regFieldId: string;
   emailFieldId: string;

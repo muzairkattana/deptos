@@ -1973,12 +1973,14 @@ export const FormsView: React.FC<FormsViewProps> = ({
           {!restrictedCreatorMode && launchTab === 'certificates' && (
             <CertificateStudio
               form={activeForm}
+              allForms={forms}
               records={records}
               settings={settings}
               readOnly={readOnly}
               onUpdateConfig={(certificateConfig) =>
                 onUpdateForm({ ...activeForm, certificateConfig })
               }
+              onUpdateRecord={onUpdateRecord}
               onToast={onToast}
             />
           )}

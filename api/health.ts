@@ -6,9 +6,17 @@ interface VercelResponse extends ServerResponse {
 }
 
 export default function handler(_req: IncomingMessage, res: VercelResponse) {
+  const rawApiKey = String(process.env.BREVO_API_KEY || '').trim();
+  const hasRestKey = Boolean(rawApiKey && !/^xsmtpsib-/i.test(rawApiKey));
+  const hasSmtpKey = Boolean(
+    process.env.BREVO_SMTP_USER?.trim() &&
+      (process.env.BREVO_SMTP_KEY?.trim() || /^xsmtpsib-/i.test(rawApiKey))
+  );
   const payload = {
     ok: true,
-    hasBrevoKey: Boolean(process.env.BREVO_API_KEY?.trim()),
+    hasBrevoKey: hasRestKey,
+    hasSmtpConfig: hasSmtpKey,
+    hasInboundWebhookSecret: Boolean(process.env.INBOUND_WEBHOOK_SECRET?.trim()),
     hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()),
     hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || process.env.API_KEY)?.trim()),
   };

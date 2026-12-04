@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   Image as ImageIcon,
+  Inbox,
   Info,
   Link2,
   List,
@@ -63,6 +64,20 @@ import {
   sendBrevoSingleEmail,
   type BrevoStatusResponse,
 } from '../services/brevoClient';
+import {
+  appendFormReferenceToSubject,
+  buildFormQueryPortalUrl,
+  type FormEmailThread,
+} from '../utils/formEmailInbox';
+import {
+  deleteFormEmailThreadFromCloud,
+  loadLocalFormEmails,
+  saveFormEmailThreadToCloud,
+  saveLocalFormEmails,
+  subscribeToFormEmails,
+  updateFormEmailThreadInCloud,
+} from '../services/formEmailSync';
+import { FormEmailInboxPanel } from './FormEmailInboxPanel';
 
 export interface BulkEmailInitialScope {
   mode?: EmailAudienceMode;
@@ -213,6 +228,73 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [showTestEmailBox, setShowTestEmailBox] = useState(false);
   const [testRecipientEmail, setTestRecipientEmail] = useState('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
+  // Top-level studio mode: Broadcast Composer vs Per-Form Email History & Queries Inbox
+  const [hubView, setHubView] = useState<'compose' | 'inbox'>('compose');
+  const workspaceScopeId = settings.departmentId || 'primary';
+  const [formEmailThreads, setFormEmailThreads] = useState<FormEmailThread[]>(() =>
+    loadLocalFormEmails(workspaceScopeId)
+  );
+
+  const validFormIdSet = useMemo(() => new Set(forms.map((f) => f.id)), [forms]);
+
+  useEffect(() => {
+    setFormEmailThreads(loadLocalFormEmails(workspaceScopeId));
+  }, [workspaceScopeId]);
+
+  useEffect(() => {
+    const unsub = subscribeToFormEmails(validFormIdSet, workspaceScopeId, (cloudThreads) => {
+      setFormEmailThreads((prevLocal) => {
+        const mergedMap = new Map<string, FormEmailThread>();
+        for (const t of prevLocal) mergedMap.set(t.id, t);
+        for (const t of cloudThreads) mergedMap.set(t.id, t);
+        const merged = Array.from(mergedMap.values()).sort((a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt)
+        );
+        saveLocalFormEmails(merged, workspaceScopeId);
+        return merged;
+      });
+    });
+    return () => unsub();
+  }, [validFormIdSet, workspaceScopeId]);
+
+  const upsertFormEmailThread = useCallback(
+    async (thread: FormEmailThread, isNew = false) => {
+      setFormEmailThreads((prev) => {
+        const next = [thread, ...prev.filter((t) => t.id !== thread.id)].sort((a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt)
+        );
+        saveLocalFormEmails(next, workspaceScopeId);
+        return next;
+      });
+      if (isNew) {
+        await saveFormEmailThreadToCloud(thread);
+      } else {
+        const updated = await updateFormEmailThreadInCloud(thread);
+        if (!updated) {
+          await saveFormEmailThreadToCloud(thread);
+        }
+      }
+    },
+    [workspaceScopeId]
+  );
+
+  const deleteFormEmailThread = useCallback(
+    async (threadId: string) => {
+      setFormEmailThreads((prev) => {
+        const next = prev.filter((t) => t.id !== threadId);
+        saveLocalFormEmails(next, workspaceScopeId);
+        return next;
+      });
+      await deleteFormEmailThreadFromCloud(threadId);
+    },
+    [workspaceScopeId]
+  );
+
+  const openQueryCount = useMemo(
+    () => formEmailThreads.filter((t) => t.direction === 'inbound' && t.status !== 'resolved').length,
+    [formEmailThreads]
+  );
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
@@ -492,6 +574,15 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
       const targetForm = params.recipient.form || activeForm;
       const isDelivery = params.forDelivery ?? true;
+      const queryPortalUrl = targetForm
+        ? buildFormQueryPortalUrl({
+            origin: origin || 'https://deptos-uetm.vercel.app',
+            formId: targetForm.id,
+            orgId: settings.departmentId,
+            studentName: isDelivery ? params.recipient.name : undefined,
+            studentEmail: isDelivery ? params.recipient.email : undefined,
+          })
+        : '';
       return buildBrandedEmailHtml({
         subject: params.resolvedSubject,
         bodyText: params.resolvedBody,
@@ -513,6 +604,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         replyToEmail,
         queryPhone,
         queryWhatsApp,
+        queryPortalUrl,
         origin,
         forDelivery: isDelivery,
         previewLogoDataUri: isDelivery ? undefined : previewLogoDataUri,
@@ -693,7 +785,9 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           if (pauseRequestedRef.current) break;
 
           const versions = chunk.map((recipient) => {
-            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const rawSub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const formRefId = recipient.formId || (audienceMode === 'specific_form' ? activeForm?.id : undefined);
+            const sub = formRefId ? appendFormReferenceToSubject(rawSub, formRefId) : rawSub;
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
             const html = buildRecipientEmailHtml({
@@ -806,7 +900,9 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               certAttached = true;
             }
 
-            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const rawSub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const formRefId = recipient.formId || (audienceMode === 'specific_form' ? activeForm?.id : undefined);
+            const sub = formRefId ? appendFormReferenceToSubject(rawSub, formRefId) : rawSub;
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
             const html = buildRecipientEmailHtml({
@@ -867,6 +963,41 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         failed: failedCount,
         mode: needsUniquePerRecipientAttachment ? 'Personalized Attachments' : 'High-Speed Batch',
       });
+
+      if (sentCount > 0) {
+        const logForm =
+          (audienceMode === 'specific_form' ? activeForm : targets[0]?.form) || activeForm;
+        const nowIso = new Date().toISOString();
+        const recipientSummary =
+          sentCount === 1
+            ? targets[0]?.email || 'participant'
+            : `${sentCount} recipients (${targets
+                .slice(0, 2)
+                .map((t) => t.email)
+                .join(', ')}${sentCount > 2 ? ', ...' : ''})`;
+        void upsertFormEmailThread(
+          {
+            id: `fmail-out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            formId: logForm?.id || 'general-portal',
+            formTitle: logForm?.title || settings.departmentName || 'General Broadcast',
+            workspaceId: workspaceScopeId,
+            direction: 'outbound',
+            source: 'email-hub',
+            status: 'sent',
+            senderName: senderObj.name,
+            senderEmail: senderObj.email || replyToEmail || 'portal@uetmardan.edu.pk',
+            recipientName: sentCount === 1 ? targets[0]?.name : `${sentCount} Participants`,
+            recipientEmail: recipientSummary,
+            subject: logForm ? appendFormReferenceToSubject(subject.trim(), logForm.id) : subject.trim(),
+            bodyText: bodyText.trim(),
+            recipientCount: sentCount,
+            replies: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          true
+        );
+      }
 
       if (sentCount > 0 && failedCount === 0) {
         onToast(`Sent ${sentCount} email${sentCount === 1 ? '' : 's'} successfully.`, 'success');
@@ -983,10 +1114,33 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       if (!res.ok) {
         onToast(res.error || 'Could not create email campaign.', 'error');
       } else {
+        const nowIso = new Date().toISOString();
+        void upsertFormEmailThread(
+          {
+            id: `fmail-out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            formId: activeForm?.id || 'general-portal',
+            formTitle: activeForm?.title || settings.departmentName || 'Email Campaign',
+            workspaceId: workspaceScopeId,
+            direction: 'outbound',
+            source: 'email-hub',
+            status: 'sent',
+            senderName: senderName.trim() || settings.departmentName,
+            senderEmail: senderEmail.trim() || brevoStatus.defaultSenderEmail || replyToEmail || '',
+            recipientName: `${selectedRecipients.length} Campaign Recipients`,
+            recipientEmail: `${selectedRecipients.length} recipients`,
+            subject: activeForm ? appendFormReferenceToSubject(subject.trim(), activeForm.id) : subject.trim(),
+            bodyText: bodyText.trim(),
+            recipientCount: selectedRecipients.length,
+            replies: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          true
+        );
         onToast(
           res.dispatchedNow
-            ? `Campaign #${res.campaignId} created and sent to ${selectedRecipients.length} recipients.`
-            : `Campaign #${res.campaignId} created${res.scheduledAt ? ` (scheduled for ${res.scheduledAt})` : ' as draft'} for ${selectedRecipients.length} recipients.`,
+            ? `Campaign sent to ${selectedRecipients.length} recipients.`
+            : `Campaign scheduled${res.scheduledAt ? ` for ${res.scheduledAt}` : ' as draft'} for ${selectedRecipients.length} recipients.`,
           'success'
         );
         setShowCampaignScheduler(false);
@@ -1176,9 +1330,68 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Mode Switcher: Broadcast Composer vs Per-Form Email History & Student Queries Inbox */}
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+            <button
+              type="button"
+              data-testid="email-hub-tab-compose"
+              onClick={() => setHubView('compose')}
+              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                hubView === 'compose'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              Compose &amp; Broadcast
+            </button>
+            <button
+              type="button"
+              data-testid="email-hub-tab-inbox"
+              onClick={() => setHubView('inbox')}
+              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                hubView === 'inbox'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Inbox className="w-3.5 h-3.5" />
+              Form Emails &amp; Queries
+              {openQueryCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold leading-none">
+                  {openQueryCount}
+                </span>
+              )}
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-500">
+            {hubView === 'inbox'
+              ? 'View emails & student queries organized by specific form and reply directly.'
+              : 'Outgoing emails automatically include an online query link and log to the selected form.'}
+          </span>
+        </div>
       </section>
 
-      {/* Main 2-Column Workspace: Left Audience Targeting | Right Composer & Preview */}
+      {hubView === 'inbox' ? (
+        <FormEmailInboxPanel
+          forms={forms}
+          settings={settings}
+          threads={formEmailThreads}
+          defaultFormId={audienceMode === 'specific_form' ? selectedFormId : 'ALL'}
+          senderName={senderName.trim() || settings.departmentName || 'Department Portal'}
+          senderEmail={senderEmail.trim() || brevoStatus?.defaultSenderEmail || ''}
+          replyToEmail={replyToEmail.trim()}
+          queryPhone={queryPhone.trim()}
+          queryWhatsApp={queryWhatsApp.trim()}
+          mailConnected={Boolean(brevoStatus?.configured)}
+          onUpsertThread={upsertFormEmailThread}
+          onDeleteThread={deleteFormEmailThread}
+          onToast={onToast}
+        />
+      ) : (
+      /* Main 2-Column Workspace: Left Audience Targeting | Right Composer & Preview */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN: AUDIENCE TARGETING */}
         <section className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
@@ -2147,6 +2360,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
         </section>
       </div>
+      )}
     </div>
   );
 };

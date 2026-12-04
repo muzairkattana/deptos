@@ -236,6 +236,8 @@ const loadSettingsView = () => import('./components/SettingsView').then((m) => (
 const loadExportSheet = () => import('./components/ExportSheet').then((m) => ({ default: m.ExportSheet }));
 const loadFileDataImporterModal = () =>
   import('./components/FileDataImporterModal').then((m) => ({ default: m.FileDataImporterModal }));
+const loadPublicQueryPortal = () =>
+  import('./components/PublicQueryPortal').then((m) => ({ default: m.PublicQueryPortal }));
 
 const UniversityAdminView = lazy(loadUniversityAdminView);
 const FormsView = lazy(loadFormsView);
@@ -246,6 +248,7 @@ const LogsView = lazy(loadLogsView);
 const SettingsView = lazy(loadSettingsView);
 const ExportSheet = lazy(loadExportSheet);
 const FileDataImporterModal = lazy(loadFileDataImporterModal);
+const PublicQueryPortal = lazy(loadPublicQueryPortal);
 
 const ViewLoadingFallback: React.FC = () => (
   <div className="rounded-2xl bg-white border border-slate-200 p-8 flex items-center justify-center gap-3 text-slate-600">
@@ -462,6 +465,22 @@ export default function App() {
     return vId
       ? { recordId: vId, code: params.get('code') || '', orgId: params.get('org') || undefined }
       : null;
+  });
+  const [queryParams] = useState<{
+    formId: string;
+    orgId?: string;
+    name?: string;
+    email?: string;
+  } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const qFormId = params.get('query');
+    if (!qFormId) return null;
+    return {
+      formId: qFormId,
+      orgId: params.get('org') || undefined,
+      name: params.get('name') || undefined,
+      email: params.get('email') || undefined,
+    };
   });
 
   const [publicResolved, setPublicResolved] = useState<{
@@ -4616,6 +4635,26 @@ export default function App() {
     );
   }
 
+  // === Public Student Query Desk (?query=<formId>&org=<wsId>) ===
+  if (queryParams) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+            <Loader2 className="w-6 h-6 animate-spin text-slate-500" />
+          </div>
+        }
+      >
+        <PublicQueryPortal
+          formId={queryParams.formId}
+          orgId={queryParams.orgId}
+          initialName={queryParams.name}
+          initialEmail={queryParams.email}
+        />
+      </Suspense>
+    );
+  }
+
   // === Public QR Verification Pass Screen (?verify=<recordId>&code=<code>&org=<wsId>) ===
   if (verifyParams) {
     const wsData = verifyResolved?.workspaceData;
@@ -5659,7 +5698,17 @@ export default function App() {
                   )}
                 </>
               )}
-              <footer className="pt-3 border-t border-slate-100">
+              <footer className="pt-3 border-t border-slate-100 space-y-2.5">
+                {publicForm && (
+                  <div className="text-center">
+                    <a
+                      href={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-primary)] hover:underline"
+                    >
+                      Have a question about this form? Submit a Query →
+                    </a>
+                  </div>
+                )}
                 <StudioCreditBadge
                   context={publicSubmitOutcome ? 'badge' : 'form'}
                   align="center"

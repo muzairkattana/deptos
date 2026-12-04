@@ -722,6 +722,10 @@ export function subscribeToLiveSubmissions(
         >;
         const channel = typeof rawData.__staffChannel === 'string' ? rawData.__staffChannel : '';
 
+        if (docSnap.id.startsWith('fmail-') || rawData.__emailChannel === 'form_email') {
+          continue;
+        }
+
         if (docSnap.id.startsWith('stfevt-') || channel === 'audit') {
           const actorRole =
             rawData.actorRole === 'admin' || isValidStaffRole(rawData.actorRole)

@@ -598,4 +598,49 @@ test('Phone and WhatsApp query contact helpers normalize numbers safely and rend
   assert.equal(/\bapi\b/i.test(html), false);
 });
 
+test('renders sanitized Submit Query Online link in email footer when queryPortalUrl is provided', () => {
+  const demo = createDemoWorkspaceData();
+  const sampleRecipient = {
+    id: 'r-query-portal-1',
+    sourceType: 'record' as const,
+    email: 'student@uetmardan.edu.pk',
+    name: 'Hina Khan',
+    regNo: '23MDBCS111',
+    formId: demo.forms[0].id,
+    formTitle: 'AI Workshop',
+    formCategory: 'Workshop',
+    status: 'Verified',
+    certificateId: 'CS-CERT-111',
+    verificationCode: 'CS-VER-111',
+    verificationUrl: 'https://deptos-uetm.vercel.app/?verify=r-query-portal-1',
+    formUrl: 'https://deptos-uetm.vercel.app/?form=ai',
+  };
+
+  const withQueryLink = buildBrandedEmailHtml({
+    subject: 'Workshop Schedule',
+    bodyText: 'Dear Hina,\n\nSee you tomorrow.',
+    settings: demo.settings,
+    recipient: sampleRecipient,
+    queryPortalUrl: 'https://deptos-uetm.vercel.app/?query=form-1&org=dept-cs',
+    origin: 'https://deptos-uetm.vercel.app',
+  });
+  assert.equal(
+    withQueryLink.includes('href="https://deptos-uetm.vercel.app/?query=form-1&amp;org=dept-cs"'),
+    true
+  );
+  assert.equal(withQueryLink.includes('Submit Query Online'), true);
+
+  const withUnsafeLink = buildBrandedEmailHtml({
+    subject: 'Workshop Schedule',
+    bodyText: 'Dear Hina,\n\nSee you tomorrow.',
+    settings: demo.settings,
+    recipient: sampleRecipient,
+    queryPortalUrl: 'javascript:alert(1)',
+    origin: 'https://deptos-uetm.vercel.app',
+  });
+  assert.equal(withUnsafeLink.includes('Submit Query Online'), false);
+  assert.equal(withUnsafeLink.includes('javascript:'), false);
+});
+
+
 

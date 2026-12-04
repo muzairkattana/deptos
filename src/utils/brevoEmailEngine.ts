@@ -1050,6 +1050,7 @@ export function buildBrandedEmailHtml(params: {
   replyToEmail?: string;
   queryPhone?: string;
   queryWhatsApp?: string;
+  queryPortalUrl?: string;
   preheaderText?: string;
   issuedDateLabel?: string;
   origin?: string;
@@ -1077,6 +1078,7 @@ export function buildBrandedEmailHtml(params: {
     replyToEmail,
     queryPhone,
     queryWhatsApp,
+    queryPortalUrl,
     preheaderText,
     issuedDateLabel,
     origin,
@@ -1106,6 +1108,7 @@ export function buildBrandedEmailHtml(params: {
     : '';
   const safeQueryWhatsApp = sanitizeEmailContactPhone(queryWhatsApp);
   const safeQueryWhatsAppUrl = buildEmailWhatsAppUrl(queryWhatsApp);
+  const safeQueryPortalUrl = sanitizePublicEmailUrl(queryPortalUrl);
 
   const uniMonogram = deriveUniversityMonogram(settings.universityName);
   const badgeCategory = (categoryLabel || subtitle || 'Official Communication').trim();
@@ -1457,6 +1460,11 @@ export function buildBrandedEmailHtml(params: {
                   if (safeQueryWhatsApp && safeQueryWhatsAppUrl) {
                     queryItems.push(
                       `WhatsApp: <a href="${escapeEmailHtml(safeQueryWhatsAppUrl)}" target="_blank" rel="noopener noreferrer" style="color:#15803D;text-decoration:none;font-weight:600;white-space:nowrap;">${escapeEmailHtml(safeQueryWhatsApp)}</a>`
+                    );
+                  }
+                  if (safeQueryPortalUrl) {
+                    queryItems.push(
+                      `<a href="${escapeEmailHtml(safeQueryPortalUrl)}" target="_blank" rel="noopener noreferrer" style="color:${escapeEmailHtml(accent)};text-decoration:underline;font-weight:700;white-space:nowrap;">Submit Query Online</a>`
                     );
                   }
                   if (queryItems.length === 0) return '';

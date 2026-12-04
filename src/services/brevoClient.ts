@@ -18,6 +18,9 @@ export interface BrevoSenderInfo {
 export interface BrevoStatusResponse {
   configured: boolean;
   connected: boolean;
+  transportMode?: 'api_and_smtp' | 'api' | 'smtp' | 'none';
+  smtpConfigured?: boolean;
+  apiConfigured?: boolean;
   accountEmail?: string;
   companyName?: string;
   planType?: string;
@@ -52,6 +55,9 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
     const normalized: BrevoStatusResponse = {
       configured: Boolean(data?.configured),
       connected: Boolean(data?.connected),
+      transportMode: data?.transportMode,
+      smtpConfigured: Boolean(data?.smtpConfigured),
+      apiConfigured: Boolean(data?.apiConfigured),
       accountEmail: data?.accountEmail,
       companyName: data?.companyName,
       planType: data?.planType,

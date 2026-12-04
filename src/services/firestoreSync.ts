@@ -98,6 +98,7 @@ import {
   isCertificateOwnedByForm,
   sanitizeCertificateConfigForCloud,
 } from '../utils/certificatePersistence';
+import { upsertImmutableCreatedAtDoc } from '../utils/firestoreWriteQueue';
 
 export interface CloudChatThreadDoc {
   id: string;
@@ -325,8 +326,8 @@ export async function publishPublicFormToFirestore(
     updatedAt: serverTimestamp(),
   };
 
-  if (form.openAt) mutableFields.openAt = truncateString(form.openAt, 64);
-  if (form.closeAt) mutableFields.closeAt = truncateString(form.closeAt, 64);
+  mutableFields.openAt = form.openAt ? truncateString(form.openAt, 64) : '';
+  mutableFields.closeAt = form.closeAt ? truncateString(form.closeAt, 64) : '';
   mutableFields.closedMessage = form.closedMessage
     ? truncateString(form.closedMessage, 400)
     : '';
@@ -369,17 +370,18 @@ export async function publishPublicFormToFirestore(
 
   try {
     const ref = doc(db, 'publicForms', formId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, mutableFields);
-    } else {
-      await setDoc(ref, {
-        formId,
-        ownerId: safeOwnerId,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
+    await upsertImmutableCreatedAtDoc({
+      docPath,
+      checkExists: async () => (await getDoc(ref)).exists(),
+      update: () => updateDoc(ref, mutableFields),
+      create: () =>
+        setDoc(ref, {
+          formId,
+          ownerId: safeOwnerId,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        }),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1048,20 +1050,21 @@ export async function saveAdminSubmissionToFirestore(
 
   try {
     const ref = doc(db, 'submissions', recordId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, mutableFields);
-    } else {
-      await setDoc(ref, {
-        recordId,
-        formId,
-        ownerId: safeOwnerId,
-        submittedAt: truncateString(record.submittedAt || new Date().toISOString(), 64),
-        source: record.source === 'public-link' ? 'public-link' : 'local',
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
+    await upsertImmutableCreatedAtDoc({
+      docPath,
+      checkExists: async () => (await getDoc(ref)).exists(),
+      update: () => updateDoc(ref, mutableFields),
+      create: () =>
+        setDoc(ref, {
+          recordId,
+          formId,
+          ownerId: safeOwnerId,
+          submittedAt: truncateString(record.submittedAt || new Date().toISOString(), 64),
+          source: record.source === 'public-link' ? 'public-link' : 'local',
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        }),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1150,17 +1153,18 @@ export async function saveContactToFirestore(
   };
   try {
     const ref = doc(db, 'contacts', contactId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, mutableFields);
-    } else {
-      await setDoc(ref, {
-        contactId,
-        ownerId: safeOwnerId,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
+    await upsertImmutableCreatedAtDoc({
+      docPath,
+      checkExists: async () => (await getDoc(ref)).exists(),
+      update: () => updateDoc(ref, mutableFields),
+      create: () =>
+        setDoc(ref, {
+          contactId,
+          ownerId: safeOwnerId,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        }),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1231,17 +1235,18 @@ export async function saveNoteToFirestore(note: DeptNote, ownerId: string): Prom
   }
   try {
     const ref = doc(db, 'notes', noteId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, mutableFields);
-    } else {
-      await setDoc(ref, {
-        noteId,
-        ownerId: safeOwnerId,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    }
+    await upsertImmutableCreatedAtDoc({
+      docPath,
+      checkExists: async () => (await getDoc(ref)).exists(),
+      update: () => updateDoc(ref, mutableFields),
+      create: () =>
+        setDoc(ref, {
+          noteId,
+          ownerId: safeOwnerId,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        }),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1370,20 +1375,22 @@ export async function saveWorkspaceConfigToFirestore(
 
   try {
     const ref = doc(db, 'workspaceConfig', safeConfigId);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        settings: cleanSettings,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        configId: safeConfigId,
-        ownerId: safeOwnerId,
-        settings: cleanSettings,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await upsertImmutableCreatedAtDoc({
+      docPath,
+      checkExists: async () => (await getDoc(ref)).exists(),
+      update: () =>
+        updateDoc(ref, {
+          settings: cleanSettings,
+          updatedAt: serverTimestamp(),
+        }),
+      create: () =>
+        setDoc(ref, {
+          configId: safeConfigId,
+          ownerId: safeOwnerId,
+          settings: cleanSettings,
+          updatedAt: serverTimestamp(),
+        }),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }

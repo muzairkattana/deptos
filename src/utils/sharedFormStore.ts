@@ -9,6 +9,7 @@ import {
   sanitizePublicSubmissionPayload,
   type PublicBrandingSnapshot,
 } from './formSync.ts';
+import { validateSeminarAccessPin } from './seminarCertificateClaim.ts';
 
 export interface StoredPublicFormEntry {
   workspaceId: string;
@@ -184,6 +185,7 @@ export class SharedFormStore {
     orgId?: string;
     data: unknown;
     attachments?: unknown;
+    accessPin?: string;
   }):
     | { ok: true; record: FormRecord; workspaceId: string; submissionCount: number }
     | { ok: false; status: number; error: string; fieldErrors?: Record<string, string> } {
@@ -207,7 +209,16 @@ export class SharedFormStore {
       return {
         ok: false,
         status: 409,
-        error: availability.reason || 'This form is currently not accepting responses.',
+        error: availability.message || availability.reason || 'This form is currently not accepting responses.',
+      };
+    }
+
+    const pinCheck = validateSeminarAccessPin(entry.form, input.accessPin);
+    if (!pinCheck.valid) {
+      return {
+        ok: false,
+        status: 403,
+        error: pinCheck.error || 'Invalid Seminar Hall PIN.',
       };
     }
 

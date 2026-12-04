@@ -131,6 +131,18 @@ export interface CertificateMediaOverlay {
 export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
+  /** Enables streamlined Seminar Certificate Claim mode (instant PDF+PNG auto-download + auto-email, no Verification Badge override) */
+  instantClaimMode?: boolean;
+  /** Auto-downloads personalized seminar certificate in PDF upon participant submission */
+  autoDownloadPdf?: boolean;
+  /** Auto-downloads personalized seminar certificate in PNG upon participant submission */
+  autoDownloadPng?: boolean;
+  /** Requires participants to enter the seminar hall PIN code before claiming their certificate */
+  requireAccessPin?: boolean;
+  /** Short 4-8 character seminar hall PIN displayed on projector/announced in hall */
+  accessPin?: string;
+  /** Displays live closing countdown timer on the public participant claim page */
+  showCountdownOnPublicForm?: boolean;
   /** Strictly binds this certificate template to a single form ID so it never leaks to other forms */
   ownerFormId?: string;
   templateDataUrl: string;

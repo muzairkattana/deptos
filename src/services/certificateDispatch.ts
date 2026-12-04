@@ -11,6 +11,7 @@ import {
   hasUploadedCertificateTemplate,
   MISSING_CERTIFICATE_TEMPLATE_ERROR,
   normalizeCertificateConfig,
+  type RenderedCertificateBundle,
 } from '../utils/certificateEngine';
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
 import { fetchBrevoStatus, sendBrevoSingleEmail } from './brevoClient';
@@ -71,8 +72,9 @@ export async function dispatchParticipantCertificate(params: {
   settings: DeptSettings;
   origin?: string;
   overrideEmail?: string;
+  preGeneratedBundle?: RenderedCertificateBundle;
 }): Promise<CertificateDispatchResult> {
-  const { form, record, settings, origin, overrideEmail } = params;
+  const { form, record, settings, origin, overrideEmail, preGeneratedBundle } = params;
   const config = normalizeCertificateConfig(
     form.certificateConfig || createDefaultCertificateConfig(form, settings)
   );
@@ -89,7 +91,7 @@ export async function dispatchParticipantCertificate(params: {
     extractRecordEmail(record)
   ).trim();
 
-  if (!hasUploadedCertificateTemplate(config, form.id)) {
+  if (!preGeneratedBundle && !hasUploadedCertificateTemplate(config, form.id)) {
     return {
       status: 'Failed',
       certificateId: getCertificateId(record, settings.refPrefix),
@@ -104,13 +106,15 @@ export async function dispatchParticipantCertificate(params: {
     Object.values(record.data)[0] ||
     'Participant';
 
-  const bundle = await generateCertificateBundle({
-    form,
-    record,
-    settings,
-    config,
-    origin,
-  });
+  const bundle =
+    preGeneratedBundle ||
+    (await generateCertificateBundle({
+      form,
+      record,
+      settings,
+      config,
+      origin,
+    }));
 
   if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
     return {

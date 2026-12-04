@@ -2083,6 +2083,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       orgId,
       data: req.body?.data,
       attachments: req.body?.attachments,
+      accessPin: typeof req.body?.accessPin === 'string' ? req.body.accessPin : undefined,
     });
     if (!result.ok) {
       return res.status(result.status).json({

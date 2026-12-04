@@ -8,10 +8,13 @@ import {
   CheckCircle2,
   ClipboardList,
   Copy,
+  Download,
   ExternalLink,
   Eye,
+  FileText,
   Link2,
   Lock,
+  Maximize2,
   Minus,
   PauseCircle,
   PlayCircle,
@@ -79,6 +82,16 @@ import { DynamicFormFieldInput } from './DynamicFormFieldInput';
 import { FormQuotaConfigPanel } from './FormQuotaConfigPanel';
 import { RecordDetailModal } from './RecordDetailModal';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import { QrProjectorModal } from './QrProjectorModal';
+import { SeminarClaimConfigPanel } from './SeminarClaimConfigPanel';
+import {
+  createSeminarCertificateFormTemplate,
+  isInstantCertificateClaimForm,
+} from '../utils/seminarCertificateClaim';
+import {
+  downloadSeminarQrPosterPdf,
+  downloadSeminarQrPosterPng,
+} from '../services/qrPosterExport';
 
 export type FormsLaunchTab =
   | 'preview'
@@ -164,10 +177,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
 
-  // Delete confirmation & Close Form dialog
+  // Delete confirmation, Projector QR Mode & Close Form dialog
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [closeDialogOpen, setCloseDialogOpen] = useState(false);
   const [closeMessageDraft, setCloseMessageDraft] = useState('');
+  const [projectorOpen, setProjectorOpen] = useState(false);
+  const [posterExporting, setPosterExporting] = useState<'png' | 'pdf' | null>(null);
 
   const launchCardRef = useRef<HTMLElement | null>(null);
   const liveRecordsRef = useRef<HTMLDivElement | null>(null);
@@ -358,6 +373,47 @@ export const FormsView: React.FC<FormsViewProps> = ({
     }, 80);
   };
 
+  const handleCreateSeminarCertForm = () => {
+    const seminarForm = createSeminarCertificateFormTemplate(settings);
+    onAddForm(seminarForm);
+    setLaunchTab('editor');
+    onToast(
+      'Created Seminar Certificate Claim Form — set your timer, upload your seminar certificate template, and project the QR code!',
+      'success'
+    );
+    setTimeout(() => {
+      launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const handleExportQrPoster = async (kind: 'png' | 'pdf') => {
+    if (!activeForm || !activeShareUrl) return;
+    setPosterExporting(kind);
+    try {
+      if (kind === 'png') {
+        await downloadSeminarQrPosterPng({
+          form: activeForm,
+          settings,
+          shareUrl: activeShareUrl,
+          includePin: true,
+        });
+        onToast('Downloaded printable QR Poster (PNG).', 'success');
+      } else {
+        await downloadSeminarQrPosterPdf({
+          form: activeForm,
+          settings,
+          shareUrl: activeShareUrl,
+          includePin: true,
+        });
+        onToast('Downloaded printable QR Poster (PDF).', 'success');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to export QR poster.', 'error');
+    } finally {
+      setPosterExporting(null);
+    }
+  };
+
   const handlePreviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeForm) return;
@@ -479,6 +535,16 @@ export const FormsView: React.FC<FormsViewProps> = ({
             </p>
           </div>
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+            <button
+              type="button"
+              data-testid="create-seminar-cert-form-btn"
+              disabled={readOnly}
+              onClick={handleCreateSeminarCertForm}
+              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Award className="w-4 h-4 shrink-0" />
+              Seminar Cert QR Form
+            </button>
             <button
               type="button"
               data-testid="create-manual-form-btn"
@@ -1028,6 +1094,44 @@ export const FormsView: React.FC<FormsViewProps> = ({
                         ? 'Copy Short Shareable Link'
                         : 'Copy Full Shareable Link'}
                   </button>
+
+                  {/* Fullscreen Projector QR Mode & Printable Poster Actions */}
+                  <button
+                    type="button"
+                    data-testid="open-projector-qr-btn"
+                    onClick={() => setProjectorOpen(true)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                    Projector QR Mode
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      data-testid="download-qr-poster-png-btn"
+                      disabled={posterExporting !== null}
+                      onClick={() => void handleExportQrPoster('png')}
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-[11.5px] font-semibold text-slate-700 inline-flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      {posterExporting === 'png' ? 'Saving…' : 'Poster PNG'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="download-qr-poster-pdf-btn"
+                      disabled={posterExporting !== null}
+                      onClick={() => void handleExportQrPoster('pdf')}
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)] text-[11.5px] font-semibold text-slate-700 inline-flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      {posterExporting === 'pdf' ? 'Saving…' : 'Poster PDF'}
+                    </button>
+                  </div>
+                  {isInstantCertificateClaimForm(activeForm) && (
+                    <p className="text-[11px] font-semibold text-[var(--brand-text-on-soft)] pt-0.5">
+                      Instant Seminar Certificate Mode Active · Auto PDF, PNG &amp; Email
+                    </p>
+                  )}
                 </div>
               </div>
               </div>
@@ -1596,6 +1700,24 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 </div>
               </div>
 
+              {/* Instant QR Seminar Certificate Claim Configuration & Timed Window Presets */}
+              <SeminarClaimConfigPanel
+                form={activeForm}
+                settings={settings}
+                readOnly={readOnly}
+                onUpdateForm={onUpdateForm}
+                onOpenCertificateStudio={() => setLaunchTab('certificates')}
+                onOpenProjectorQr={() => setProjectorOpen(true)}
+                onRequestCloseForm={() => {
+                  setCloseMessageDraft(
+                    activeForm.closedMessage?.trim() ||
+                      'The seminar certificate claim window has been closed. Certificates can no longer be generated or emailed for this session.'
+                  );
+                  setCloseDialogOpen(true);
+                }}
+                onToast={onToast}
+              />
+
               {/* Per-Department & Per-University First-Come-First-Served Seat Quotas */}
               <FormQuotaConfigPanel
                 form={activeForm}
@@ -2128,6 +2250,20 @@ export const FormsView: React.FC<FormsViewProps> = ({
         onUpdateRecord={onUpdateRecord}
         onToast={onToast}
       />
+
+      {activeForm && (
+        <QrProjectorModal
+          open={projectorOpen}
+          form={activeForm}
+          settings={settings}
+          shareUrl={activeShareUrl}
+          claimedCount={activeFormRecords.length}
+          readOnly={readOnly}
+          onUpdateForm={onUpdateForm}
+          onClose={() => setProjectorOpen(false)}
+          onToast={onToast}
+        />
+      )}
 
       {closeDialogOpen && activeForm && (
         <div

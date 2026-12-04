@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Copy,
   Crosshair,
   Download,
   Eye,
@@ -65,6 +64,7 @@ import {
   downloadCertificateIssuanceRegisterCsv,
   downloadCertificatePdf,
   downloadCertificatePng,
+  encodeCertificateSourceForCloud,
   evaluateNamePlacementClearanceFromPixels,
   findCertificateLayerAtPoint,
   hasUploadedCertificateTemplate,
@@ -75,6 +75,7 @@ import {
   snapCertificateCoordinate,
   type NamePlacementClearance,
 } from '../utils/certificateEngine';
+import { bindCertificateConfigToForm } from '../utils/certificatePersistence';
 import { rgbToHex } from '../utils/brandingEngine';
 import { extractRecordEmail } from '../utils/deptLogic';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
@@ -83,11 +84,15 @@ import { CertificateGalleryPreview } from './CertificateGalleryPreview';
 
 interface CertificateStudioProps {
   form: DeptForm;
-  allForms?: DeptForm[];
   records: FormRecord[];
   settings: DeptSettings;
   readOnly?: boolean;
-  onUpdateConfig: (config: CertificateConfig) => void;
+  onUpdateConfig: (config: CertificateConfig, targetFormId?: string) => void;
+  onPersistCertificateOnline?: (
+    formId: string,
+    config: CertificateConfig,
+    action: 'save' | 'remove'
+  ) => Promise<boolean>;
   onUpdateRecord?: (record: FormRecord) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
@@ -137,23 +142,24 @@ interface CachedSampleBuffer {
 
 export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   form,
-  allForms = [],
   records,
   settings,
   readOnly = false,
   onUpdateConfig,
+  onPersistCertificateOnline,
   onUpdateRecord,
   onToast,
 }) => {
-  const config = useMemo(
-    () =>
-      normalizeCertificateConfig(
-        form.certificateConfig || createDefaultCertificateConfig(form, settings)
-      ),
-    [form, settings]
-  );
+  const config = useMemo(() => {
+    const raw = form.certificateConfig;
+    const ownedRaw =
+      raw && (!raw.ownerFormId || raw.ownerFormId === form.id)
+        ? raw
+        : createDefaultCertificateConfig(form, settings);
+    return normalizeCertificateConfig(ownedRaw);
+  }, [form, settings]);
 
-  const hasTemplate = hasUploadedCertificateTemplate(config);
+  const hasTemplate = hasUploadedCertificateTemplate(config, form.id);
 
   const formRecords = useMemo(
     () => records.filter((r) => r.formId === form.id),
@@ -162,15 +168,6 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   const verifiedFormRecords = useMemo(
     () => formRecords.filter((r) => r.status === 'Verified'),
     [formRecords]
-  );
-
-  // Other forms in the workspace that already have an uploaded certificate template (for 1-click reuse)
-  const reusableTemplateForms = useMemo(
-    () =>
-      allForms.filter(
-        (f) => f.id !== form.id && hasUploadedCertificateTemplate(f.certificateConfig)
-      ),
-    [allForms, form.id]
   );
 
   const [selectedLayerId, setSelectedLayerId] = useState<string>('participantName');
@@ -184,7 +181,13 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
   const [snapXGuidePct, setSnapXGuidePct] = useState<number | null>(null);
   const [isDragOverDropzone, setIsDragOverDropzone] = useState(false);
   const [analyzingTemplate, setAnalyzingTemplate] = useState(false);
+  const [onlineSyncStatus, setOnlineSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
+    () => (hasTemplate ? 'saved' : 'idle')
+  );
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const activeFormIdRef = useRef<string>(form.id);
+  const layoutSyncTimerRef = useRef<number | null>(null);
+  activeFormIdRef.current = form.id;
   const [downloadingFormat, setDownloadingFormat] = useState<'png' | 'pdf' | null>(null);
   const [bulkScope, setBulkScope] = useState<'all' | 'verified'>('all');
   const [bulkExporting, setBulkExporting] = useState<'pdf' | 'pdf-zip' | 'png-zip' | 'csv' | null>(
@@ -241,35 +244,79 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     setUndoStack([]);
     setRedoStack([]);
     setEyedropperActive(false);
+    setSampleBuffer(null);
     setNewLayerFieldId(form.fields[0]?.id || '');
+    setOnlineSyncStatus(hasUploadedCertificateTemplate(form.certificateConfig, form.id) ? 'saved' : 'idle');
+    return () => {
+      if (layoutSyncTimerRef.current !== null) {
+        window.clearTimeout(layoutSyncTimerRef.current);
+        layoutSyncTimerRef.current = null;
+      }
+    };
   }, [form.id]);
 
+  const scheduleOnlineLayoutSync = useCallback(
+    (targetFormId: string, nextConfig: CertificateConfig, immediate = false) => {
+      if (!onPersistCertificateOnline) return;
+      if (!hasUploadedCertificateTemplate(nextConfig, targetFormId)) return;
+      if (layoutSyncTimerRef.current !== null) {
+        window.clearTimeout(layoutSyncTimerRef.current);
+        layoutSyncTimerRef.current = null;
+      }
+      const runSave = async () => {
+        if (activeFormIdRef.current === targetFormId) {
+          setOnlineSyncStatus('saving');
+        }
+        const ok = await onPersistCertificateOnline(targetFormId, nextConfig, 'save');
+        if (activeFormIdRef.current === targetFormId) {
+          setOnlineSyncStatus(ok ? 'saved' : 'error');
+        }
+      };
+      if (immediate) {
+        void runSave();
+      } else {
+        if (activeFormIdRef.current === targetFormId) {
+          setOnlineSyncStatus('saving');
+        }
+        layoutSyncTimerRef.current = window.setTimeout(() => {
+          layoutSyncTimerRef.current = null;
+          void runSave();
+        }, 650);
+      }
+    },
+    [onPersistCertificateOnline]
+  );
+
   const commitConfigChange = useCallback(
-    (next: CertificateConfig, recordHistory = true) => {
+    (next: CertificateConfig, recordHistory = true, immediateOnlineSync = false) => {
+      const boundNext = bindCertificateConfigToForm(next, form.id);
       if (recordHistory) {
         setUndoStack((prev) => [...prev.slice(-24), config]);
         setRedoStack([]);
       }
-      onUpdateConfig(next);
+      onUpdateConfig(boundNext, form.id);
+      scheduleOnlineLayoutSync(form.id, boundNext, immediateOnlineSync);
     },
-    [config, onUpdateConfig]
+    [config, form.id, onUpdateConfig, scheduleOnlineLayoutSync]
   );
 
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0 || readOnly) return;
-    const previous = undoStack[undoStack.length - 1];
+    const previous = bindCertificateConfigToForm(undoStack[undoStack.length - 1], form.id);
     setUndoStack((prev) => prev.slice(0, -1));
     setRedoStack((prev) => [...prev.slice(-24), config]);
-    onUpdateConfig(previous);
-  }, [undoStack, readOnly, config, onUpdateConfig]);
+    onUpdateConfig(previous, form.id);
+    scheduleOnlineLayoutSync(form.id, previous, false);
+  }, [undoStack, readOnly, config, form.id, onUpdateConfig, scheduleOnlineLayoutSync]);
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0 || readOnly) return;
-    const next = redoStack[redoStack.length - 1];
+    const next = bindCertificateConfigToForm(redoStack[redoStack.length - 1], form.id);
     setRedoStack((prev) => prev.slice(0, -1));
     setUndoStack((prev) => [...prev.slice(-24), config]);
-    onUpdateConfig(next);
-  }, [redoStack, readOnly, config, onUpdateConfig]);
+    onUpdateConfig(next, form.id);
+    scheduleOnlineLayoutSync(form.id, next, false);
+  }, [redoStack, readOnly, config, form.id, onUpdateConfig, scheduleOnlineLayoutSync]);
 
   const activePreviewRecord = useMemo<FormRecord>(() => {
     const existing = formRecords[previewIndex];
@@ -512,7 +559,13 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
       return;
     }
 
+    // Lock the upload strictly to THIS form so switching forms mid-upload can never leak it
+    const targetFormId = form.id;
+    const targetFormTitle = form.title;
+    const baseConfig = config;
+
     setAnalyzingTemplate(true);
+    setOnlineSyncStatus('saving');
     try {
       let finalDataUrl = '';
 
@@ -534,29 +587,8 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
           el.src = rawDataUrl;
         });
 
-        const naturalW = img.naturalWidth || img.width;
-        const naturalH = img.naturalHeight || img.height;
-        const maxEdge = 1800;
-        const scale = Math.min(1, maxEdge / Math.max(naturalW, naturalH));
-        const targetW = Math.max(320, Math.round(naturalW * scale));
-        const targetH = Math.max(320, Math.round(naturalH * scale));
-
-        const comp = document.createElement('canvas');
-        comp.width = targetW;
-        comp.height = targetH;
-        const cctx = comp.getContext('2d');
-        finalDataUrl = rawDataUrl;
-        if (cctx) {
-          cctx.fillStyle = '#FFFFFF';
-          cctx.fillRect(0, 0, targetW, targetH);
-          cctx.drawImage(img, 0, 0, targetW, targetH);
-          const isPng = file.type === 'image/png';
-          const pngAttempt = isPng
-            ? comp.toDataURL('image/png')
-            : comp.toDataURL('image/jpeg', 0.92);
-          finalDataUrl =
-            pngAttempt.length > 1_400_000 ? comp.toDataURL('image/jpeg', 0.88) : pngAttempt;
-        }
+        const encoded = encodeCertificateSourceForCloud(img, file.type || 'image/jpeg');
+        finalDataUrl = encoded.dataUrl;
       }
 
       const analysis = await analyzeUploadedCertificateTemplate(
@@ -564,27 +596,43 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
         DEFAULT_CERT_PRIMARY_TEXT_COLOR
       );
 
-      setSampleBuffer({
-        src: finalDataUrl,
-        width: analysis.sampleWidth,
-        height: analysis.sampleHeight,
-        rgba: analysis.sampledRgba,
-        naturalWidth: analysis.width,
-        naturalHeight: analysis.height,
-      });
+      const updatedConfig = bindCertificateConfigToForm(
+        applyDetectedTemplateToConfig(baseConfig, {
+          ownerFormId: targetFormId,
+          templateDataUrl: finalDataUrl,
+          templateFileName: file.name,
+          width: analysis.width,
+          height: analysis.height,
+          primaryInkColor: analysis.primaryInkColor,
+          inkPalette: analysis.inkPalette,
+          nameSlot: analysis.nameSlot,
+        }),
+        targetFormId
+      );
 
-      const updatedConfig = applyDetectedTemplateToConfig(config, {
-        templateDataUrl: finalDataUrl,
-        templateFileName: file.name,
-        width: analysis.width,
-        height: analysis.height,
-        primaryInkColor: analysis.primaryInkColor,
-        inkPalette: analysis.inkPalette,
-        nameSlot: analysis.nameSlot,
-      });
+      if (activeFormIdRef.current === targetFormId) {
+        setSampleBuffer({
+          src: finalDataUrl,
+          width: analysis.sampleWidth,
+          height: analysis.sampleHeight,
+          rgba: analysis.sampledRgba,
+          naturalWidth: analysis.width,
+          naturalHeight: analysis.height,
+        });
+        setSelectedLayerId('participantName');
+        setUndoStack((prev) => [...prev.slice(-24), baseConfig]);
+        setRedoStack([]);
+      }
 
-      setSelectedLayerId('participantName');
-      commitConfigChange(updatedConfig);
+      onUpdateConfig(updatedConfig, targetFormId);
+
+      let savedOnline = false;
+      if (onPersistCertificateOnline) {
+        savedOnline = await onPersistCertificateOnline(targetFormId, updatedConfig, 'save');
+      }
+      if (activeFormIdRef.current === targetFormId) {
+        setOnlineSyncStatus(savedOnline ? 'saved' : 'error');
+      }
 
       const methodSummary =
         analysis.nameSlot.method === 'underline'
@@ -593,10 +641,15 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
             ? 'detected blank name area'
             : 'centered canvas area';
       onToast(
-        `Certificate saved for "${form.title}" — ${methodSummary} & extracted ${analysis.inkPalette.length} matching ink tone(s).`,
+        savedOnline
+          ? `Certificate saved online exclusively for "${targetFormTitle}" — ${methodSummary}.`
+          : `Certificate saved locally for "${targetFormTitle}" — ${methodSummary}.`,
         'success'
       );
     } catch (err) {
+      if (activeFormIdRef.current === targetFormId) {
+        setOnlineSyncStatus('error');
+      }
       onToast(
         err instanceof Error ? err.message : 'Failed to process certificate file.',
         'error'
@@ -604,31 +657,6 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     } finally {
       setAnalyzingTemplate(false);
     }
-  };
-
-  const handleReuseTemplateFromForm = (sourceForm: DeptForm) => {
-    if (readOnly || !sourceForm.certificateConfig?.templateDataUrl) return;
-    const src = normalizeCertificateConfig(sourceForm.certificateConfig);
-    const cloned: CertificateConfig = normalizeCertificateConfig({
-      ...config,
-      enabled: true,
-      templateDataUrl: src.templateDataUrl,
-      templateFileName: src.templateFileName || `${sourceForm.title} Template`,
-      templateWidth: src.templateWidth,
-      templateHeight: src.templateHeight,
-      uploadedAt: new Date().toISOString(),
-      detectedNameSlot: src.detectedNameSlot,
-      autoMatchTextColor: src.autoMatchTextColor,
-      detectedPrimaryTextColor: src.detectedPrimaryTextColor,
-      detectedInkPalette: src.detectedInkPalette,
-      fileNamePattern: src.fileNamePattern,
-      fields: src.fields.map((f) => ({ ...f })),
-      stampOverlay: src.stampOverlay ? { ...src.stampOverlay } : undefined,
-      signatureOverlay: src.signatureOverlay ? { ...src.signatureOverlay } : undefined,
-    });
-    setSelectedLayerId('participantName');
-    commitConfigChange(cloned);
-    onToast(`Copied calibrated certificate template from "${sourceForm.title}".`, 'success');
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -682,7 +710,12 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     setSampleBuffer(null);
     setUndoStack([]);
     setRedoStack([]);
-    onUpdateConfig(removeCertificateTemplateFromConfig(config));
+    setOnlineSyncStatus('idle');
+    const removed = removeCertificateTemplateFromConfig(config, form.id);
+    onUpdateConfig(removed, form.id);
+    if (onPersistCertificateOnline) {
+      void onPersistCertificateOnline(form.id, removed, 'remove');
+    }
     onToast(`Removed certificate template from "${form.title}".`, 'info');
   };
 
@@ -1192,45 +1225,6 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
           </p>
         </div>
 
-        {/* 1-Click Reuse Template from Another Form */}
-        {reusableTemplateForms.length > 0 && !readOnly && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Copy className="w-4 h-4 text-[var(--brand-primary)]" />
-                <h4 className="text-xs font-bold text-slate-900">
-                  Or Reuse an Already Calibrated Template
-                </h4>
-              </div>
-              <span className="text-[11px] text-slate-500">
-                {reusableTemplateForms.length} saved in workspace
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {reusableTemplateForms.slice(0, 6).map((srcForm) => (
-                <button
-                  key={srcForm.id}
-                  type="button"
-                  onClick={() => handleReuseTemplateFromForm(srcForm)}
-                  className="rounded-xl border border-slate-200 hover:border-[var(--brand-primary)] bg-slate-50/60 hover:bg-[var(--brand-soft-bg)]/40 p-2.5 flex items-center gap-3 text-left transition-colors"
-                >
-                  <img
-                    src={srcForm.certificateConfig?.templateDataUrl}
-                    alt={`${srcForm.title} certificate template`}
-                    className="w-14 h-10 object-cover rounded-lg border border-slate-200 bg-white shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-900 truncate">{srcForm.title}</p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {srcForm.certificateConfig?.templateFileName || 'Calibrated template'}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="flex items-center gap-2 text-slate-900 font-semibold text-xs">
@@ -1296,10 +1290,33 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
             <h3 className="text-sm font-bold text-slate-900 truncate">
               {config.templateFileName || 'Saved Certificate Template'}
             </h3>
-            <span className="text-[11px] font-medium text-emerald-700 inline-flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Saved for this form
-            </span>
+            {onlineSyncStatus === 'saving' ? (
+              <span
+                data-testid="certificate-online-status"
+                className="text-[11px] font-medium text-sky-700 inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                Saving online…
+              </span>
+            ) : onlineSyncStatus === 'error' ? (
+              <button
+                type="button"
+                data-testid="certificate-online-status"
+                onClick={() => scheduleOnlineLayoutSync(form.id, config, true)}
+                className="text-[11px] font-medium text-amber-700 hover:text-amber-800 inline-flex items-center gap-1 underline underline-offset-2"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Saved locally · Retry online sync
+              </button>
+            ) : (
+              <span
+                data-testid="certificate-online-status"
+                className="text-[11px] font-medium text-emerald-700 inline-flex items-center gap-1"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Saved online · Private to this form
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
             {config.templateWidth && config.templateHeight

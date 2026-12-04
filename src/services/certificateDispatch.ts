@@ -1,5 +1,9 @@
 import type { DeptForm, DeptSettings, FormRecord } from '../types';
-import { encodeUtf8ToBase64Url, extractRecordEmail } from '../utils/deptLogic';
+import {
+  encodeUtf8ToBase64Url,
+  extractRecordEmail,
+  getRecordVerificationCode,
+} from '../utils/deptLogic';
 import {
   createDefaultCertificateConfig,
   generateCertificateBundle,
@@ -11,6 +15,7 @@ import {
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
 import { fetchBrevoStatus, sendBrevoSingleEmail } from './brevoClient';
 import {
+  buildBrandedEmailHtml,
   estimateBase64DecodedBytes,
   sanitizeBrevoTags,
   type BrevoAttachmentInput,
@@ -18,15 +23,6 @@ import {
 
 function sanitizeHeader(v: string): string {
   return String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
-}
-
-function escapeHtml(text: string): string {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function wrapB64(b64: string, width = 76): string {
@@ -93,7 +89,7 @@ export async function dispatchParticipantCertificate(params: {
     extractRecordEmail(record)
   ).trim();
 
-  if (!hasUploadedCertificateTemplate(config)) {
+  if (!hasUploadedCertificateTemplate(config, form.id)) {
     return {
       status: 'Failed',
       certificateId: getCertificateId(record, settings.refPrefix),
@@ -149,26 +145,43 @@ export async function dispatchParticipantCertificate(params: {
   );
 
   const pngBase64 = bundle.pngDataUrl.replace(/^data:image\/\w+;base64,/, '');
-  const accent = settings.accentColor || '#2563EB';
-  const htmlBody = `<!doctype html>
-<html>
-  <body style="margin:0;padding:24px;background:#F8FAFC;font-family:Arial,Helvetica,sans-serif;color:#0F172A;">
-    <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;overflow:hidden;">
-      <div style="background:${escapeHtml(accent)};padding:20px 24px;color:#FFFFFF;">
-        <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;opacity:0.9;">${escapeHtml(settings.universityName)}</div>
-        <div style="font-size:20px;font-weight:700;margin-top:4px;">${escapeHtml(settings.departmentName)}</div>
-        <div style="font-size:13px;margin-top:4px;opacity:0.95;">Official Digital Certificate</div>
-      </div>
-      <div style="padding:24px;font-size:14px;line-height:1.6;color:#1E293B;white-space:pre-line;">
-        ${escapeHtml(bodyText)}
-        <div style="margin-top:18px;padding:12px 14px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;font-size:12px;color:#475569;">
-          Certificate ID: <strong style="font-family:monospace;color:#0F172A;">${escapeHtml(bundle.certificateId)}</strong><br/>
-          Verify online: <a href="${escapeHtml(bundle.verificationUrl)}" style="color:${escapeHtml(accent)};">${escapeHtml(bundle.verificationUrl)}</a>
-        </div>
-      </div>
-    </div>
-  </body>
-</html>`;
+  const regNo =
+    (config.regFieldId ? String(record.data[config.regFieldId] || '').trim() : '') ||
+    String(record.data.regNo || record.data.rollNo || '').trim();
+  const verificationCode = getRecordVerificationCode(record, settings.refPrefix);
+
+  const htmlBody = buildBrandedEmailHtml({
+    subject,
+    bodyText,
+    settings,
+    recipient: {
+      id: record.id,
+      sourceType: 'record',
+      email: recipientEmail,
+      name: participantName,
+      regNo,
+      formId: form.id,
+      formTitle: form.title,
+      formCategory: form.category || 'General',
+      status: record.status,
+      certificateId: bundle.certificateId,
+      verificationCode,
+      verificationUrl: bundle.verificationUrl,
+      formUrl: '',
+      record,
+      form,
+    },
+    ctaLabel: 'Verify Certificate Online',
+    ctaUrl: bundle.verificationUrl,
+    includeVerificationBox: true,
+    includeSummaryCard: true,
+    categoryLabel: 'Official Digital Certificate',
+    layoutStyle: 'executive',
+    eventVenue: form.venue,
+    eventDeadline: form.deadline,
+    hasCertificateAttachment: true,
+    attachmentNames: [`${bundle.fileNameBase}.pdf`],
+  });
 
   // Channel 0: Brevo Server Email API (best for reliable high-volume certificate delivery)
   try {

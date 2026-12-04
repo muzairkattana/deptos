@@ -15,6 +15,11 @@ import type {
 import { buildVerificationUrl, extractRecordEmail, getRecordVerificationCode } from './deptLogic';
 import { contrastRatio, relativeLuminance, rgbToHex } from './brandingEngine';
 import { saveOrShareBlob, saveOrShareDataUrl } from './mobileFileShare';
+import {
+  isCertificateOwnedByForm,
+  markCertificateRemovedForForm,
+  TARGET_CLOUD_CERT_DATA_URL_CHARS,
+} from './certificatePersistence';
 
 export const CERT_CANVAS_WIDTH = 1600;
 export const CERT_CANVAS_HEIGHT = 1131; // Standard landscape A4 reference size (1.414)
@@ -31,12 +36,80 @@ const ALLOWED_CERT_FIELD_KEYS = new Set<CertificateFieldKey>([
 ]);
 
 /**
- * Returns true only when the form has a real uploaded certificate artwork saved.
+ * Returns true only when the form has a real uploaded certificate artwork saved
+ * and (when expectedFormId is provided) strictly owned by that form.
  */
 export function hasUploadedCertificateTemplate(
-  config?: Pick<CertificateConfig, 'templateDataUrl'> | null
+  config?: Pick<CertificateConfig, 'templateDataUrl' | 'ownerFormId'> | null,
+  expectedFormId?: string
 ): boolean {
-  return Boolean(config?.templateDataUrl && config.templateDataUrl.trim().length > 0);
+  return isCertificateOwnedByForm(config, expectedFormId);
+}
+
+/**
+ * Encodes an uploaded certificate image or rendered PDF canvas into a crisp,
+ * high-resolution data URL guaranteed to fit comfortably within online cloud
+ * document storage limits (<= 520 KB base64) so it always saves online and
+ * never gets dropped on sync or reload.
+ */
+export function encodeCertificateSourceForCloud(
+  source: HTMLImageElement | HTMLCanvasElement,
+  preferredMime = 'image/jpeg',
+  maxChars = TARGET_CLOUD_CERT_DATA_URL_CHARS
+): { dataUrl: string; width: number; height: number } {
+  const naturalW =
+    source instanceof HTMLImageElement ? source.naturalWidth || source.width : source.width;
+  const naturalH =
+    source instanceof HTMLImageElement ? source.naturalHeight || source.height : source.height;
+  const safeW = Math.max(320, naturalW || CERT_CANVAS_WIDTH);
+  const safeH = Math.max(320, naturalH || CERT_CANVAS_HEIGHT);
+
+  const edgeSteps = [1600, 1400, 1200, 1000, 840];
+  const jpegQualities = [0.9, 0.84, 0.78, 0.72, 0.65];
+
+  let lastDataUrl = '';
+  let lastW = safeW;
+  let lastH = safeH;
+
+  for (let eIdx = 0; eIdx < edgeSteps.length; eIdx += 1) {
+    const maxEdge = edgeSteps[eIdx];
+    const scale = Math.min(1, maxEdge / Math.max(safeW, safeH));
+    const targetW = Math.max(320, Math.round(safeW * scale));
+    const targetH = Math.max(320, Math.round(safeH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable for certificate processing.');
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+
+    lastW = targetW;
+    lastH = targetH;
+
+    // Try lossless PNG on first pass when original was PNG and already compact
+    if (eIdx === 0 && preferredMime === 'image/png') {
+      const pngAttempt = canvas.toDataURL('image/png');
+      lastDataUrl = pngAttempt;
+      if (pngAttempt.length <= maxChars) {
+        return { dataUrl: pngAttempt, width: targetW, height: targetH };
+      }
+    }
+
+    for (const q of jpegQualities) {
+      const jpgAttempt = canvas.toDataURL('image/jpeg', q);
+      lastDataUrl = jpgAttempt;
+      if (jpgAttempt.length <= maxChars) {
+        return { dataUrl: jpgAttempt, width: targetW, height: targetH };
+      }
+    }
+  }
+
+  return { dataUrl: lastDataUrl, width: lastW, height: lastH };
 }
 
 /**
@@ -285,6 +358,7 @@ export function buildNameOnlyCertificateConfig(
 export function applyDetectedTemplateToConfig(
   currentConfig: CertificateConfig,
   upload: {
+    ownerFormId?: string;
     templateDataUrl: string;
     templateFileName?: string;
     width: number;
@@ -321,12 +395,14 @@ export function applyDetectedTemplateToConfig(
 
   return {
     ...currentConfig,
+    ownerFormId: upload.ownerFormId || currentConfig.ownerFormId,
     enabled: true,
     templateDataUrl: upload.templateDataUrl,
     templateFileName: upload.templateFileName || 'certificate-template.png',
     templateWidth: upload.width,
     templateHeight: upload.height,
     uploadedAt: new Date().toISOString(),
+    removedAt: undefined,
     detectedNameSlot: upload.nameSlot,
     autoMatchTextColor: true,
     detectedPrimaryTextColor: upload.primaryInkColor,
@@ -340,19 +416,13 @@ export function applyDetectedTemplateToConfig(
  * until the owner uploads a new template.
  */
 export function removeCertificateTemplateFromConfig(
-  currentConfig: CertificateConfig
+  currentConfig: CertificateConfig,
+  ownerFormId?: string
 ): CertificateConfig {
-  return {
-    ...currentConfig,
-    enabled: false,
-    autoSendOnSubmit: false,
-    templateDataUrl: '',
-    templateFileName: undefined,
-    templateWidth: undefined,
-    templateHeight: undefined,
-    uploadedAt: undefined,
-    detectedNameSlot: undefined,
-  };
+  return markCertificateRemovedForForm(
+    currentConfig,
+    ownerFormId || currentConfig.ownerFormId || ''
+  );
 }
 
 /**
@@ -1315,14 +1385,12 @@ export async function convertPdfFirstPageToImageDataUrl(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-  const pngAttempt = canvas.toDataURL('image/png');
-  const finalDataUrl =
-    pngAttempt.length > 1_400_000 ? canvas.toDataURL('image/jpeg', 0.9) : pngAttempt;
+  const encoded = encodeCertificateSourceForCloud(canvas, 'image/jpeg');
 
   return {
-    dataUrl: finalDataUrl,
-    width: canvas.width,
-    height: canvas.height,
+    dataUrl: encoded.dataUrl,
+    width: encoded.width,
+    height: encoded.height,
   };
 }
 

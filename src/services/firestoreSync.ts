@@ -93,6 +93,11 @@ import {
   type GeminiImageAspectRatio,
   type GeminiImageSize,
 } from '../utils/geminiStudioHelpers';
+import {
+  computeCertificateCloudBudget,
+  isCertificateOwnedByForm,
+  sanitizeCertificateConfigForCloud,
+} from '../utils/certificatePersistence';
 
 export interface CloudChatThreadDoc {
   id: string;
@@ -246,14 +251,11 @@ function sanitizeAttachmentsForFirestore(
 }
 
 function sanitizeCertificateConfigForFirestore(
-  cfg: DeptForm['certificateConfig']
+  cfg: DeptForm['certificateConfig'],
+  formId: string,
+  maxDataUrlChars?: number
 ): Record<string, unknown> | undefined {
-  if (!cfg || typeof cfg !== 'object') return undefined;
-  const clone: Record<string, unknown> = { ...cfg };
-  if (typeof clone.templateDataUrl === 'string' && clone.templateDataUrl.length > 260_000) {
-    delete clone.templateDataUrl;
-  }
-  return JSON.parse(JSON.stringify(clone)) as Record<string, unknown>;
+  return sanitizeCertificateConfigForCloud(cfg, formId, maxDataUrlChars);
 }
 
 function sanitizeAnnouncementsForFirestore(
@@ -326,8 +328,42 @@ export async function publishPublicFormToFirestore(
   if (form.openAt) mutableFields.openAt = truncateString(form.openAt, 64);
   if (form.closeAt) mutableFields.closeAt = truncateString(form.closeAt, 64);
   if (form.closedMessage) mutableFields.closedMessage = truncateString(form.closedMessage, 400);
-  const safeCert = sanitizeCertificateConfigForFirestore(form.certificateConfig);
-  if (safeCert) mutableFields.certificateConfig = safeCert;
+  if (form.certificateConfig) {
+    const baseWithoutCertBytes = JSON.stringify({
+      formId,
+      ownerId: safeOwnerId,
+      ...mutableFields,
+    }).length;
+    let certBudget = computeCertificateCloudBudget(baseWithoutCertBytes);
+    const desiredLen =
+      typeof form.certificateConfig.templateDataUrl === 'string'
+        ? form.certificateConfig.templateDataUrl.length
+        : 0;
+    // If branding logo data URLs crowd out the uploaded certificate template,
+    // trim logo duplicates on this form doc so the certificate stays safely under Firestore's 1MB cap.
+    if (desiredLen > 0 && desiredLen > certBudget && desiredLen <= 580_000) {
+      const trimmedBranding: Record<string, string> = { ...cleanBranding };
+      delete trimmedBranding.universityLogoDataUrl;
+      if (
+        computeCertificateCloudBudget(
+          JSON.stringify({ formId, ownerId: safeOwnerId, ...mutableFields, branding: trimmedBranding })
+            .length
+        ) < desiredLen
+      ) {
+        delete trimmedBranding.logoDataUrl;
+      }
+      mutableFields.branding = trimmedBranding;
+      certBudget = computeCertificateCloudBudget(
+        JSON.stringify({ formId, ownerId: safeOwnerId, ...mutableFields }).length
+      );
+    }
+    const safeCert = sanitizeCertificateConfigForFirestore(
+      form.certificateConfig,
+      formId,
+      certBudget
+    );
+    if (safeCert) mutableFields.certificateConfig = safeCert;
+  }
 
   try {
     const ref = doc(db, 'publicForms', formId);
@@ -418,7 +454,14 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
       closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
       closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
       certificateConfig:
-        d.certificateConfig && typeof d.certificateConfig === 'object'
+        d.certificateConfig &&
+        typeof d.certificateConfig === 'object' &&
+        (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
+          isCertificateOwnedByForm(
+            d.certificateConfig as DeptForm['certificateConfig'],
+            String(d.formId || snap.id)
+          ) ||
+          !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
           ? (d.certificateConfig as DeptForm['certificateConfig'])
           : undefined,
       paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
@@ -607,7 +650,14 @@ export function subscribeToLivePublicForms(
             closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
             closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
             certificateConfig:
-              d.certificateConfig && typeof d.certificateConfig === 'object'
+              d.certificateConfig &&
+              typeof d.certificateConfig === 'object' &&
+              (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
+                isCertificateOwnedByForm(
+                  d.certificateConfig as DeptForm['certificateConfig'],
+                  String(d.formId || docSnap.id)
+                ) ||
+                !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
                 ? (d.certificateConfig as DeptForm['certificateConfig'])
                 : undefined,
             paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),

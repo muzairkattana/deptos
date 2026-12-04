@@ -94,7 +94,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, confirmSendOpen, onClose]);
 
-  const hasTemplate = hasUploadedCertificateTemplate(config);
+  const hasTemplate = hasUploadedCertificateTemplate(config, form?.id);
 
   useEffect(() => {
     if (!open || !form || !record || !config || !hasTemplate || !canvasRef.current) return;

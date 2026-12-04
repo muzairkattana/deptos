@@ -230,7 +230,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   const hasActiveFormCertTemplate =
     Boolean(activeForm?.certificateConfig?.enabled) &&
-    hasUploadedCertificateTemplate(activeForm?.certificateConfig);
+    hasUploadedCertificateTemplate(activeForm?.certificateConfig, activeForm?.id);
 
   const getEffectiveCertStatus = (rec: FormRecord): CertificateDeliveryStatus => {
     if (rec.certificateStatus) return rec.certificateStatus;
@@ -762,7 +762,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               data-testid="records-download-all-certs-btn"
               onClick={async () => {
                 if (!activeForm || formRecords.length === 0) return;
-                if (!hasUploadedCertificateTemplate(activeForm.certificateConfig)) {
+                if (!hasUploadedCertificateTemplate(activeForm.certificateConfig, activeForm.id)) {
                   onToast(
                     `Upload a certificate template in Forms → ${activeForm.title} → Certificates first.`,
                     'warning'

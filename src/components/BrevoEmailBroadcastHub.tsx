@@ -3,15 +3,22 @@ import {
   AlertCircle,
   Award,
   Bell,
+  Bold,
   CalendarClock,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   FileText,
   Image as ImageIcon,
+  Info,
   Link2,
+  List,
   Loader2,
   Mail,
   Megaphone,
+  Minus,
+  Monitor,
   Paperclip,
   Pause,
   QrCode,
@@ -19,6 +26,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Smartphone,
   Sparkles,
   Users,
   X,
@@ -36,6 +44,7 @@ import {
   type BrevoAttachmentInput,
   type EmailAudienceMode,
   type EmailBroadcastPreset,
+  type EmailLayoutStyle,
   type EmailRecipientCandidate,
   type EmailStatusFilter,
 } from '../utils/brevoEmailEngine';
@@ -122,12 +131,16 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
 
   // Composer state
   const [preset, setPreset] = useState<EmailBroadcastPreset>('announcement');
+  const [emailLayout, setEmailLayout] = useState<EmailLayoutStyle>('executive');
+  const [emailCategoryLabel, setEmailCategoryLabel] = useState('Official Announcement');
   const [subject, setSubject] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [ctaLabel, setCtaLabel] = useState('');
   const [ctaUrl, setCtaUrl] = useState('');
   const [bannerImageUrl, setBannerImageUrl] = useState('');
   const [includeVerificationBox, setIncludeVerificationBox] = useState(false);
+  const [includeSummaryCard, setIncludeSummaryCard] = useState(true);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Personalized & shared attachments
   const [attachVerificationBadge, setAttachVerificationBadge] = useState(false);
@@ -136,6 +149,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
 
   // Preview & campaign mode
   const [composerTab, setComposerTab] = useState<'compose' | 'preview'>('compose');
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [previewRecipientId, setPreviewRecipientId] = useState<string>('');
   const [showCampaignScheduler, setShowCampaignScheduler] = useState(false);
   const [campaignName, setCampaignName] = useState('');
@@ -241,6 +255,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       setCtaLabel(tpl.ctaLabel);
       setCtaUrl(tpl.ctaUrl);
       setIncludeVerificationBox(tpl.includeVerificationBox);
+      setIncludeSummaryCard(tpl.includeSummaryCard);
+      setEmailCategoryLabel(tpl.categoryLabel);
       setAttachVerificationBadge(nextPreset === 'verification_badge');
       setAttachCertificatePdf(nextPreset === 'certificate');
       if (nextPreset === 'certificate') {
@@ -303,7 +319,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const certReadyRecipientCount = useMemo(
     () =>
       selectedRecipients.filter(
-        (r) => r.form && hasUploadedCertificateTemplate(r.form.certificateConfig)
+        (r) => r.form && hasUploadedCertificateTemplate(r.form.certificateConfig, r.form.id)
       ).length,
     [selectedRecipients]
   );
@@ -330,6 +346,21 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     };
   }, [audience.recipients, previewRecipientId, selectedRecipients, activeForm, settings, origin]);
 
+  const previewPool = selectedRecipients.length > 0 ? selectedRecipients : audience.recipients;
+
+  const previewRecipientIndex = useMemo(() => {
+    if (previewPool.length === 0) return -1;
+    const idx = previewPool.findIndex((r) => r.id === previewRecipient.id);
+    return idx >= 0 ? idx : 0;
+  }, [previewPool, previewRecipient.id]);
+
+  const handleCyclePreviewRecipient = (delta: -1 | 1) => {
+    if (previewPool.length <= 1) return;
+    const cur = previewRecipientIndex >= 0 ? previewRecipientIndex : 0;
+    const nextIdx = (cur + delta + previewPool.length) % previewPool.length;
+    setPreviewRecipientId(previewPool[nextIdx].id);
+  };
+
   const fallbackFormUrl = useMemo(
     () => (activeForm ? buildShareableFormUrl(activeForm.id, origin) : ''),
     [activeForm, origin]
@@ -340,32 +371,98 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     [subject, previewRecipient, settings, fallbackFormUrl]
   );
 
+  const computeExpectedAttachmentNames = useCallback(
+    (recipient: EmailRecipientCandidate): string[] => {
+      const names: string[] = [];
+      const refSlug = (recipient.regNo || recipient.verificationCode || 'Participant')
+        .replace(/[^A-Za-z0-9_-]+/g, '_')
+        .slice(0, 32);
+      if (attachVerificationBadge && recipient.sourceType === 'record') {
+        names.push(`QR_Verification_Badge_${refSlug}.png`);
+      }
+      if (attachCertificatePdf && recipient.sourceType === 'record') {
+        names.push(`Official_Certificate_${refSlug}.pdf`);
+      }
+      if (sharedAttachment?.name) {
+        names.push(sharedAttachment.name);
+      }
+      return names;
+    },
+    [attachVerificationBadge, attachCertificatePdf, sharedAttachment]
+  );
+
+  const buildRecipientEmailHtml = useCallback(
+    (params: {
+      recipient: EmailRecipientCandidate;
+      resolvedSubject: string;
+      resolvedBody: string;
+      resolvedCtaUrl: string;
+      attachmentNames?: string[];
+    }) => {
+      const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
+      const targetForm = params.recipient.form || activeForm;
+      return buildBrandedEmailHtml({
+        subject: params.resolvedSubject,
+        bodyText: params.resolvedBody,
+        settings,
+        recipient: params.recipient,
+        bannerImageUrl,
+        ctaLabel,
+        ctaUrl: params.resolvedCtaUrl,
+        includeVerificationBox,
+        includeSummaryCard,
+        subtitle: activePresetMeta?.subtitle || settings.universityName,
+        categoryLabel: emailCategoryLabel || activePresetMeta?.label || 'Official Communication',
+        layoutStyle: emailLayout,
+        eventVenue: targetForm?.venue,
+        eventDeadline: targetForm?.deadline,
+        hasCertificateAttachment: attachCertificatePdf && params.recipient.sourceType === 'record',
+        hasVerificationBadgeAttachment: attachVerificationBadge && params.recipient.sourceType === 'record',
+        attachmentNames: params.attachmentNames ?? computeExpectedAttachmentNames(params.recipient),
+        replyToEmail,
+      });
+    },
+    [
+      activeForm,
+      attachCertificatePdf,
+      attachVerificationBadge,
+      bannerImageUrl,
+      computeExpectedAttachmentNames,
+      ctaLabel,
+      emailCategoryLabel,
+      emailLayout,
+      includeSummaryCard,
+      includeVerificationBox,
+      preset,
+      replyToEmail,
+      settings,
+    ]
+  );
+
+  const previewAttachmentNames = useMemo(
+    () => computeExpectedAttachmentNames(previewRecipient),
+    [computeExpectedAttachmentNames, previewRecipient]
+  );
+
   const previewHtml = useMemo(() => {
     const resolvedBody = interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl);
     const resolvedCtaUrl = interpolateEmailTokens(ctaUrl, previewRecipient, settings, fallbackFormUrl);
-    const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
-    return buildBrandedEmailHtml({
-      subject: previewSubject,
-      bodyText: resolvedBody,
-      settings,
+    return buildRecipientEmailHtml({
       recipient: previewRecipient,
-      bannerImageUrl,
-      ctaLabel,
-      ctaUrl: resolvedCtaUrl,
-      includeVerificationBox,
-      subtitle: activePresetMeta?.subtitle || settings.universityName,
+      resolvedSubject: previewSubject,
+      resolvedBody,
+      resolvedCtaUrl,
+      attachmentNames: previewAttachmentNames,
     });
   }, [
     bodyText,
     ctaUrl,
-    ctaLabel,
-    bannerImageUrl,
-    includeVerificationBox,
-    preset,
     previewRecipient,
     previewSubject,
+    previewAttachmentNames,
     settings,
     fallbackFormUrl,
+    buildRecipientEmailHtml,
   ]);
 
   const toggleRecipient = (id: string) => {
@@ -385,8 +482,48 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     setExcludedIds(new Set(audience.recipients.map((r) => r.id)));
   };
 
+  const insertAtBodyCursor = (snippet: string) => {
+    const el = bodyTextareaRef.current;
+    if (!el) {
+      setBodyText((prev) => `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}${snippet}`);
+      return;
+    }
+    const start = el.selectionStart ?? bodyText.length;
+    const end = el.selectionEnd ?? bodyText.length;
+    const next = `${bodyText.slice(0, start)}${snippet}${bodyText.slice(end)}`;
+    setBodyText(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const caret = start + snippet.length;
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
   const handleInsertToken = (token: string) => {
-    setBodyText((prev) => `${prev}${prev.endsWith(' ') || prev.endsWith('\n') || !prev ? '' : ' '}${token}`);
+    insertAtBodyCursor(token);
+  };
+
+  const handleInsertStructure = (kind: 'bullets' | 'note' | 'bold' | 'divider') => {
+    const el = bodyTextareaRef.current;
+    if (kind === 'bold') {
+      if (el && el.selectionStart !== el.selectionEnd) {
+        const selected = bodyText.slice(el.selectionStart, el.selectionEnd);
+        const next = `${bodyText.slice(0, el.selectionStart)}**${selected}**${bodyText.slice(el.selectionEnd)}`;
+        setBodyText(next);
+        return;
+      }
+      insertAtBodyCursor('**Important Highlight**');
+      return;
+    }
+    if (kind === 'bullets') {
+      insertAtBodyCursor('\n\n**Key Highlights:**\n- First key detail or requirement\n- Second important instruction\n');
+      return;
+    }
+    if (kind === 'note') {
+      insertAtBodyCursor('\n\nImportant: Please arrive 15 minutes before the session begins.\n');
+      return;
+    }
+    insertAtBodyCursor('\n\n---\n\n');
   };
 
   const handleUploadSharedAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -446,7 +583,6 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     let sentCount = 0;
     let failedCount = 0;
     const nextFailed: Record<string, string> = {};
-    const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
 
     try {
       if (!needsUniquePerRecipientAttachment) {
@@ -459,16 +595,12 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
-            const html = buildBrandedEmailHtml({
-              subject: sub,
-              bodyText: body,
-              settings,
+            const html = buildRecipientEmailHtml({
               recipient,
-              bannerImageUrl,
-              ctaLabel,
-              ctaUrl: resolvedCta,
-              includeVerificationBox,
-              subtitle: activePresetMeta?.subtitle || settings.universityName,
+              resolvedSubject: sub,
+              resolvedBody: body,
+              resolvedCtaUrl: resolvedCta,
+              attachmentNames: sharedAttachment ? [sharedAttachment.name] : [],
             });
             return {
               email: recipient.email,
@@ -576,16 +708,12 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
-            const html = buildBrandedEmailHtml({
-              subject: sub,
-              bodyText: body,
-              settings,
+            const html = buildRecipientEmailHtml({
               recipient,
-              bannerImageUrl,
-              ctaLabel,
-              ctaUrl: resolvedCta,
-              includeVerificationBox,
-              subtitle: activePresetMeta?.subtitle || settings.universityName,
+              resolvedSubject: sub,
+              resolvedBody: body,
+              resolvedCtaUrl: resolvedCta,
+              attachmentNames: attachments.map((a) => a.name),
             });
 
             const res = await sendBrevoSingleEmail({
@@ -1238,7 +1366,40 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
 
           {composerTab === 'compose' ? (
-            <div className="space-y-3.5">
+            <div className="space-y-4">
+              {/* Visual Email Style Selector */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                <div>
+                  <span className="block text-[11px] font-semibold text-slate-700">Email Design Style</span>
+                  <span className="block text-[10px] text-slate-500">
+                    Responsive layout tested for Gmail, Outlook, Apple Mail &amp; mobile
+                  </span>
+                </div>
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 self-start">
+                  {(
+                    [
+                      { id: 'executive', label: 'Executive' },
+                      { id: 'editorial', label: 'Editorial' },
+                      { id: 'minimal', label: 'Minimal' },
+                    ] as Array<{ id: EmailLayoutStyle; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`email-layout-${opt.id}`}
+                      onClick={() => setEmailLayout(opt.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        emailLayout === opt.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Subject */}
               <div>
                 <label htmlFor="brevo-email-subject" className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -1255,15 +1416,53 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 />
               </div>
 
-              {/* Message Body + Personalization Merge Chips */}
+              {/* Message Body + Formatting & Personalization Merge Toolbar */}
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label htmlFor="brevo-email-body" className="text-[11px] font-semibold text-slate-600">
                     Email Message
                   </label>
-                  <span className="text-[10px] text-slate-400">Click token to insert:</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleInsertStructure('bold')}
+                      title="Make text bold (**text**)"
+                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                    >
+                      <Bold className="w-3 h-3" />
+                      Bold
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertStructure('bullets')}
+                      title="Insert structured bullet list"
+                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                    >
+                      <List className="w-3 h-3" />
+                      Bullets
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertStructure('note')}
+                      title="Insert highlighted Important callout card"
+                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                    >
+                      <Info className="w-3 h-3" />
+                      Callout
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertStructure('divider')}
+                      title="Insert horizontal section divider"
+                      className="px-2 py-0.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-semibold text-slate-700 inline-flex items-center gap-1"
+                    >
+                      <Minus className="w-3 h-3" />
+                      Divider
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5 mb-2">
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  <span className="text-[10px] font-medium text-slate-400 mr-0.5">Personalize:</span>
                   {MERGE_TOKENS.map((tok) => (
                     <button
                       key={tok}
@@ -1276,12 +1475,13 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                   ))}
                 </div>
                 <textarea
+                  ref={bodyTextareaRef}
                   id="brevo-email-body"
                   data-testid="brevo-body-input"
-                  rows={6}
+                  rows={8}
                   value={bodyText}
                   onChange={(e) => setBodyText(e.target.value)}
-                  placeholder="Write your personalized message..."
+                  placeholder="Write your personalized message... Supports **bold**, - bullet lists, Important: callouts, and Venue:/Deadline: rows."
                   className="w-full rounded-xl border border-slate-200 p-3 text-xs text-slate-900 leading-relaxed"
                 />
               </div>
@@ -1297,7 +1497,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                     type="text"
                     value={ctaLabel}
                     onChange={(e) => setCtaLabel(e.target.value)}
-                    placeholder="e.g., Open Verification Badge"
+                    placeholder="e.g., Open Live Verification Pass"
                     className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
                   />
                 </div>
@@ -1338,10 +1538,10 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 )}
               </div>
 
-              {/* Personalized Attachments & Official Details Toggles */}
+              {/* Personalized Attachments & Structured Email Sections */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
                 <div className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
-                  Personalized Attachments &amp; Verification Card
+                  Attachments &amp; Structured Email Sections
                 </div>
 
                 {audienceMode !== 'contacts' && (
@@ -1382,16 +1582,27 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeVerificationBox}
-                      onChange={(e) => setIncludeVerificationBox(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
-                    />
-                    Include Official Verification Details &amp; Link Box
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeSummaryCard}
+                        onChange={(e) => setIncludeSummaryCard(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
+                      />
+                      Event &amp; Registration Summary Card
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeVerificationBox}
+                        onChange={(e) => setIncludeVerificationBox(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
+                      />
+                      Verification Code &amp; Link Card
+                    </label>
+                  </div>
 
                   <div className="flex items-center gap-2">
                     {sharedAttachment ? (
@@ -1424,38 +1635,155 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               </div>
             </div>
           ) : (
-            /* SANDBOXED LIVE INBOX HTML PREVIEW */
-            <div className="space-y-2.5">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
-                <div>
-                  <span className="text-slate-500 font-medium">Previewing for:</span>{' '}
-                  <strong className="text-slate-900">{previewRecipient.name}</strong>{' '}
-                  <span className="text-slate-500">&lt;{previewRecipient.email}&gt;</span>
+            /* FLAGSHIP LIVE INBOX CLIENT PREVIEW */
+            <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+              {/* Preview Controls Bar */}
+              <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                {/* Participant Switcher */}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    data-testid="email-preview-prev-recipient"
+                    disabled={previewPool.length <= 1}
+                    onClick={() => handleCyclePreviewRecipient(-1)}
+                    aria-label="Previous recipient preview"
+                    className="w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center text-slate-700 shrink-0"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="email-preview-next-recipient"
+                    disabled={previewPool.length <= 1}
+                    onClick={() => handleCyclePreviewRecipient(1)}
+                    aria-label="Next recipient preview"
+                    className="w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 flex items-center justify-center text-slate-700 shrink-0"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-[11px] font-mono-tabular font-semibold text-slate-600 pl-1 whitespace-nowrap">
+                    {previewPool.length > 0
+                      ? `${previewRecipientIndex + 1} / ${previewPool.length}`
+                      : 'Sample'}
+                  </span>
                 </div>
-                <div>
-                  <span className="text-slate-500 font-medium">Subject:</span>{' '}
-                  <strong className="text-slate-900">{previewSubject || '(No subject)'}</strong>
+
+                {/* Live Layout Switcher */}
+                <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
+                  {(
+                    [
+                      { id: 'executive', label: 'Executive' },
+                      { id: 'editorial', label: 'Editorial' },
+                      { id: 'minimal', label: 'Minimal' },
+                    ] as Array<{ id: EmailLayoutStyle; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`preview-layout-${opt.id}`}
+                      onClick={() => setEmailLayout(opt.id)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        emailLayout === opt.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
-                {(attachVerificationBadge || attachCertificatePdf || sharedAttachment) && (
-                  <div className="text-[11px] text-[var(--brand-primary)] font-medium">
-                    Attachments:{' '}
-                    {[
-                      attachVerificationBadge ? 'QR_Verification_Badge.png' : '',
-                      attachCertificatePdf ? 'Official_Certificate.pdf' : '',
-                      sharedAttachment?.name || '',
-                    ]
-                      .filter(Boolean)
-                      .join(', ')}
+
+                {/* Desktop / Mobile Viewport Toggle */}
+                <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
+                  <button
+                    type="button"
+                    data-testid="email-preview-desktop-btn"
+                    onClick={() => setPreviewViewport('desktop')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      previewViewport === 'desktop'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Monitor className="w-3 h-3" />
+                    Desktop
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="email-preview-mobile-btn"
+                    onClick={() => setPreviewViewport('mobile')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      previewViewport === 'mobile'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Smartphone className="w-3 h-3" />
+                    Mobile
+                  </button>
+                </div>
+              </div>
+
+              {/* Realistic Inbox Envelope Header */}
+              <div className="px-4 py-3 bg-white border-b border-slate-200 space-y-2">
+                <div className="text-sm font-bold text-slate-900 leading-snug">
+                  {previewSubject || '(No subject)'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                  <div className="truncate">
+                    <span className="text-slate-400 font-medium">From: </span>
+                    <span className="font-semibold text-slate-800">
+                      {senderName.trim() || settings.departmentName}
+                    </span>{' '}
+                    <span className="text-slate-500">
+                      &lt;{senderEmail.trim() || brevoStatus?.defaultSenderEmail || 'verified-sender'}&gt;
+                    </span>
+                  </div>
+                  <div className="truncate">
+                    <span className="text-slate-400 font-medium">To: </span>
+                    <span className="font-semibold text-slate-800">{previewRecipient.name}</span>{' '}
+                    <span className="text-slate-500">&lt;{previewRecipient.email}&gt;</span>
+                  </div>
+                  {replyToEmail.trim() && (
+                    <div className="truncate sm:col-span-2">
+                      <span className="text-slate-400 font-medium">Reply-To: </span>
+                      <span className="text-slate-700 font-medium">{replyToEmail.trim()}</span>
+                    </div>
+                  )}
+                </div>
+                {previewAttachmentNames.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {previewAttachmentNames.map((fileName) => (
+                      <span
+                        key={fileName}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono-tabular font-medium text-slate-700"
+                      >
+                        <Paperclip className="w-3 h-3 text-[var(--brand-primary)] shrink-0" />
+                        <span className="max-w-[220px] truncate">{fileName}</span>
+                      </span>
+                    ))}
                   </div>
                 )}
               </div>
-              <iframe
-                title="Live email HTML preview"
-                data-testid="brevo-email-preview-iframe"
-                sandbox=""
-                srcDoc={previewHtml}
-                className="w-full h-[430px] rounded-xl border border-slate-200 bg-slate-100"
-              />
+
+              {/* Responsive Rendered Email Viewport */}
+              <div className="bg-slate-100/90 p-3 sm:p-4 flex justify-center overflow-x-auto">
+                <div
+                  className={
+                    previewViewport === 'mobile'
+                      ? 'w-[375px] max-w-full rounded-[24px] border-[6px] border-slate-800 bg-white shadow-lg overflow-hidden'
+                      : 'w-full rounded-lg border border-slate-200/80 bg-white overflow-hidden'
+                  }
+                >
+                    <iframe
+                      title="Live email HTML preview"
+                      data-testid="brevo-email-preview-iframe"
+                      sandbox=""
+                      srcDoc={previewHtml}
+                      className="w-full h-[640px] block bg-slate-100"
+                    />
+                </div>
+              </div>
             </div>
           )}
 

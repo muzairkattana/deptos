@@ -131,11 +131,17 @@ export interface CertificateMediaOverlay {
 export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
+  /** Strictly binds this certificate template to a single form ID so it never leaks to other forms */
+  ownerFormId?: string;
   templateDataUrl: string;
   templateFileName?: string;
   templateWidth?: number;
   templateHeight?: number;
   uploadedAt?: string;
+  /** ISO timestamp recorded when saved online so reloads and cross-device sessions restore it */
+  savedOnlineAt?: string;
+  /** ISO timestamp recorded only when the owner explicitly removes the certificate */
+  removedAt?: string;
   detectedNameSlot?: CertificateDetectedNameSlot;
   autoMatchTextColor?: boolean;
   detectedPrimaryTextColor?: string;

@@ -5,6 +5,7 @@ import {
   buildPresetEmailTemplate,
   chunkRecipients,
   estimateBase64DecodedBytes,
+  formatStructuredEmailBodyHtml,
   interpolateEmailTokens,
   isValidEmailAddress,
   resolveEmailAudience,
@@ -295,4 +296,82 @@ test('sanitizeBrevoTags, estimateBase64DecodedBytes, and email field fallback ha
   });
   assert.equal(audience.recipients.length, 1);
   assert.equal(audience.recipients[0].email, 'sana.ullah@uetmardan.edu.pk');
+});
+
+test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/editorial/minimal structured emails safely', () => {
+  const demo = createDemoWorkspaceData();
+  const sampleBody = [
+    'Dear Ali <img src=x onerror=alert(1)>,',
+    '',
+    'Welcome to **Annual AI Summit 2026**.',
+    '',
+    'Venue: Main Auditorium Hall A',
+    'Deadline: 2026-12-20',
+    '',
+    '**Check-In Steps:**',
+    '- Bring your **QR Pass** for express entry',
+    '- Arrive 15 minutes early',
+    '',
+    'Important: Seating is confirmed for registered attendees only.',
+    '',
+    '---',
+    '',
+    'Best regards,',
+    'Department of Computer Science',
+  ].join('\n');
+
+  const bodyHtml = formatStructuredEmailBodyHtml(sampleBody, '#1E3A8A');
+  assert.equal(bodyHtml.includes('<img'), false);
+  assert.equal(bodyHtml.includes('&lt;img'), true);
+  assert.equal(bodyHtml.includes('<strong style="color:#0F172A;font-weight:700;">Annual AI Summit 2026</strong>'), true);
+  assert.equal(bodyHtml.includes('&#8226;'), true);
+  assert.equal(bodyHtml.includes('Main Auditorium Hall A'), true);
+  assert.equal(bodyHtml.includes('IMPORTANT'), true);
+
+  const recipient = {
+    id: 'rec-styled-1',
+    sourceType: 'record' as const,
+    email: 'ali@uetmardan.edu.pk',
+    name: 'Ali Raza',
+    regNo: 'FA22-BCS-019',
+    formId: demo.forms[0].id,
+    formTitle: 'Annual AI Summit 2026',
+    formCategory: 'Workshop',
+    status: 'Verified',
+    certificateId: 'CS-CERT-420',
+    verificationCode: 'CS-VER-420',
+    verificationUrl: 'https://portal.uetmardan.edu.pk/?verify=rec-styled-1',
+    formUrl: 'https://portal.uetmardan.edu.pk/?form=ai',
+  };
+
+  for (const layoutStyle of ['executive', 'editorial', 'minimal'] as const) {
+    const html = buildBrandedEmailHtml({
+      subject: 'Official Digital Certificate Awarded — Annual AI Summit 2026',
+      bodyText: sampleBody,
+      settings: demo.settings,
+      recipient,
+      ctaLabel: 'Verify Certificate Online',
+      ctaUrl: recipient.verificationUrl,
+      includeVerificationBox: true,
+      includeSummaryCard: true,
+      layoutStyle,
+      categoryLabel: 'Official Digital Certificate',
+      eventVenue: 'Main Auditorium Hall A',
+      eventDeadline: '2026-12-20',
+      hasCertificateAttachment: true,
+      hasVerificationBadgeAttachment: true,
+      attachmentNames: ['Official_Certificate_FA22-BCS-019.pdf', 'QR_Verification_Badge_FA22-BCS-019.png'],
+      replyToEmail: 'coordinator@uetmardan.edu.pk',
+    });
+
+    assert.equal(html.includes('role="presentation"'), true);
+    assert.equal(html.includes('Official Digital Certificate Attached'), true);
+    assert.equal(html.includes('Event &amp; Registration Summary'), true);
+    assert.equal(html.includes('Official Verification Credentials'), true);
+    assert.equal(html.includes('Official_Certificate_FA22-BCS-019.pdf'), true);
+    assert.equal(html.includes('coordinator@uetmardan.edu.pk'), true);
+    // Strict brand hygiene: never mention Brevo or API in rendered email HTML
+    assert.equal(/\bbrevo\b/i.test(html), false);
+    assert.equal(/\bapi\b/i.test(html), false);
+  }
 });

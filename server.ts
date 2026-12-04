@@ -30,6 +30,7 @@ import {
 } from './src/utils/geminiStudioHelpers.ts';
 import { parseFormPromptLocally } from './src/utils/smartFormParser.ts';
 import { SharedFormStore } from './src/utils/sharedFormStore.ts';
+import { CertificateDiskStore } from './src/utils/certificateStore.ts';
 import {
   parseCsvToTitledResponses,
   parseGoogleFormPublicHtml,
@@ -218,6 +219,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
+  const certificateStore = new CertificateDiskStore();
   const staffStore = new StaffServerStore('/tmp/deptos-staff-store.json');
   const universityStore = new UniversityServerStore('/tmp/deptos-university-store.json');
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
@@ -2724,7 +2726,76 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   app.delete('/api/public-forms/:formId', (req, res) => {
     const workspaceId = typeof req.query.orgId === 'string' ? req.query.orgId : '';
     const deleted = sharedFormStore.deleteForm(workspaceId, req.params.formId);
+    if (workspaceId) {
+      certificateStore.deleteCertificate(workspaceId, req.params.formId);
+    }
     res.json({ ok: deleted });
+  });
+
+  // 9b. Strictly Form-Scoped Online Certificate Persistence (never shared across forms)
+  app.get('/api/certificates/:workspaceId/:formId', (req, res) => {
+    const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
+    const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
+    const record = certificateStore.getCertificate(workspaceId, formId);
+    if (!record) {
+      return res.json({ ok: true, found: false });
+    }
+    return res.json({
+      ok: true,
+      found: true,
+      workspaceId: record.workspaceId,
+      formId: record.formId,
+      savedAt: record.savedAt,
+      certificateConfig: record.certificateConfig,
+    });
+  });
+
+  app.put('/api/certificates/:workspaceId/:formId', (req, res) => {
+    try {
+      const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
+      const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
+      const bearer = extractBearerToken(req.headers.authorization);
+      if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+        const verified = universityStore.verifyDepartmentSession(bearer);
+        if (!verified.ok || verified.session.workspaceId !== workspaceId) {
+          return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate write.' });
+        }
+      } else if (bearer && staffStore.verifySession(bearer)) {
+        // Authorized staff session
+      } else if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
+        return res.status(403).json({ ok: false, error: 'Unauthorized certificate save request.' });
+      }
+      const cfg = req.body?.certificateConfig;
+      const saved = certificateStore.saveCertificate({
+        workspaceId,
+        formId,
+        certificateConfig: cfg,
+      });
+      return res.json(saved);
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save certificate online.',
+      });
+    }
+  });
+
+  app.delete('/api/certificates/:workspaceId/:formId', (req, res) => {
+    const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
+    const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+      const verified = universityStore.verifyDepartmentSession(bearer);
+      if (!verified.ok || verified.session.workspaceId !== workspaceId) {
+        return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate delete.' });
+      }
+    } else if (bearer && staffStore.verifySession(bearer)) {
+      // Authorized staff session
+    } else if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
+      return res.status(403).json({ ok: false, error: 'Unauthorized certificate delete request.' });
+    }
+    const deleted = certificateStore.deleteCertificate(workspaceId, formId);
+    return res.json({ ok: true, deleted });
   });
 
   app.get('/api/public-forms/:formId', (req, res) => {

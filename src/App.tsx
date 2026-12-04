@@ -147,6 +147,16 @@ import {
   hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
 } from './utils/certificateEngine';
+import {
+  bindCertificateConfigToForm,
+  isCertificateOwnedByForm,
+  mergeRemoteFormPreservingCertificate,
+} from './utils/certificatePersistence';
+import {
+  fetchFormCertificateOnline,
+  removeFormCertificateOnline,
+  saveFormCertificateOnline,
+} from './services/certificateCloudSync';
 import { dispatchParticipantCertificate } from './services/certificateDispatch';
 import { readAndCompressImage } from './utils/imageUpload';
 import {
@@ -1064,23 +1074,25 @@ export default function App() {
             }
             const existing = prevMap.get(rf.id);
             if (!existing) {
-              prevMap.set(rf.id, {
+              const sanitizedRemote: DeptForm = {
                 ...rf,
                 workspaceId: rf.workspaceId || currentWsId,
                 createdAt: rf.createdAt || new Date().toISOString(),
-              });
+                certificateConfig:
+                  rf.certificateConfig &&
+                  (!rf.certificateConfig.ownerFormId ||
+                    rf.certificateConfig.ownerFormId === rf.id)
+                    ? rf.certificateConfig
+                    : undefined,
+              };
+              prevMap.set(rf.id, sanitizedRemote);
               changed = true;
             } else {
-              const mergedForm: DeptForm = {
-                ...existing,
-                ...rf,
-                workspaceId: rf.workspaceId || existing.workspaceId || currentWsId,
-                createdAt: rf.createdAt || existing.createdAt,
-                announcements:
-                  rf.announcements?.formal || rf.announcements?.friendly || rf.announcements?.urgent
-                    ? rf.announcements
-                    : existing.announcements,
-              };
+              const mergedForm = mergeRemoteFormPreservingCertificate(
+                existing,
+                rf,
+                currentWsId
+              );
               if (JSON.stringify(existing) !== JSON.stringify(mergedForm)) {
                 prevMap.set(rf.id, mergedForm);
                 changed = true;
@@ -1326,6 +1338,61 @@ export default function App() {
       unsubConfig();
     };
   }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, session?.workspaceId, showToast]);
+
+  // Restore any form's privately saved online certificate from the server store if missing locally
+  const checkedOnlineCertKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!session || hydratedWorkspaceIdRef.current !== session.workspaceId || forms.length === 0) {
+      return;
+    }
+    const wsId = session.workspaceId;
+    let cancelled = false;
+
+    const formsNeedingRestore = forms.filter((f) => {
+      if (isCertificateOwnedByForm(f.certificateConfig, f.id)) return false;
+      if (f.certificateConfig?.removedAt) return false;
+      const cacheKey = `${wsId}::${f.id}`;
+      if (checkedOnlineCertKeysRef.current.has(cacheKey)) return false;
+      checkedOnlineCertKeysRef.current.add(cacheKey);
+      return true;
+    });
+
+    if (formsNeedingRestore.length === 0) return;
+
+    void (async () => {
+      const restoredByFormId = new Map<string, NonNullable<DeptForm['certificateConfig']>>();
+      await Promise.all(
+        formsNeedingRestore.map(async (targetForm) => {
+          const onlineCert = await fetchFormCertificateOnline(wsId, targetForm.id);
+          if (onlineCert && isCertificateOwnedByForm(onlineCert, targetForm.id)) {
+            restoredByFormId.set(targetForm.id, onlineCert);
+          }
+        })
+      );
+      if (cancelled || restoredByFormId.size === 0 || activeWorkspaceIdRef.current !== wsId) {
+        return;
+      }
+      setForms((prev) => {
+        let changed = false;
+        const next = prev.map((f) => {
+          const restored = restoredByFormId.get(f.id);
+          if (!restored) return f;
+          if (f.certificateConfig?.removedAt) return f;
+          if (isCertificateOwnedByForm(f.certificateConfig, f.id)) return f;
+          changed = true;
+          return {
+            ...f,
+            certificateConfig: bindCertificateConfigToForm(restored, f.id),
+          };
+        });
+        return changed ? next : prev;
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.workspaceId, forms]);
 
   // Gently warm up lazy-loaded tab chunks during browser idle time so switching tabs is instantaneous
   useEffect(() => {
@@ -4075,8 +4142,14 @@ export default function App() {
 
   const handleUpdateForm = (updated: DeptForm) => {
     const previous = formsRef.current.find((f) => f.id === updated.id);
-    lastLocalFormEditRef.current.set(updated.id, Date.now());
-    setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+    const normalizedUpdated: DeptForm = updated.certificateConfig
+      ? {
+          ...updated,
+          certificateConfig: bindCertificateConfigToForm(updated.certificateConfig, updated.id),
+        }
+      : updated;
+    lastLocalFormEditRef.current.set(normalizedUpdated.id, Date.now());
+    setForms((prev) => prev.map((f) => (f.id === normalizedUpdated.id ? normalizedUpdated : f)));
     if (staffSessionRef.current && previous) {
       const activeStaff = staffSessionRef.current;
       const staffToken = activeStaff.token;
@@ -4086,8 +4159,8 @@ export default function App() {
           actorId: activeStaff.staffId,
           actorUsername: activeStaff.username,
           actionType: 'form_upsert',
-          formId: updated.id,
-          formPayload: updated,
+          formId: normalizedUpdated.id,
+          formPayload: normalizedUpdated,
         });
       }
       if (staffToken && !staffToken.startsWith('local-') && !staffToken.startsWith('cloud-')) {
@@ -4097,41 +4170,102 @@ export default function App() {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${staffToken}`,
           },
-          body: JSON.stringify({ form: updated }),
+          body: JSON.stringify({ form: normalizedUpdated }),
         }).catch(() => {});
       }
-      if (previous.status !== updated.status) {
+      if (previous.status !== normalizedUpdated.status) {
         logCurrentStaffActivity({
           action: 'form_status_change',
-          summary: `Changed form "${updated.title}" status from ${previous.status} to ${updated.status}`,
-          targetId: updated.id,
-          targetName: updated.title,
-          meta: { from: previous.status, to: updated.status },
+          summary: `Changed form "${normalizedUpdated.title}" status from ${previous.status} to ${normalizedUpdated.status}`,
+          targetId: normalizedUpdated.id,
+          targetName: normalizedUpdated.title,
+          meta: { from: previous.status, to: normalizedUpdated.status },
         });
       } else {
         const now = Date.now();
-        const lastLogged = lastFormEditAuditRef.current.get(updated.id) || 0;
+        const lastLogged = lastFormEditAuditRef.current.get(normalizedUpdated.id) || 0;
         if (now - lastLogged > 4000) {
-          lastFormEditAuditRef.current.set(updated.id, now);
-          const fieldDelta = updated.fields.length - previous.fields.length;
+          lastFormEditAuditRef.current.set(normalizedUpdated.id, now);
+          const fieldDelta = normalizedUpdated.fields.length - previous.fields.length;
           const detail =
             fieldDelta > 0
-              ? `added field (now ${updated.fields.length} fields)`
+              ? `added field (now ${normalizedUpdated.fields.length} fields)`
               : fieldDelta < 0
-                ? `removed field (now ${updated.fields.length} fields)`
-                : previous.title !== updated.title
-                  ? `renamed to "${updated.title}"`
+                ? `removed field (now ${normalizedUpdated.fields.length} fields)`
+                : previous.title !== normalizedUpdated.title
+                  ? `renamed to "${normalizedUpdated.title}"`
                   : 'updated form fields or settings';
           logCurrentStaffActivity({
             action: 'form_edit',
-            summary: `Edited form "${updated.title || previous.title}" — ${detail}`,
-            targetId: updated.id,
-            targetName: updated.title,
+            summary: `Edited form "${normalizedUpdated.title || previous.title}" — ${detail}`,
+            targetId: normalizedUpdated.id,
+            targetName: normalizedUpdated.title,
           });
         }
       }
     }
   };
+
+  const handlePersistCertificateOnline = useCallback(
+    async (
+      formId: string,
+      certConfig: NonNullable<DeptForm['certificateConfig']>,
+      action: 'save' | 'remove'
+    ): Promise<boolean> => {
+      const wsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+      const targetForm = formsRef.current.find((f) => f.id === formId);
+      if (!targetForm) return false;
+
+      const boundConfig = bindCertificateConfigToForm(certConfig, formId);
+      const updatedForm: DeptForm = { ...targetForm, certificateConfig: boundConfig };
+      lastLocalFormEditRef.current.set(formId, Date.now());
+
+      // Flush local OrgDB immediately so an instant reload right after upload never loses it
+      const nextForms = formsRef.current.map((f) => (f.id === formId ? updatedForm : f));
+      formsRef.current = nextForms;
+      void OrgDB.saveWorkspaceData({
+        workspaceId: wsId,
+        forms: nextForms,
+        records: recordsRef.current,
+        contacts,
+        notes,
+        settings: settingsRef.current,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+
+      const branding = extractPublicBranding(settingsRef.current);
+      const bearerToken =
+        departmentSessionRef.current?.workspaceId === wsId
+          ? departmentSessionRef.current.token
+          : staffSessionRef.current?.token;
+
+      if (action === 'remove') {
+        const res = await removeFormCertificateOnline({
+          workspaceId: wsId,
+          form: updatedForm,
+          certificateConfig: boundConfig,
+          branding,
+          ownerId: firebaseUser?.uid,
+          bearerToken,
+        });
+        return res.ok;
+      }
+
+      const res = await saveFormCertificateOnline({
+        workspaceId: wsId,
+        form: updatedForm,
+        certificateConfig: boundConfig,
+        branding,
+        ownerId: firebaseUser?.uid,
+        bearerToken,
+      });
+      if (res.ok) {
+        checkedOnlineCertKeysRef.current.add(`${wsId}::${formId}`);
+      }
+      return res.ok;
+    },
+    [session?.workspaceId, firebaseUser?.uid, contacts, notes]
+  );
 
   const handleCommitNewTable = (newForm: DeptForm, newRecords: FormRecord[]) => {
     lastLocalFormEditRef.current.set(newForm.id, Date.now());
@@ -4200,6 +4334,21 @@ export default function App() {
       return remaining;
     });
     setRecords((prev) => prev.filter((r) => r.formId !== formId));
+    const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    const deptTok =
+      departmentSessionRef.current?.workspaceId === activeWsId
+        ? departmentSessionRef.current.token
+        : undefined;
+    const certDelHeaders: Record<string, string> = {};
+    if (deptTok && !deptTok.startsWith('local-') && !deptTok.startsWith('cloud-')) {
+      certDelHeaders.Authorization = `Bearer ${deptTok}`;
+    } else {
+      certDelHeaders['X-Requested-With'] = 'DeptOS-Admin';
+    }
+    void fetch(
+      `/api/certificates/${encodeURIComponent(activeWsId)}/${encodeURIComponent(formId)}`,
+      { method: 'DELETE', headers: certDelHeaders }
+    ).catch(() => {});
     if (isFirestoreConfigured && firebaseUser) {
       deletePublicFormFromFirestore(formId).catch(reportFirestoreWriteError);
       if (formRecordIds.length > 0) {
@@ -4230,7 +4379,7 @@ export default function App() {
       verificationCode: getRecordVerificationCode({ id: newId, formId }, settings.refPrefix),
       certificateStatus:
         targetForm?.certificateConfig?.enabled &&
-        hasUploadedCertificateTemplate(targetForm.certificateConfig)
+        hasUploadedCertificateTemplate(targetForm.certificateConfig, targetForm.id)
           ? 'Pending'
           : 'Not Enabled',
     };
@@ -4837,7 +4986,7 @@ export default function App() {
         if (
           publicForm.certificateConfig?.enabled &&
           publicForm.certificateConfig?.autoSendOnSubmit &&
-          hasUploadedCertificateTemplate(publicForm.certificateConfig)
+          hasUploadedCertificateTemplate(publicForm.certificateConfig, publicForm.id)
         ) {
           const dispatchRes = await dispatchParticipantCertificate({
             form: publicForm,
@@ -5214,7 +5363,7 @@ export default function App() {
 
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         {publicForm.certificateConfig?.enabled &&
-                          hasUploadedCertificateTemplate(publicForm.certificateConfig) && (
+                          hasUploadedCertificateTemplate(publicForm.certificateConfig, publicForm.id) && (
                           <>
                             <button
                               type="button"
@@ -6271,6 +6420,9 @@ export default function App() {
                   onSelectForm={setSelectedFormId}
                   onAddForm={handleAddForm}
                   onUpdateForm={handleUpdateForm}
+                  onPersistCertificateOnline={
+                    isStaffPortal ? undefined : handlePersistCertificateOnline
+                  }
                   onDeleteForm={handleDeleteForm}
                   onSubmitRecord={(formId, data, attachments) =>
                     isStaffPortal

@@ -99,6 +99,11 @@ interface FormsViewProps {
   onSelectForm: (formId: string) => void;
   onAddForm: (form: DeptForm) => void;
   onUpdateForm: (form: DeptForm) => void;
+  onPersistCertificateOnline?: (
+    formId: string,
+    config: NonNullable<DeptForm['certificateConfig']>,
+    action: 'save' | 'remove'
+  ) => Promise<boolean>;
   onDeleteForm: (formId: string) => void;
   onSubmitRecord: (
     formId: string,
@@ -129,6 +134,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
   onSelectForm,
   onAddForm,
   onUpdateForm,
+  onPersistCertificateOnline,
   onDeleteForm,
   onSubmitRecord,
   onUpdateRecord,
@@ -1972,14 +1978,18 @@ export const FormsView: React.FC<FormsViewProps> = ({
           {/* Tab 4: Automated Certificate Studio (Hidden in restrictedCreatorMode) */}
           {!restrictedCreatorMode && launchTab === 'certificates' && (
             <CertificateStudio
+              key={activeForm.id}
               form={activeForm}
-              allForms={forms}
               records={records}
               settings={settings}
               readOnly={readOnly}
-              onUpdateConfig={(certificateConfig) =>
-                onUpdateForm({ ...activeForm, certificateConfig })
-              }
+              onUpdateConfig={(certificateConfig, targetFormId) => {
+                const resolvedId = targetFormId || activeForm.id;
+                const targetForm = forms.find((f) => f.id === resolvedId) || activeForm;
+                if (targetForm.id !== resolvedId) return;
+                onUpdateForm({ ...targetForm, certificateConfig });
+              }}
+              onPersistCertificateOnline={onPersistCertificateOnline}
               onUpdateRecord={onUpdateRecord}
               onToast={onToast}
             />

@@ -261,6 +261,10 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
       const subjectLine = emailSubject.trim() || `Verification Pass — ${form.title}`;
       const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
 
+      const attachments = attachQrBadgePng
+        ? [await buildVerificationBadgeAttachment(form, record, settings, origin)]
+        : undefined;
+
       const htmlContent = buildBrandedEmailHtml({
         subject: subjectLine,
         bodyText,
@@ -279,16 +283,22 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
           verificationCode,
           verificationUrl,
           formUrl: '',
+          record,
+          form,
         },
         ctaLabel: 'Open Live Verification Pass',
         ctaUrl: verificationUrl,
         includeVerificationBox: true,
+        includeSummaryCard: true,
         subtitle: 'Official Verification Pass',
+        categoryLabel: 'Official Verification Pass',
+        layoutStyle: 'executive',
+        eventVenue: form.venue,
+        eventDeadline: form.deadline,
+        hasVerificationBadgeAttachment: attachQrBadgePng,
+        attachmentNames: attachments ? attachments.map((a) => a.name) : undefined,
+        replyToEmail: brevoStatus.suggestedReplyTo,
       });
-
-      const attachments = attachQrBadgePng
-        ? [await buildVerificationBadgeAttachment(form, record, settings, origin)]
-        : undefined;
 
       const res = await sendBrevoSingleEmail({
         to: { email: trimmed, name: participantName },

@@ -232,7 +232,7 @@ export async function hashDepartmentPassword(password: string, saltHex: string):
   const salt = String(saltHex || '');
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
-    throw new Error('Web Crypto Subtle API is unavailable for password hashing.');
+    throw new Error('Browser cryptography support is unavailable for password hashing.');
   }
   const enc = new TextEncoder();
   const keyMaterial = await subtle.importKey(

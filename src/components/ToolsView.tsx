@@ -292,7 +292,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Brevo bulk email &amp; campaign studio, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
+              Bulk email &amp; campaign studio, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
             </p>
           </div>
           <div

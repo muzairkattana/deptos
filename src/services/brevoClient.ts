@@ -23,9 +23,20 @@ export interface BrevoStatusResponse {
   planType?: string;
   creditsRemaining?: number | null;
   senders: BrevoSenderInfo[];
+  authenticatedDomains?: string[];
   defaultSenderEmail: string;
   defaultSenderName: string;
+  suggestedReplyTo?: string;
+  senderFallbackApplied?: boolean;
+  senderWarning?: string;
   message?: string;
+  error?: string;
+}
+
+export interface BrevoBatchRecipientResult {
+  email: string;
+  ok: boolean;
+  messageId?: string;
   error?: string;
 }
 
@@ -36,7 +47,7 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
     return cachedStatus.data;
   }
   try {
-    const res = await fetch('/api/brevo/status');
+    const res = await fetch(forceRefresh ? '/api/brevo/status?refresh=1' : '/api/brevo/status');
     const data = (await res.json()) as BrevoStatusResponse;
     const normalized: BrevoStatusResponse = {
       configured: Boolean(data?.configured),
@@ -46,21 +57,33 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
       planType: data?.planType,
       creditsRemaining: data?.creditsRemaining ?? null,
       senders: Array.isArray(data?.senders) ? data.senders : [],
+      authenticatedDomains: Array.isArray(data?.authenticatedDomains)
+        ? data.authenticatedDomains
+        : [],
       defaultSenderEmail: data?.defaultSenderEmail || '',
       defaultSenderName: data?.defaultSenderName || '',
+      suggestedReplyTo: data?.suggestedReplyTo || '',
+      senderFallbackApplied: Boolean(data?.senderFallbackApplied),
+      senderWarning: data?.senderWarning || '',
       message: data?.message,
       error: data?.error,
     };
-    cachedStatus = { fetchedAt: Date.now(), data: normalized };
+    // Only cache healthy connected responses so transient glitches never block subsequent sends
+    if (normalized.connected) {
+      cachedStatus = { fetchedAt: Date.now(), data: normalized };
+    } else {
+      cachedStatus = null;
+    }
     return normalized;
   } catch (err) {
+    cachedStatus = null;
     return {
       configured: false,
       connected: false,
       senders: [],
       defaultSenderEmail: '',
       defaultSenderName: '',
-      error: err instanceof Error ? err.message : 'Unable to reach Brevo email service.',
+      error: err instanceof Error ? err.message : 'Unable to reach email delivery service.',
     };
   }
 }
@@ -74,7 +97,7 @@ export async function sendBrevoSingleEmail(params: {
   textContent?: string;
   attachments?: BrevoAttachmentInput[];
   tags?: string[];
-}): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+}): Promise<{ ok: boolean; messageId?: string; senderWarning?: string; error?: string }> {
   try {
     const res = await fetch('/api/brevo/send-single', {
       method: 'POST',
@@ -84,16 +107,17 @@ export async function sendBrevoSingleEmail(params: {
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       messageId?: string;
+      senderWarning?: string;
       error?: string;
     };
     if (!res.ok || !data.ok) {
       return { ok: false, error: data.error || `HTTP ${res.status}` };
     }
-    return { ok: true, messageId: data.messageId };
+    return { ok: true, messageId: data.messageId, senderWarning: data.senderWarning };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Network error sending email via Brevo.',
+      error: err instanceof Error ? err.message : 'Network error sending email.',
     };
   }
 }
@@ -111,7 +135,16 @@ export async function sendBrevoBatchEmails(params: {
   }>;
   attachments?: BrevoAttachmentInput[];
   tags?: string[];
-}): Promise<{ ok: boolean; sentCount: number; messageIds?: string[]; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  partial?: boolean;
+  sentCount: number;
+  failedCount: number;
+  messageIds?: string[];
+  results?: BrevoBatchRecipientResult[];
+  senderWarning?: string;
+  error?: string;
+}> {
   try {
     const res = await fetch('/api/brevo/send-batch', {
       method: 'POST',
@@ -120,23 +153,38 @@ export async function sendBrevoBatchEmails(params: {
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
+      partial?: boolean;
       sentCount?: number;
+      failedCount?: number;
       messageIds?: string[];
+      results?: BrevoBatchRecipientResult[];
+      senderWarning?: string;
       error?: string;
     };
     if (!res.ok || !data.ok) {
-      return { ok: false, sentCount: 0, error: data.error || `HTTP ${res.status}` };
+      return {
+        ok: false,
+        sentCount: data.sentCount ?? 0,
+        failedCount: data.failedCount ?? params.versions.length,
+        results: Array.isArray(data.results) ? data.results : undefined,
+        error: data.error || `HTTP ${res.status}`,
+      };
     }
     return {
       ok: true,
-      sentCount: data.sentCount || params.versions.length,
+      partial: Boolean(data.partial),
+      sentCount: data.sentCount ?? params.versions.length,
+      failedCount: data.failedCount ?? 0,
       messageIds: data.messageIds,
+      results: Array.isArray(data.results) ? data.results : undefined,
+      senderWarning: data.senderWarning,
     };
   } catch (err) {
     return {
       ok: false,
       sentCount: 0,
-      error: err instanceof Error ? err.message : 'Network error sending Brevo batch.',
+      failedCount: params.versions.length,
+      error: err instanceof Error ? err.message : 'Network error sending email batch.',
     };
   }
 }
@@ -156,6 +204,7 @@ export async function createBrevoCampaign(params: {
   listIds?: number[];
   dispatchedNow?: boolean;
   scheduledAt?: string | null;
+  senderWarning?: string;
   error?: string;
 }> {
   try {
@@ -170,10 +219,15 @@ export async function createBrevoCampaign(params: {
       listIds?: number[];
       dispatchedNow?: boolean;
       scheduledAt?: string | null;
+      senderWarning?: string;
       error?: string;
     };
     if (!res.ok || !data.ok) {
-      return { ok: false, error: data.error || `HTTP ${res.status}` };
+      return {
+        ok: false,
+        campaignId: data.campaignId,
+        error: data.error || `HTTP ${res.status}`,
+      };
     }
     return {
       ok: true,
@@ -181,11 +235,12 @@ export async function createBrevoCampaign(params: {
       listIds: data.listIds,
       dispatchedNow: data.dispatchedNow,
       scheduledAt: data.scheduledAt,
+      senderWarning: data.senderWarning,
     };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Network error creating Brevo campaign.',
+      error: err instanceof Error ? err.message : 'Network error creating email campaign.',
     };
   }
 }

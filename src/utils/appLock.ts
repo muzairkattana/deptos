@@ -142,7 +142,7 @@ export async function checkBiometricSupport(): Promise<BiometricSupportInfo> {
     return {
       supported: false,
       platformAvailable: false,
-      reason: 'WebAuthn biometric API is not supported in this browser.',
+      reason: 'Biometric authentication is not supported in this browser.',
     };
   }
   if (!window.isSecureContext) {

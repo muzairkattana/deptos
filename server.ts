@@ -49,9 +49,13 @@ import {
 import { UniversityServerStore } from './src/utils/universityServerStore.ts';
 import {
   isValidEmailAddress,
+  resolveVerifiedBrevoSender,
+  sanitizeBrevoTags,
   sanitizeEmailHeaderText,
   validateBrevoAttachment,
   type BrevoAttachmentInput,
+  type BrevoVerifiedSenderInput,
+  type ResolvedVerifiedSenderResult,
 } from './src/utils/brevoEmailEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -124,7 +128,7 @@ async function callGroqChat(options: {
       continue;
     }
 
-    const errMsg = payload.error?.message || `Groq API HTTP ${upstream.status}`;
+    const errMsg = payload.error?.message || `Assistant service error (${upstream.status})`;
     lastError = new Error(errMsg);
     // Stop retrying on authentication errors; retry alternate model on 429/500/502/503
     if (upstream.status === 401 || upstream.status === 403) {
@@ -135,7 +139,7 @@ async function callGroqChat(options: {
     }
   }
 
-  throw lastError || new Error('Groq API request failed.');
+  throw lastError || new Error('Assistant service request failed.');
 }
 
 function getGeminiApiKey(): string {
@@ -145,7 +149,7 @@ function getGeminiApiKey(): string {
 function getAiClient(): GoogleGenAI {
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured. Please check your API key in Settings > Secrets.');
+    throw new Error('Assistant service is not configured yet. Please check your server credentials.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -182,8 +186,8 @@ function formatAiError(err: unknown, context: 'gemini' | 'groq' = 'groq'): { sta
       status: 403,
       message:
         context === 'gemini'
-          ? 'Gemini API permission error. Check your GEMINI_API_KEY (or select a billing-enabled key for paid models) in Settings > Secrets.'
-          : 'AI API authentication error. Please verify your API key in Settings > Secrets.',
+          ? 'Assistant service permission error. Please verify your server credentials.'
+          : 'Assistant service authentication error. Please verify your server credentials.',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('rate_limit') || raw.includes('429')) {
@@ -191,14 +195,14 @@ function formatAiError(err: unknown, context: 'gemini' | 'groq' = 'groq'): { sta
       status: 429,
       message:
         context === 'gemini'
-          ? 'Gemini quota reached or this model requires a billing-enabled API key. You can switch to gemini-4-hydrogen / gemini-3.1-flash-lite or select a paid key in Settings > Secrets.'
+          ? 'Assistant service quota reached. Please try again later or switch models.'
           : 'AI service is temporarily busy (rate limit). Please wait a few seconds and try again.',
     };
   }
   if (raw.includes('NOT_FOUND') || raw.includes('404')) {
     return {
       status: 404,
-      message: `Requested model is unavailable for this API key (${raw}). Try gemini-4-hydrogen or verify your key in Settings > Secrets.`,
+      message: `Requested model is currently unavailable (${raw}). Please try another option.`,
     };
   }
   if (raw.includes('UNAVAILABLE') || raw.includes('high demand') || raw.includes('503')) {
@@ -1968,7 +1972,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       return {
         ok: false,
         status: 400,
-        data: { message: 'BREVO_API_KEY is not configured in server environment secrets.' } as T,
+        data: { message: 'Email service is not configured on the server.' } as T,
       };
     }
     const upstream = await fetch(`${BREVO_API_BASE}${endpointPath}`, {
@@ -1994,64 +1998,156 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     };
   }
 
+  async function callBrevoApiWithRetry<T = Record<string, unknown>>(
+    endpointPath: string,
+    options: { method?: 'GET' | 'POST' | 'PUT'; body?: unknown } = {},
+    maxRetries = 1
+  ): Promise<{ ok: boolean; status: number; data: T }> {
+    let last = await callBrevoApi<T>(endpointPath, options);
+    for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+      if (last.ok) return last;
+      const isTransient = last.status === 429 || (last.status >= 500 && last.status <= 504);
+      if (!isTransient) return last;
+      await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      last = await callBrevoApi<T>(endpointPath, options);
+    }
+    return last;
+  }
+
+  interface BrevoSenderCatalog {
+    fetchedAt: number;
+    senders: Array<{ id: number; name: string; email: string; active: boolean }>;
+    authenticatedDomains: string[];
+    accountEmail: string;
+    accountName: string;
+  }
+
+  let cachedBrevoCatalog: BrevoSenderCatalog | null = null;
+
+  async function getBrevoVerifiedCatalog(forceRefresh = false): Promise<BrevoSenderCatalog> {
+    if (
+      !forceRefresh &&
+      cachedBrevoCatalog &&
+      Date.now() - cachedBrevoCatalog.fetchedAt < 60_000
+    ) {
+      return cachedBrevoCatalog;
+    }
+
+    const [sendersRes, domainsRes, accountRes] = await Promise.all([
+      callBrevoApi<{
+        senders?: Array<{ id?: number; name?: string; email?: string; active?: boolean }>;
+      }>('/senders'),
+      callBrevoApi<{
+        domains?: Array<{ domain_name?: string; authenticated?: boolean; verified?: boolean }>;
+      }>('/senders/domains'),
+      callBrevoApi<{ email?: string; companyName?: string }>('/account'),
+    ]);
+
+    const senders = Array.isArray(sendersRes.data?.senders)
+      ? sendersRes.data.senders
+          .filter((s) => isValidEmailAddress(s.email || ''))
+          .map((s) => ({
+            id: s.id ?? 0,
+            name: sanitizeEmailHeaderText(s.name || '', 100),
+            email: String(s.email || '').trim().toLowerCase(),
+            active: Boolean(s.active),
+          }))
+      : [];
+
+    const authenticatedDomains = Array.isArray(domainsRes.data?.domains)
+      ? domainsRes.data.domains
+          .filter((d) => Boolean(d?.authenticated || d?.verified) && Boolean(d?.domain_name))
+          .map((d) => String(d.domain_name || '').trim().toLowerCase())
+      : [];
+
+    const catalog: BrevoSenderCatalog = {
+      fetchedAt: Date.now(),
+      senders,
+      authenticatedDomains,
+      accountEmail: String(accountRes.data?.email || '').trim().toLowerCase(),
+      accountName: sanitizeEmailHeaderText(accountRes.data?.companyName || '', 100),
+    };
+
+    if (sendersRes.ok || accountRes.ok) {
+      cachedBrevoCatalog = catalog;
+    }
+    return catalog;
+  }
+
   async function resolveBrevoSender(requested?: {
     name?: string;
     email?: string;
-  }): Promise<{ name: string; email: string } | null> {
-    const reqEmail = String(requested?.email || '').trim().toLowerCase();
-    const reqName = sanitizeEmailHeaderText(
-      requested?.name || process.env.BREVO_SENDER_NAME || 'Department Portal',
-      100
-    );
-    if (isValidEmailAddress(reqEmail)) {
-      return { name: reqName || 'Department Portal', email: reqEmail };
-    }
-    const envEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim().toLowerCase();
-    if (isValidEmailAddress(envEmail)) {
-      return { name: reqName || 'Department Portal', email: envEmail };
-    }
-    const sendersRes = await callBrevoApi<{
-      senders?: Array<{ id?: number; name?: string; email?: string; active?: boolean }>;
-    }>('/senders');
-    if (sendersRes.ok && Array.isArray(sendersRes.data?.senders)) {
-      const activeSender =
-        sendersRes.data.senders.find((s) => s.active && isValidEmailAddress(s.email || '')) ||
-        sendersRes.data.senders.find((s) => isValidEmailAddress(s.email || ''));
-      if (activeSender?.email) {
-        return {
-          name: reqName || sanitizeEmailHeaderText(activeSender.name || 'Department Portal', 100),
-          email: activeSender.email.trim().toLowerCase(),
-        };
-      }
-    }
-    const acctRes = await callBrevoApi<{ email?: string; companyName?: string }>('/account');
-    if (acctRes.ok && isValidEmailAddress(acctRes.data?.email || '')) {
-      return {
-        name: reqName || sanitizeEmailHeaderText(acctRes.data.companyName || 'Department Portal', 100),
-        email: acctRes.data.email!.trim().toLowerCase(),
-      };
-    }
-    return null;
+  }): Promise<ResolvedVerifiedSenderResult> {
+    const catalog = await getBrevoVerifiedCatalog(false);
+    const verifiedList: BrevoVerifiedSenderInput[] = catalog.senders;
+    return resolveVerifiedBrevoSender({
+      requestedEmail: requested?.email,
+      requestedName: requested?.name,
+      envSenderEmail: process.env.BREVO_SENDER_EMAIL,
+      envSenderName: process.env.BREVO_SENDER_NAME,
+      verifiedSenders: verifiedList,
+      authenticatedDomains: catalog.authenticatedDomains,
+      accountEmail: catalog.accountEmail,
+      accountName: catalog.accountName,
+    });
   }
 
-  app.get('/api/brevo/status', async (_req, res) => {
+  function resolveEffectiveReplyTo(
+    requestedReplyTo: { email?: string; name?: string } | undefined,
+    senderResult: ResolvedVerifiedSenderResult
+  ): { email: string; name?: string } | undefined {
+    if (requestedReplyTo && isValidEmailAddress(requestedReplyTo.email || '')) {
+      return {
+        email: String(requestedReplyTo.email).trim().toLowerCase(),
+        name: sanitizeEmailHeaderText(requestedReplyTo.name || '', 120) || undefined,
+      };
+    }
+    if (senderResult.suggestedReplyTo && isValidEmailAddress(senderResult.suggestedReplyTo.email)) {
+      return {
+        email: senderResult.suggestedReplyTo.email.trim().toLowerCase(),
+        name: sanitizeEmailHeaderText(senderResult.suggestedReplyTo.name || '', 120) || undefined,
+      };
+    }
+    return undefined;
+  }
+
+  async function runWithConcurrency<T, R>(
+    items: ReadonlyArray<T>,
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+  ): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor;
+        cursor += 1;
+        results[idx] = await worker(items[idx], idx);
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  app.get('/api/brevo/status', async (req, res) => {
     try {
       const configured = Boolean(getBrevoApiKey());
-      const defaultSenderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim();
-      const defaultSenderName = String(process.env.BREVO_SENDER_NAME || '').trim();
+      const envSenderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim();
+      const envSenderName = String(process.env.BREVO_SENDER_NAME || '').trim();
       if (!configured) {
         return res.json({
           configured: false,
           connected: false,
           senders: [],
-          defaultSenderEmail,
-          defaultSenderName,
+          defaultSenderEmail: '',
+          defaultSenderName: envSenderName,
           message:
-            'Add BREVO_API_KEY in Settings > Secrets to enable direct bulk email delivery via Brevo.',
+            'Email delivery service is not configured on the server yet.',
         });
       }
 
-      const [accountRes, sendersRes] = await Promise.all([
+      const forceRefresh = req.query.refresh === '1';
+      const [accountRes, catalog] = await Promise.all([
         callBrevoApi<{
           email?: string;
           firstName?: string;
@@ -2060,9 +2156,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           plan?: Array<{ type?: string; credits?: number; creditsType?: string }>;
           message?: string;
         }>('/account'),
-        callBrevoApi<{
-          senders?: Array<{ id?: number; name?: string; email?: string; active?: boolean }>;
-        }>('/senders'),
+        getBrevoVerifiedCatalog(forceRefresh),
       ]);
 
       if (!accountRes.ok) {
@@ -2070,26 +2164,23 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           configured: true,
           connected: false,
           senders: [],
-          defaultSenderEmail,
-          defaultSenderName,
+          defaultSenderEmail: '',
+          defaultSenderName: envSenderName,
           message:
             accountRes.data?.message ||
-            'Brevo API key could not be verified. Check BREVO_API_KEY in Settings > Secrets.',
+            'Email service credentials could not be verified.',
         });
       }
 
-      const senders = Array.isArray(sendersRes.data?.senders)
-        ? sendersRes.data.senders
-            .filter((s) => isValidEmailAddress(s.email || ''))
-            .map((s) => ({
-              id: s.id ?? 0,
-              name: sanitizeEmailHeaderText(s.name || '', 100),
-              email: String(s.email || '').trim().toLowerCase(),
-              active: Boolean(s.active),
-            }))
-        : [];
-
       const activePlan = Array.isArray(accountRes.data?.plan) ? accountRes.data.plan[0] : undefined;
+      const resolvedDefault = resolveVerifiedBrevoSender({
+        envSenderEmail,
+        envSenderName,
+        verifiedSenders: catalog.senders,
+        authenticatedDomains: catalog.authenticatedDomains,
+        accountEmail: accountRes.data?.email || catalog.accountEmail,
+        accountName: accountRes.data?.companyName || catalog.accountName,
+      });
 
       res.json({
         configured: true,
@@ -2098,25 +2189,24 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         companyName: accountRes.data?.companyName || '',
         planType: activePlan?.type || 'free',
         creditsRemaining: typeof activePlan?.credits === 'number' ? activePlan.credits : null,
-        senders,
-        defaultSenderEmail:
-          defaultSenderEmail ||
-          senders.find((s) => s.active)?.email ||
-          senders[0]?.email ||
-          accountRes.data?.email ||
-          '',
+        senders: catalog.senders,
+        authenticatedDomains: catalog.authenticatedDomains,
+        defaultSenderEmail: resolvedDefault.sender?.email || '',
         defaultSenderName:
-          defaultSenderName ||
-          senders.find((s) => s.active)?.name ||
+          envSenderName ||
+          resolvedDefault.sender?.name ||
           accountRes.data?.companyName ||
           '',
+        suggestedReplyTo: resolvedDefault.suggestedReplyTo?.email || '',
+        senderFallbackApplied: resolvedDefault.fallbackApplied,
+        senderWarning: resolvedDefault.warning || '',
       });
     } catch (err) {
       res.status(500).json({
         configured: Boolean(getBrevoApiKey()),
         connected: false,
         senders: [],
-        error: err instanceof Error ? err.message : 'Unable to check Brevo status.',
+        error: err instanceof Error ? err.message : 'Unable to check email service status.',
       });
     }
   });
@@ -2125,7 +2215,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     try {
       if (!getBrevoApiKey()) {
         return res.status(400).json({
-          error: 'BREVO_API_KEY is not configured. Add BREVO_API_KEY in Settings > Secrets.',
+          error: 'Email service is not configured on the server.',
         });
       }
       const { to, sender, replyTo, subject, htmlContent, textContent, attachments, tags } =
@@ -2142,11 +2232,11 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         return res.status(400).json({ error: 'Valid email HTML content is required.' });
       }
 
-      const resolvedSender = await resolveBrevoSender(sender);
-      if (!resolvedSender) {
+      const senderResolution = await resolveBrevoSender(sender);
+      if (!senderResolution.sender) {
         return res.status(400).json({
           error:
-            'No verified Brevo sender email found. Verify a sender in your Brevo account or set BREVO_SENDER_EMAIL.',
+            'No verified sender email found. Verify a sender email in your mail service settings first.',
         });
       }
 
@@ -2164,8 +2254,11 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         }
       }
 
+      const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
+      const cleanTags = sanitizeBrevoTags(tags);
+
       const payload: Record<string, unknown> = {
-        sender: resolvedSender,
+        sender: senderResolution.sender,
         to: [
           {
             email: toEmail,
@@ -2178,41 +2271,41 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       if (typeof textContent === 'string' && textContent.trim()) {
         payload.textContent = textContent.slice(0, 100_000);
       }
-      if (replyTo && isValidEmailAddress(replyTo.email || '')) {
-        payload.replyTo = {
-          email: String(replyTo.email).trim().toLowerCase(),
-          name: sanitizeEmailHeaderText(replyTo.name || '', 120) || undefined,
-        };
+      if (effectiveReplyTo) {
+        payload.replyTo = effectiveReplyTo;
       }
       if (validatedAttachments.length > 0) {
         payload.attachment = validatedAttachments;
       }
-      if (Array.isArray(tags) && tags.length > 0) {
-        payload.tags = tags
-          .slice(0, 5)
-          .map((t) => sanitizeEmailHeaderText(String(t || ''), 40))
-          .filter(Boolean);
+      if (cleanTags.length > 0) {
+        payload.tags = cleanTags;
       }
 
-      const upstream = await callBrevoApi<{ messageId?: string; message?: string }>('/smtp/email', {
-        method: 'POST',
-        body: payload,
-      });
+      const upstream = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
+        '/smtp/email',
+        {
+          method: 'POST',
+          body: payload,
+        },
+        1
+      );
 
       if (!upstream.ok) {
         return res.status(sanitizeProxySafeHttpStatus(upstream.status)).json({
-          error: upstream.data?.message || `Brevo rejected email (HTTP ${upstream.status}).`,
+          error: upstream.data?.message || `Email delivery was rejected (HTTP ${upstream.status}).`,
         });
       }
 
       res.json({
         ok: true,
         messageId: upstream.data?.messageId || '',
-        sender: resolvedSender,
+        sender: senderResolution.sender,
+        replyTo: effectiveReplyTo,
+        senderWarning: senderResolution.warning || undefined,
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Brevo email dispatch failed.',
+        error: err instanceof Error ? err.message : 'Email dispatch failed.',
       });
     }
   });
@@ -2221,7 +2314,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     try {
       if (!getBrevoApiKey()) {
         return res.status(400).json({
-          error: 'BREVO_API_KEY is not configured. Add BREVO_API_KEY in Settings > Secrets.',
+          error: 'Email service is not configured on the server.',
         });
       }
       const { sender, replyTo, defaultSubject, defaultHtmlContent, versions, attachments, tags } =
@@ -2233,35 +2326,62 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         return res.status(400).json({ error: 'Maximum 200 recipients per batch chunk.' });
       }
 
-      const resolvedSender = await resolveBrevoSender(sender);
-      if (!resolvedSender) {
+      const senderResolution = await resolveBrevoSender(sender);
+      if (!senderResolution.sender) {
         return res.status(400).json({
           error:
-            'No verified Brevo sender email found. Verify a sender in your Brevo account or set BREVO_SENDER_EMAIL.',
+            'No verified sender email found. Verify a sender email in your mail service settings first.',
         });
       }
 
+      interface BatchRecipientResult {
+        email: string;
+        ok: boolean;
+        messageId?: string;
+        error?: string;
+      }
+
+      const skippedResults: BatchRecipientResult[] = [];
       const cleanVersions: Array<{
-        to: Array<{ email: string; name?: string }>;
+        email: string;
+        name?: string;
         subject: string;
         htmlContent: string;
       }> = [];
 
       for (const v of versions) {
         const email = String(v?.email || '').trim().toLowerCase();
-        if (!isValidEmailAddress(email)) continue;
+        if (!isValidEmailAddress(email)) {
+          skippedResults.push({
+            email: email || '(empty)',
+            ok: false,
+            error: 'Invalid recipient email address.',
+          });
+          continue;
+        }
         const subject = sanitizeEmailHeaderText(v?.subject || defaultSubject || '', 220);
         const htmlContent = String(v?.htmlContent || defaultHtmlContent || '').trim();
-        if (!subject || !htmlContent || htmlContent.length > 400_000) continue;
+        if (!subject || !htmlContent || htmlContent.length > 400_000) {
+          skippedResults.push({
+            email,
+            ok: false,
+            error: 'Missing or oversized email subject/body.',
+          });
+          continue;
+        }
         cleanVersions.push({
-          to: [{ email, name: sanitizeEmailHeaderText(v?.name || '', 120) || undefined }],
+          email,
+          name: sanitizeEmailHeaderText(v?.name || '', 120) || undefined,
           subject,
           htmlContent,
         });
       }
 
       if (cleanVersions.length === 0) {
-        return res.status(400).json({ error: 'No valid recipient email entries in batch.' });
+        return res.status(400).json({
+          error: 'No valid recipient email entries in batch.',
+          results: skippedResults,
+        });
       }
 
       const validatedAttachments: BrevoAttachmentInput[] = [];
@@ -2278,51 +2398,120 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         }
       }
 
-      const payload: Record<string, unknown> = {
-        sender: resolvedSender,
-        subject: sanitizeEmailHeaderText(defaultSubject || cleanVersions[0].subject, 220),
-        htmlContent: String(defaultHtmlContent || cleanVersions[0].htmlContent),
-        messageVersions: cleanVersions,
+      const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
+      const cleanTags = sanitizeBrevoTags(tags);
+
+      // Helper for resilient per-recipient delivery (used whenever attachments are present,
+      // for 1 recipient, or as automatic fallback if Brevo rejects a messageVersions chunk).
+      const sendIndividually = async (): Promise<BatchRecipientResult[]> => {
+        return runWithConcurrency(cleanVersions, 4, async (entry) => {
+          const singlePayload: Record<string, unknown> = {
+            sender: senderResolution.sender,
+            to: [{ email: entry.email, name: entry.name }],
+            subject: entry.subject,
+            htmlContent: entry.htmlContent,
+          };
+          if (effectiveReplyTo) singlePayload.replyTo = effectiveReplyTo;
+          if (validatedAttachments.length > 0) singlePayload.attachment = validatedAttachments;
+          if (cleanTags.length > 0) singlePayload.tags = cleanTags;
+
+          const singleRes = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
+            '/smtp/email',
+            { method: 'POST', body: singlePayload },
+            1
+          );
+          if (singleRes.ok) {
+            return {
+              email: entry.email,
+              ok: true,
+              messageId: singleRes.data?.messageId || '',
+            };
+          }
+          return {
+            email: entry.email,
+            ok: false,
+            error: singleRes.data?.message || `Email delivery was rejected (HTTP ${singleRes.status}).`,
+          };
+        });
       };
-      if (replyTo && isValidEmailAddress(replyTo.email || '')) {
-        payload.replyTo = {
-          email: String(replyTo.email).trim().toLowerCase(),
-          name: sanitizeEmailHeaderText(replyTo.name || '', 120) || undefined,
+
+      // Brevo's messageVersions does NOT reliably support attachments; use per-recipient delivery directly.
+      const useBatchMessageVersions =
+        validatedAttachments.length === 0 && cleanVersions.length > 1;
+
+      if (useBatchMessageVersions) {
+        const payload: Record<string, unknown> = {
+          sender: senderResolution.sender,
+          subject: sanitizeEmailHeaderText(defaultSubject || cleanVersions[0].subject, 220),
+          htmlContent: String(defaultHtmlContent || cleanVersions[0].htmlContent),
+          messageVersions: cleanVersions.map((entry) => ({
+            to: [{ email: entry.email, name: entry.name }],
+            subject: entry.subject,
+            htmlContent: entry.htmlContent,
+          })),
         };
-      }
-      if (validatedAttachments.length > 0) {
-        payload.attachment = validatedAttachments;
-      }
-      if (Array.isArray(tags) && tags.length > 0) {
-        payload.tags = tags
-          .slice(0, 5)
-          .map((t) => sanitizeEmailHeaderText(String(t || ''), 40))
-          .filter(Boolean);
-      }
+        if (effectiveReplyTo) payload.replyTo = effectiveReplyTo;
+        if (cleanTags.length > 0) payload.tags = cleanTags;
 
-      const upstream = await callBrevoApi<{ messageIds?: string[]; message?: string }>(
-        '/smtp/email',
-        {
-          method: 'POST',
-          body: payload,
+        const upstream = await callBrevoApiWithRetry<{ messageIds?: string[]; message?: string }>(
+          '/smtp/email',
+          { method: 'POST', body: payload },
+          1
+        );
+
+        if (upstream.ok) {
+          const messageIds = upstream.data?.messageIds || [];
+          const perRecipientResults: BatchRecipientResult[] = [
+            ...cleanVersions.map((entry, idx) => ({
+              email: entry.email,
+              ok: true,
+              messageId: messageIds[idx] || '',
+            })),
+            ...skippedResults,
+          ];
+          return res.json({
+            ok: true,
+            partial: skippedResults.length > 0,
+            sentCount: cleanVersions.length,
+            failedCount: skippedResults.length,
+            messageIds,
+            results: perRecipientResults,
+            sender: senderResolution.sender,
+            senderWarning: senderResolution.warning || undefined,
+          });
         }
-      );
+        // If Brevo rejected the whole batch chunk (e.g. one invalid/blocked address), fall back to
+        // individual sends so every valid recipient still gets their email!
+      }
 
-      if (!upstream.ok) {
-        return res.status(sanitizeProxySafeHttpStatus(upstream.status)).json({
-          error: upstream.data?.message || `Brevo batch send failed (HTTP ${upstream.status}).`,
+      const individualResults = await sendIndividually();
+      const allResults = [...individualResults, ...skippedResults];
+      const sentResults = allResults.filter((r) => r.ok);
+      const failedResults = allResults.filter((r) => !r.ok);
+
+      if (sentResults.length === 0) {
+        return res.status(400).json({
+          ok: false,
+          sentCount: 0,
+          failedCount: failedResults.length,
+          results: allResults,
+          error: failedResults[0]?.error || 'Batch email delivery failed.',
         });
       }
 
       res.json({
         ok: true,
-        sentCount: cleanVersions.length,
-        messageIds: upstream.data?.messageIds || [],
-        sender: resolvedSender,
+        partial: failedResults.length > 0,
+        sentCount: sentResults.length,
+        failedCount: failedResults.length,
+        messageIds: sentResults.map((r) => r.messageId || '').filter(Boolean),
+        results: allResults,
+        sender: senderResolution.sender,
+        senderWarning: senderResolution.warning || undefined,
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Brevo batch email request failed.',
+        error: err instanceof Error ? err.message : 'Batch email request failed.',
       });
     }
   });
@@ -2331,7 +2520,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     try {
       if (!getBrevoApiKey()) {
         return res.status(400).json({
-          error: 'BREVO_API_KEY is not configured. Add BREVO_API_KEY in Settings > Secrets.',
+          error: 'Email service is not configured on the server.',
         });
       }
       const { name, subject, sender, htmlContent, recipients, scheduledAt, sendNow, listIds } =
@@ -2341,11 +2530,11 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       if (!cleanSubject || typeof htmlContent !== 'string' || !htmlContent.trim()) {
         return res.status(400).json({ error: 'Campaign subject and HTML content are required.' });
       }
-      const resolvedSender = await resolveBrevoSender(sender);
-      if (!resolvedSender) {
+      const senderResolution = await resolveBrevoSender(sender);
+      if (!senderResolution.sender) {
         return res.status(400).json({
           error:
-            'No verified Brevo sender email found. Verify a sender in your Brevo account or set BREVO_SENDER_EMAIL.',
+            'No verified sender email found. Verify a sender email in your mail service settings first.',
         });
       }
 
@@ -2353,7 +2542,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         ? listIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
         : [];
 
-      // If no existing Brevo listIds supplied, auto-create a Brevo list and import targeted participants
+      // If no existing Brevo listIds supplied, auto-create a Brevo list and populate contacts
       if (targetListIds.length === 0) {
         const cleanRecipients = Array.isArray(recipients)
           ? recipients
@@ -2369,11 +2558,11 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
         if (cleanRecipients.length === 0) {
           return res.status(400).json({
-            error: 'Provide at least one valid recipient or Brevo list ID to create a campaign.',
+            error: 'Provide at least one valid recipient or contact list ID to create a campaign.',
           });
         }
 
-        // Fetch or create folderId 1 (Brevo default folder)
+        // Fetch or create folderId 1 (default folder)
         const foldersRes = await callBrevoApi<{ folders?: Array<{ id?: number }> }>(
           '/contacts/folders?limit=10&offset=0'
         );
@@ -2387,37 +2576,80 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         });
         if (!listRes.ok || !listRes.data?.id) {
           return res.status(sanitizeProxySafeHttpStatus(listRes.status)).json({
-            error: listRes.data?.message || 'Could not create Brevo recipient list.',
+            error: listRes.data?.message || 'Could not create recipient list.',
           });
         }
         const newListId = listRes.data.id;
-        const importRes = await callBrevoApi<{ processId?: number; message?: string }>(
-          '/contacts/import',
-          {
-            method: 'POST',
-            body: {
-              jsonBody: cleanRecipients,
-              listIds: [newListId],
-              updateExistingContacts: true,
-            },
-          }
-        );
-        if (!importRes.ok) {
-          return res.status(sanitizeProxySafeHttpStatus(importRes.status)).json({
-            error: importRes.data?.message || 'Could not import recipients into Brevo list.',
+
+        if (cleanRecipients.length <= 50) {
+          // Synchronous contact upsert guarantees contacts are immediately present in the list before sendNow!
+          const upsertResults = await runWithConcurrency(cleanRecipients, 5, async (contact) => {
+            return callBrevoApiWithRetry<{ id?: number; message?: string }>(
+              '/contacts',
+              {
+                method: 'POST',
+                body: {
+                  email: contact.email,
+                  attributes: contact.attributes,
+                  listIds: [newListId],
+                  updateEnabled: true,
+                },
+              },
+              1
+            );
           });
+          const syncedCount = upsertResults.filter((r) => r.ok || r.status === 204).length;
+          if (syncedCount === 0) {
+            return res.status(400).json({
+              error:
+                upsertResults[0]?.data?.message ||
+                'Could not add recipients to the contact list.',
+            });
+          }
+        } else {
+          // Async bulk import for 50+ recipients — wait for import process to complete!
+          const importRes = await callBrevoApi<{ processId?: number; message?: string }>(
+            '/contacts/import',
+            {
+              method: 'POST',
+              body: {
+                jsonBody: cleanRecipients,
+                listIds: [newListId],
+                updateExistingContacts: true,
+              },
+            }
+          );
+          if (!importRes.ok) {
+            return res.status(sanitizeProxySafeHttpStatus(importRes.status)).json({
+              error: importRes.data?.message || 'Could not import recipients into contact list.',
+            });
+          }
+          if (importRes.data?.processId) {
+            for (let poll = 0; poll < 15; poll += 1) {
+              await new Promise((r) => setTimeout(r, 1000));
+              const procRes = await callBrevoApi<{ status?: string }>(
+                `/processes/${importRes.data.processId}`
+              );
+              const status = String(procRes.data?.status || '').toLowerCase();
+              if (status === 'completed' || status === 'failed') break;
+            }
+          }
         }
         targetListIds = [newListId];
       }
 
+      const effectiveReplyTo = resolveEffectiveReplyTo(undefined, senderResolution);
       const campaignPayload: Record<string, unknown> = {
         name: cleanName,
         subject: cleanSubject,
-        sender: resolvedSender,
+        sender: senderResolution.sender,
         type: 'classic',
         htmlContent,
         recipients: { listIds: targetListIds },
       };
+      if (effectiveReplyTo?.email) {
+        campaignPayload.replyTo = effectiveReplyTo.email;
+      }
       if (typeof scheduledAt === 'string' && scheduledAt.trim()) {
         campaignPayload.scheduledAt = sanitizeEmailHeaderText(scheduledAt, 40);
       }
@@ -2428,16 +2660,28 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       });
       if (!campRes.ok || !campRes.data?.id) {
         return res.status(sanitizeProxySafeHttpStatus(campRes.status)).json({
-          error: campRes.data?.message || 'Brevo could not create email campaign.',
+          error: campRes.data?.message || 'Could not create email campaign.',
         });
       }
 
       let dispatchedNow = false;
       if (sendNow && !campaignPayload.scheduledAt) {
-        const sendRes = await callBrevoApi(`/emailCampaigns/${campRes.data.id}/sendNow`, {
-          method: 'POST',
-        });
-        dispatchedNow = sendRes.ok;
+        const sendRes = await callBrevoApiWithRetry<{ message?: string }>(
+          `/emailCampaigns/${campRes.data.id}/sendNow`,
+          { method: 'POST' },
+          1
+        );
+        if (!sendRes.ok) {
+          return res.status(sanitizeProxySafeHttpStatus(sendRes.status)).json({
+            ok: false,
+            campaignId: campRes.data.id,
+            listIds: targetListIds,
+            error:
+              sendRes.data?.message ||
+              `Campaign #${campRes.data.id} was created, but immediate send failed (HTTP ${sendRes.status}).`,
+          });
+        }
+        dispatchedNow = true;
       }
 
       res.json({
@@ -2446,10 +2690,12 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         listIds: targetListIds,
         scheduledAt: campaignPayload.scheduledAt || null,
         dispatchedNow,
+        sender: senderResolution.sender,
+        senderWarning: senderResolution.warning || undefined,
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Brevo campaign creation failed.',
+        error: err instanceof Error ? err.message : 'Email campaign creation failed.',
       });
     }
   });
@@ -2692,7 +2938,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
   // Prevent any unmatched /api/* route from falling through to HTML SPA index.html
   app.all('/api/*', (_req, res) => {
-    res.status(404).json({ error: 'API endpoint not found.' });
+    res.status(404).json({ error: 'Requested route not found.' });
   });
 
   // Built-in short form URL redirector (/f/:formId -> /?form=:formId)

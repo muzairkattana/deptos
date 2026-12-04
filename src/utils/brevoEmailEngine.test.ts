@@ -4,13 +4,17 @@ import {
   buildBrandedEmailHtml,
   buildPresetEmailTemplate,
   chunkRecipients,
+  estimateBase64DecodedBytes,
   interpolateEmailTokens,
   isValidEmailAddress,
   resolveEmailAudience,
+  resolveVerifiedBrevoSender,
+  sanitizeBrevoTags,
   sanitizeEmailHeaderText,
   sanitizePublicEmailUrl,
   validateBrevoAttachment,
 } from './brevoEmailEngine';
+import { extractRecordEmail } from './deptLogic';
 import { createDemoWorkspaceData } from '../data/seedData';
 import { applyRecordAttendance } from './attendanceEngine';
 import type { DeptForm, FormRecord } from '../types';
@@ -199,4 +203,96 @@ test('interpolateEmailTokens, buildPresetEmailTemplate, buildBrandedEmailHtml, a
   const chunks = chunkRecipients(items, 50);
   assert.equal(chunks.length, 25);
   assert.equal(chunks.reduce((acc, c) => acc + c.length, 0), 1250);
+});
+
+test('resolveVerifiedBrevoSender enforces verified Brevo senders and routes unverified env/requested sender to Reply-To', () => {
+  const verifiedSenders = [
+    { email: 'uzairkattana@gmail.com', name: 'UET Mardan', active: true },
+    { email: 'inactive@uetmardan.edu.pk', name: 'Inactive', active: false },
+  ];
+
+  // Unverified env sender falls back to verified sender + sets suggestedReplyTo
+  const envFallback = resolveVerifiedBrevoSender({
+    envSenderEmail: '23mdbcs468@uetmardan.edu.pk',
+    envSenderName: 'Event Management Team',
+    verifiedSenders,
+    accountEmail: 'uzairkattana@gmail.com',
+  });
+  assert.equal(envFallback.sender?.email, 'uzairkattana@gmail.com');
+  assert.equal(envFallback.sender?.name, 'Event Management Team');
+  assert.equal(envFallback.fallbackApplied, true);
+  assert.equal(envFallback.suggestedReplyTo?.email, '23mdbcs468@uetmardan.edu.pk');
+  assert.ok(envFallback.warning && envFallback.warning.includes('23mdbcs468@uetmardan.edu.pk'));
+
+  // Verified sender passes cleanly with no fallback warning
+  const directVerified = resolveVerifiedBrevoSender({
+    requestedEmail: 'uzairkattana@gmail.com',
+    requestedName: 'CS Department',
+    verifiedSenders,
+  });
+  assert.equal(directVerified.sender?.email, 'uzairkattana@gmail.com');
+  assert.equal(directVerified.fallbackApplied, false);
+  assert.equal(directVerified.warning, undefined);
+
+  // Authenticated domain allows any address on that domain
+  const domainVerified = resolveVerifiedBrevoSender({
+    requestedEmail: 'events@uetmardan.edu.pk',
+    requestedName: 'UET Events',
+    verifiedSenders,
+    authenticatedDomains: ['uetmardan.edu.pk'],
+  });
+  assert.equal(domainVerified.sender?.email, 'events@uetmardan.edu.pk');
+  assert.equal(domainVerified.fallbackApplied, false);
+});
+
+test('sanitizeBrevoTags, estimateBase64DecodedBytes, and email field fallback handle tricky real-world inputs', () => {
+  assert.deepEqual(
+    sanitizeBrevoTags(['DeptOS', 'Workshop & Seminar!', 'workshop-seminar', '  AI/ML 2026  ', 'a', 'b', 'c']),
+    ['deptos', 'workshop-seminar', 'ai-ml-2026', 'a', 'b']
+  );
+
+  const sampleB64 = Buffer.from('Hello Brevo PDF payload!').toString('base64');
+  assert.equal(estimateBase64DecodedBytes(sampleB64), 24);
+
+  // Formatted email extraction with angle brackets & whitespace
+  assert.equal(
+    extractRecordEmail({
+      data: { fullName: 'Hina', customContact: '  Hina <hina.khan@uetmardan.edu.pk>  ' },
+    }),
+    'hina.khan@uetmardan.edu.pk'
+  );
+
+  // Audience resolver falls back to extractRecordEmail if configured emailFieldId holds non-email text
+  const demo = createDemoWorkspaceData();
+  const formWithMismatchedField: DeptForm = {
+    ...demo.forms[0],
+    id: 'form-mismatch',
+    certificateConfig: {
+      ...demo.forms[0].certificateConfig!,
+      emailFieldId: 'wrong_field',
+    },
+  };
+  const audience = resolveEmailAudience({
+    mode: 'specific_form',
+    formId: 'form-mismatch',
+    forms: [formWithMismatchedField],
+    records: [
+      {
+        id: 'rec-fb-1',
+        formId: 'form-mismatch',
+        status: 'Verified',
+        submittedAt: '2026-06-01T10:00:00Z',
+        syncState: 'Synced',
+        data: {
+          fullName: 'Sana Ullah',
+          wrong_field: 'N/A',
+          f_contact_email: 'sana.ullah@uetmardan.edu.pk ',
+        },
+      },
+    ],
+    contacts: [],
+    settings: demo.settings,
+  });
+  assert.equal(audience.recipients.length, 1);
+  assert.equal(audience.recipients[0].email, 'sana.ullah@uetmardan.edu.pk');
 });

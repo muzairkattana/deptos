@@ -452,18 +452,43 @@ export function buildVerificationUrl(
   return `${base.replace(/\/$/, '')}/?verify=${encodeURIComponent(recordId)}&code=${encodeURIComponent(verificationCode)}${orgPart}`;
 }
 
-export function extractRecordEmail(record: Pick<FormRecord, 'data' | 'lastEmailRecipient'>): string {
-  if (record.lastEmailRecipient && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.lastEmailRecipient)) {
-    return record.lastEmailRecipient;
+function extractCleanEmailFromText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/.test(trimmed)) {
+    return trimmed;
   }
-  const direct = record.data.email || record.data.Email || record.data.emailAddress;
-  if (direct && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(direct.trim())) {
-    return direct.trim();
+  const embedded = trimmed.match(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/);
+  return embedded ? embedded[1].trim() : '';
+}
+
+export function extractRecordEmail(record: Pick<FormRecord, 'data' | 'lastEmailRecipient'>): string {
+  const fromLast = extractCleanEmailFromText(record.lastEmailRecipient);
+  if (fromLast) {
+    return fromLast;
+  }
+  const directCandidates = [
+    record.data.email,
+    record.data.Email,
+    record.data.emailAddress,
+    record.data.email_address,
+    record.data.studentEmail,
+    record.data.participantEmail,
+  ];
+  for (const candidate of directCandidates) {
+    const clean = extractCleanEmailFromText(candidate);
+    if (clean) return clean;
+  }
+  for (const [key, val] of Object.entries(record.data)) {
+    if (/e-?mail/i.test(key)) {
+      const clean = extractCleanEmailFromText(val);
+      if (clean) return clean;
+    }
   }
   for (const val of Object.values(record.data)) {
-    if (typeof val === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim())) {
-      return val.trim();
-    }
+    const clean = extractCleanEmailFromText(val);
+    if (clean) return clean;
   }
   return '';
 }

@@ -10,6 +10,11 @@ import {
 } from '../utils/certificateEngine';
 import { getWorkspaceAccessToken, sendVerificationEmailViaGmail } from './workspaceAuth';
 import { fetchBrevoStatus, sendBrevoSingleEmail } from './brevoClient';
+import {
+  estimateBase64DecodedBytes,
+  sanitizeBrevoTags,
+  type BrevoAttachmentInput,
+} from '../utils/brevoEmailEngine';
 
 function sanitizeHeader(v: string): string {
   return String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -76,9 +81,15 @@ export async function dispatchParticipantCertificate(params: {
     form.certificateConfig || createDefaultCertificateConfig(form, settings)
   );
 
+  const configuredEmailCandidate = config.emailFieldId
+    ? String(record.data[config.emailFieldId] || '').trim()
+    : '';
+  const validConfiguredEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredEmailCandidate)
+    ? configuredEmailCandidate
+    : '';
   const recipientEmail = (
-    overrideEmail ||
-    (config.emailFieldId ? record.data[config.emailFieldId] : '') ||
+    overrideEmail?.trim() ||
+    validConfiguredEmail ||
     extractRecordEmail(record)
   ).trim();
 
@@ -163,26 +174,47 @@ export async function dispatchParticipantCertificate(params: {
   try {
     const brevoStatus = await fetchBrevoStatus();
     if (brevoStatus.configured && brevoStatus.connected) {
+      const pdfBytes = estimateBase64DecodedBytes(bundle.pdfBase64);
+      const pngBytes = estimateBase64DecodedBytes(pngBase64);
+      const attachments: BrevoAttachmentInput[] = [];
+      if (pdfBytes > 0 && pdfBytes <= 5_800_000) {
+        attachments.push({
+          name: `${bundle.fileNameBase}.pdf`,
+          content: bundle.pdfBase64,
+        });
+      }
+      // Attach PNG copy only when combined payload stays safely under Brevo's size budget
+      if (pngBytes > 0 && pngBytes <= 3_500_000 && pdfBytes + pngBytes <= 6_200_000) {
+        attachments.push({
+          name: `${bundle.fileNameBase}.png`,
+          content: pngBase64,
+        });
+      }
+      // If PDF somehow exceeded 5.8 MB, fall back to PNG if under limit
+      if (attachments.length === 0 && pngBytes > 0 && pngBytes <= 5_800_000) {
+        attachments.push({
+          name: `${bundle.fileNameBase}.png`,
+          content: pngBase64,
+        });
+      }
+
       const brevoRes = await sendBrevoSingleEmail({
         to: { email: recipientEmail, name: participantName },
         sender: {
           name: settings.departmentName || brevoStatus.defaultSenderName || 'Department Portal',
           email: brevoStatus.defaultSenderEmail || undefined,
         },
+        replyTo: brevoStatus.suggestedReplyTo
+          ? {
+              email: brevoStatus.suggestedReplyTo,
+              name: settings.departmentName || brevoStatus.defaultSenderName || undefined,
+            }
+          : undefined,
         subject,
         htmlContent: htmlBody,
         textContent: bodyText,
-        attachments: [
-          {
-            name: `${bundle.fileNameBase}.pdf`,
-            content: bundle.pdfBase64,
-          },
-          {
-            name: `${bundle.fileNameBase}.png`,
-            content: pngBase64,
-          },
-        ],
-        tags: ['certificate', form.category || 'event'],
+        attachments: attachments.length > 0 ? attachments : undefined,
+        tags: sanitizeBrevoTags(['certificate', form.category || 'event']),
       });
       if (brevoRes.ok) {
         return {
@@ -198,7 +230,7 @@ export async function dispatchParticipantCertificate(params: {
           status: 'Failed',
           certificateId: bundle.certificateId,
           recipientEmail,
-          error: brevoRes.error || 'Brevo certificate delivery failed.',
+          error: brevoRes.error || 'Certificate email delivery failed.',
         };
       }
     }
@@ -351,6 +383,6 @@ export async function dispatchParticipantCertificate(params: {
     certificateId: bundle.certificateId,
     recipientEmail,
     error:
-      'No email connector active. Add BREVO_API_KEY in Settings > Secrets, connect Google Workspace (Gmail), or configure Apps Script / Webhook.',
+      'No email delivery channel is active. Configure email service, Google Workspace, Apps Script, or a webhook in Settings.',
   };
 }

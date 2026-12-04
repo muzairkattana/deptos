@@ -968,8 +968,9 @@ export const CertificateStudio: React.FC<CertificateStudioProps> = ({
     if (readOnly) return;
     const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const candidates = targetBulkRecords.filter((rec) => {
+      const configuredEmail = config.emailFieldId ? String(rec.data[config.emailFieldId] || '').trim() : '';
       const email = (
-        (config.emailFieldId ? rec.data[config.emailFieldId] : '') ||
+        (emailRe.test(configuredEmail) ? configuredEmail : '') ||
         extractRecordEmail(rec)
       ).trim();
       if (!email || !emailRe.test(email)) return false;

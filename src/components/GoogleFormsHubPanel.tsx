@@ -1156,7 +1156,7 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
       <ConfirmDialog
         open={confirmPushMetaOpen}
         title="Update Linked Google Form Details?"
-        description={`This will push the current title ("${activeForm.title}") and description to your linked Google Form via the Google Forms API.`}
+        description={`This will push the current title ("${activeForm.title}") and description to your linked Google Form.`}
         confirmLabel="Update Google Form"
         onConfirm={handlePushMetadataToGoogleForm}
         onCancel={() => setConfirmPushMetaOpen(false)}

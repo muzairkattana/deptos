@@ -12,6 +12,7 @@ import {
   Edit3,
   ExternalLink,
   ImagePlus,
+  Loader2,
   Mail,
   MessageSquare,
   QrCode,
@@ -31,6 +32,15 @@ import {
   getRecordVerificationCode,
 } from '../utils/deptLogic';
 import { downloadEntryVerificationPdf } from '../services/exports';
+import {
+  buildVerificationBadgeAttachment,
+  fetchBrevoStatus,
+  sendBrevoSingleEmail,
+} from '../services/brevoClient';
+import {
+  buildBrandedEmailHtml,
+  sanitizeBrevoTags,
+} from '../utils/brevoEmailEngine';
 import { readAndCompressImage } from '../utils/imageUpload';
 import {
   buildPaymentWhatsAppNotice,
@@ -76,6 +86,8 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
   const [recipientEmail, setRecipientEmail] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailNote, setEmailNote] = useState('');
+  const [attachQrBadgePng, setAttachQrBadgePng] = useState(true);
+  const [sendingPassEmail, setSendingPassEmail] = useState(false);
 
   // Image Upload & Lightbox state
   const [uploadKind, setUploadKind] = useState<RecordAttachment['kind']>('screenshot');
@@ -208,14 +220,8 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     onToast('Removed image attachment from entry.', 'info');
   };
 
-  const handleOpenEmailClient = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = recipientEmail.trim();
-    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      onToast('Enter a valid recipient email address first.', 'warning');
-      return;
-    }
-    const bodyLines = [
+  const buildVerificationPassBodyLines = () =>
+    [
       `Dear ${participantName},`,
       '',
       `Your registration for "${form.title}" (${settings.departmentName}, ${settings.universityName}) is recorded with status: ${record.status}.`,
@@ -231,19 +237,112 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
       `${settings.departmentName}`,
     ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
+  const handleSendPassViaBrevo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = recipientEmail.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      onToast('Enter a valid recipient email address first.', 'warning');
+      return;
+    }
+
+    setSendingPassEmail(true);
+    try {
+      const brevoStatus = await fetchBrevoStatus();
+      if (!brevoStatus.configured || !brevoStatus.connected) {
+        onToast(
+          brevoStatus.message ||
+            'Direct email service is not active. Use "Open Mail App" or contact your system administrator.',
+          'warning'
+        );
+        return;
+      }
+
+      const bodyText = buildVerificationPassBodyLines().join('\n');
+      const subjectLine = emailSubject.trim() || `Verification Pass — ${form.title}`;
+      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+
+      const htmlContent = buildBrandedEmailHtml({
+        subject: subjectLine,
+        bodyText,
+        settings,
+        recipient: {
+          id: record.id,
+          sourceType: 'record',
+          email: trimmed,
+          name: participantName,
+          regNo: record.data.regNo || record.data.rollNo || '',
+          formId: form.id,
+          formTitle: form.title,
+          formCategory: form.category || 'General',
+          status: record.status,
+          certificateId: record.certificateId || '',
+          verificationCode,
+          verificationUrl,
+          formUrl: '',
+        },
+        ctaLabel: 'Open Live Verification Pass',
+        ctaUrl: verificationUrl,
+        includeVerificationBox: true,
+        subtitle: 'Official Verification Pass',
+      });
+
+      const attachments = attachQrBadgePng
+        ? [await buildVerificationBadgeAttachment(form, record, settings, origin)]
+        : undefined;
+
+      const res = await sendBrevoSingleEmail({
+        to: { email: trimmed, name: participantName },
+        sender: {
+          name: settings.departmentName || brevoStatus.defaultSenderName || 'Department Portal',
+          email: brevoStatus.defaultSenderEmail || undefined,
+        },
+        replyTo: brevoStatus.suggestedReplyTo
+          ? {
+              email: brevoStatus.suggestedReplyTo,
+              name: settings.departmentName || brevoStatus.defaultSenderName || undefined,
+            }
+          : undefined,
+        subject: subjectLine,
+        htmlContent,
+        textContent: bodyText,
+        attachments,
+        tags: sanitizeBrevoTags(['verification-pass', form.category || 'event']),
+      });
+
+      if (!res.ok) {
+        onToast(`Could not send email: ${res.error || 'Email delivery failed.'}`, 'error');
+        return;
+      }
+
+      onUpdateRecord({
+        ...record,
+        verificationCode,
+        lastEmailSentAt: new Date().toISOString(),
+        lastEmailRecipient: trimmed,
+      });
+      onToast(
+        `Verification pass${attachQrBadgePng ? ' + QR badge' : ''} emailed to ${trimmed}.`,
+        'success'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to send verification email.', 'error');
+    } finally {
+      setSendingPassEmail(false);
+    }
+  };
+
+  const handleOpenMailAppFallback = () => {
+    const trimmed = recipientEmail.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      onToast('Enter a valid recipient email address first.', 'warning');
+      return;
+    }
     const mailtoHref = `mailto:${encodeURIComponent(trimmed)}?subject=${encodeURIComponent(
       emailSubject.trim() || `Verification Pass — ${form.title}`
-    )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
+    )}&body=${encodeURIComponent(buildVerificationPassBodyLines().join('\n'))}`;
 
     window.location.href = mailtoHref;
-
-    onUpdateRecord({
-      ...record,
-      verificationCode,
-      lastEmailSentAt: new Date().toISOString(),
-      lastEmailRecipient: trimmed,
-    });
-    onToast(`Opened email draft for ${trimmed} with verification link.`, 'success');
+    onToast(`Opened email app draft for ${trimmed}.`, 'info');
   };
 
   return createPortal(
@@ -763,10 +862,10 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Email Verification Pass Link
+                    Send Verification Pass via Email
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Opens your email app with the participant&apos;s verification code and live QR pass link pre-filled.
+                    Sends a branded verification email with the live QR pass link and optional attached QR badge directly from the portal.
                   </p>
                 </div>
               </div>
@@ -782,7 +881,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleOpenEmailClient} className="space-y-3">
+            <form onSubmit={(e) => void handleSendPassViaBrevo(e)} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="verify-email-to" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -827,16 +926,38 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <p className="text-[11px] text-slate-500">
-                  Tip: Download the PDF pass above if you want to attach it to the email.
-                </p>
-                <button
-                  type="submit"
-                  className="min-h-[44px] px-5 py-2 rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
-                >
-                  <Send className="w-4 h-4" />
-                  Compose Email
-                </button>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attachQrBadgePng}
+                    onChange={(e) => setAttachQrBadgePng(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
+                  />
+                  Attach QR Verification Badge (PNG)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleOpenMailAppFallback}
+                    className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open Mail App
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="record-send-pass-email-btn"
+                    disabled={sendingPassEmail}
+                    className="min-h-[42px] px-5 py-2 rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
+                  >
+                    {sendingPassEmail ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                    {sendingPassEmail ? 'Sending…' : 'Send Pass Email'}
+                  </button>
+                </div>
               </div>
             </form>
           </section>

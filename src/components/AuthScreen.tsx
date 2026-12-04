@@ -640,7 +640,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
           <p className="text-[11px] text-slate-400 mt-6 pt-4 border-t border-slate-100">
             Credentials use PBKDF2-SHA256 salted hashing locally in IndexedDB. Connect your own
-            Google Workspace or external API endpoint anytime inside Settings.
+            Google Workspace or external endpoint anytime inside Settings.
           </p>
         </section>
       </div>

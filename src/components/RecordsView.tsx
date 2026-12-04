@@ -530,6 +530,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     setBulkSendingCerts(true);
     let sentCount = 0;
     let failCount = 0;
+    let lastError = '';
     try {
       for (let i = 0; i < pendingCertRecords.length; i++) {
         const rec = pendingCertRecords[i];
@@ -550,6 +551,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           });
         } else {
           failCount += 1;
+          if (res.error) lastError = res.error;
           onUpdateRecord({
             ...rec,
             certificateStatus: 'Failed',
@@ -565,10 +567,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       if (sentCount > 0 && failCount === 0) {
         onToast(`Sent ${sentCount} certificate(s) successfully.`, 'success');
       } else if (sentCount > 0) {
-        onToast(`Sent ${sentCount} certificate(s); ${failCount} failed.`, 'warning');
+        onToast(
+          `Sent ${sentCount} certificate(s); ${failCount} failed${lastError ? ` (${lastError})` : ''}.`,
+          'warning'
+        );
       } else {
         onToast(
-          `Could not dispatch ${failCount} certificate(s). Connect Gmail or Universal Apps Script in Settings.`,
+          lastError ||
+            `Could not dispatch ${failCount} certificate(s). Check email service connection or participant email addresses.`,
           'warning'
         );
       }
@@ -845,7 +851,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   })
                 }
                 disabled={!activeForm || formRecords.length === 0}
-                title="Send announcements, verification badges, certificates, or links to these participants via Brevo"
+                title="Send announcements, verification badges, certificates, or links to these participants"
                 className="min-h-[42px] px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/85 hover:bg-indigo-100/80 disabled:opacity-45 text-indigo-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Mail className="w-4 h-4 text-indigo-700 shrink-0" />

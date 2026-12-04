@@ -224,7 +224,7 @@ export async function fetchLiveGoogleFormResponses(
     };
 
     if (!respRes.ok) {
-      const msg = respJson?.error?.message || `Google Forms API error (${respRes.status}).`;
+      const msg = respJson?.error?.message || `Google Forms error (${respRes.status}).`;
       if (respRes.status === 403) {
         throw new Error(
           'Permission required to read Google Form responses. Make sure you are signed into the Google account that owns this form.'
@@ -308,7 +308,7 @@ export async function updateLiveGoogleFormInfo(
 ): Promise<void> {
   const rawFormId = form.googleFormId?.trim();
   if (!rawFormId) {
-    throw new Error('This form does not have a Google Form API ID linked.');
+    throw new Error('This form does not have a Google Form ID linked.');
   }
   const encodedId = encodeURIComponent(rawFormId);
   const res = await fetch(`https://forms.googleapis.com/v1/forms/${encodedId}:batchUpdate`, {
@@ -493,7 +493,7 @@ export async function listGoogleChatSpaces(accessToken: string): Promise<GoogleC
   });
   const data = await res.json();
   if (!res.ok) {
-    const msg = data?.error?.message || `Google Chat API error (${res.status}).`;
+    const msg = data?.error?.message || `Google Chat error (${res.status}).`;
     if (res.status === 404 || msg.toLowerCase().includes('chat app not found')) {
       throw new Error(
         `Google Chat app not found. To use Google Chat, sign in with a Business/Enterprise Google Workspace account and configure the Chat app in Google Cloud Console (${CHAT_CONSOLE_CONFIG_URL}).`

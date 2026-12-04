@@ -31,6 +31,7 @@ import {
   interpolateEmailTokens,
   isValidEmailAddress,
   resolveEmailAudience,
+  sanitizeBrevoTags,
   sanitizePublicEmailUrl,
   type BrevoAttachmentInput,
   type EmailAudienceMode,
@@ -154,14 +155,35 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     mode: string;
   } | null>(null);
 
+  // Quick 1-click test email state
+  const [showTestEmailBox, setShowTestEmailBox] = useState(false);
+  const [testRecipientEmail, setTestRecipientEmail] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const activeVerifiedSenders = useMemo(
+    () => (brevoStatus?.senders || []).filter((s) => s.active),
+    [brevoStatus?.senders]
+  );
 
   const loadBrevoStatus = useCallback(async (force = false) => {
     setLoadingStatus(true);
     const st = await fetchBrevoStatus(force);
     setBrevoStatus(st);
-    setSenderEmail((prev) => prev || st.defaultSenderEmail || '');
+    setSenderEmail((prev) => {
+      if (!prev) return st.defaultSenderEmail || '';
+      const activeEmails = (st.senders || []).filter((s) => s.active).map((s) => s.email.toLowerCase());
+      if (activeEmails.length > 0 && !activeEmails.includes(prev.trim().toLowerCase())) {
+        return st.defaultSenderEmail || activeEmails[0];
+      }
+      return prev;
+    });
     setSenderName((prev) => prev || st.defaultSenderName || settings.departmentName || 'Department Portal');
+    if (st.suggestedReplyTo) {
+      setReplyToEmail((prev) => prev || st.suggestedReplyTo || '');
+    }
+    setTestRecipientEmail((prev) => prev || st.accountEmail || st.defaultSenderEmail || '');
     setLoadingStatus(false);
   }, [settings.departmentName]);
 
@@ -222,12 +244,17 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       setAttachVerificationBadge(nextPreset === 'verification_badge');
       setAttachCertificatePdf(nextPreset === 'certificate');
       if (nextPreset === 'certificate') {
-        setStatusFilter('cert_pending');
+        const hasPendingCert = records.some(
+          (r) =>
+            (!formObj || audienceMode !== 'specific_form' || r.formId === formObj.id) &&
+            r.certificateStatus !== 'Sent'
+        );
+        setStatusFilter(hasPendingCert ? 'cert_pending' : 'all');
       } else if (statusFilter === 'cert_pending') {
         setStatusFilter('all');
       }
     },
-    [forms, origin, selectedFormId, settings, statusFilter]
+    [audienceMode, forms, origin, records, selectedFormId, settings, statusFilter]
   );
 
   // Initialize default announcement template on first mount
@@ -394,7 +421,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       return;
     }
     if (!brevoStatus?.configured) {
-      onToast('Add BREVO_API_KEY in Settings > Secrets to send live emails via Brevo.', 'warning');
+      onToast('Email delivery service is not configured yet. Contact your system administrator.', 'warning');
       return;
     }
 
@@ -458,15 +485,52 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             defaultHtmlContent: versions[0].htmlContent,
             versions,
             attachments: sharedAttachment ? [sharedAttachment] : undefined,
-            tags: ['deptos', preset, activeForm?.category || 'broadcast'],
+            tags: sanitizeBrevoTags(['deptos', preset, activeForm?.category || 'broadcast']),
           });
 
-          if (res.ok) {
+          if (Array.isArray(res.results) && res.results.length > 0) {
+            const byEmail = new Map(
+              res.results.map((item) => [item.email.toLowerCase(), item])
+            );
+            const succeededInChunk: EmailRecipientCandidate[] = [];
+            for (const recipient of chunk) {
+              const row = byEmail.get(recipient.email.toLowerCase());
+              if (row?.ok) {
+                sentCount += 1;
+                succeededInChunk.push(recipient);
+                if (recipient.record && onUpdateRecord) {
+                  onUpdateRecord(recipient.record.id, {
+                    lastEmailSentAt: new Date().toISOString(),
+                    lastEmailRecipient: recipient.email,
+                  });
+                }
+              } else {
+                failedCount += 1;
+                nextFailed[recipient.id] =
+                  row?.error || res.error || 'Could not deliver to this email address.';
+              }
+            }
+            if (succeededInChunk.length > 0) {
+              setSentIds((prev) => {
+                const copy = new Set(prev);
+                succeededInChunk.forEach((r) => copy.add(r.id));
+                return copy;
+              });
+            }
+          } else if (res.ok) {
             sentCount += chunk.length;
             setSentIds((prev) => {
               const copy = new Set(prev);
               chunk.forEach((r) => copy.add(r.id));
               return copy;
+            });
+            chunk.forEach((recipient) => {
+              if (recipient.record && onUpdateRecord) {
+                onUpdateRecord(recipient.record.id, {
+                  lastEmailSentAt: new Date().toISOString(),
+                  lastEmailRecipient: recipient.email,
+                });
+              }
             });
           } else {
             failedCount += chunk.length;
@@ -532,7 +596,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               htmlContent: html,
               textContent: body,
               attachments: attachments.length > 0 ? attachments : undefined,
-              tags: ['deptos', preset, recipient.formCategory || 'event'],
+              tags: sanitizeBrevoTags(['deptos', preset, recipient.formCategory || 'event']),
             });
 
             if (res.ok) {
@@ -542,11 +606,18 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 copy.add(recipient.id);
                 return copy;
               });
-              if (certAttached && recipient.record && onUpdateRecord) {
+              if (recipient.record && onUpdateRecord) {
+                const nowIso = new Date().toISOString();
                 onUpdateRecord(recipient.record.id, {
-                  certificateStatus: 'Sent',
-                  certificateId: recipient.certificateId,
-                  certificateSentAt: new Date().toISOString(),
+                  lastEmailSentAt: nowIso,
+                  lastEmailRecipient: recipient.email,
+                  ...(certAttached
+                    ? {
+                        certificateStatus: 'Sent',
+                        certificateId: recipient.certificateId,
+                        certificateSentAt: nowIso,
+                      }
+                    : {}),
                 });
               }
             } else {
@@ -569,15 +640,80 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       });
 
       if (sentCount > 0 && failedCount === 0) {
-        onToast(`Sent ${sentCount} email${sentCount === 1 ? '' : 's'} via Brevo.`, 'success');
+        onToast(`Sent ${sentCount} email${sentCount === 1 ? '' : 's'} successfully.`, 'success');
       } else if (sentCount > 0) {
-        onToast(`Sent ${sentCount}, ${failedCount} failed. Use Retry Failed to resend.`, 'warning');
+        onToast(`Sent ${sentCount}, ${failedCount} failed. Review errors below and retry.`, 'warning');
       } else if (failedCount > 0) {
-        const firstErr = Object.values(nextFailed)[0] || 'Check Brevo sender & API secret.';
+        const firstErr = Object.values(nextFailed)[0] || 'Check sender configuration and recipient email addresses.';
         onToast(`Email dispatch failed: ${firstErr}`, 'error');
       }
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    const cleanTarget = testRecipientEmail.trim();
+    if (!isValidEmailAddress(cleanTarget)) {
+      onToast('Enter a valid test email address first.', 'warning');
+      return;
+    }
+    if (!subject.trim() || !bodyText.trim()) {
+      onToast('Enter both an email subject and message body first.', 'warning');
+      return;
+    }
+    if (!brevoStatus?.configured) {
+      onToast('Email delivery service is not configured yet.', 'warning');
+      return;
+    }
+    setSendingTestEmail(true);
+    try {
+      const attachments: BrevoAttachmentInput[] = [];
+      if (sharedAttachment) attachments.push(sharedAttachment);
+      if (attachVerificationBadge && previewRecipient.form && previewRecipient.record) {
+        const badgeAtt = await buildVerificationBadgeAttachment(
+          previewRecipient.form,
+          previewRecipient.record,
+          settings,
+          origin
+        );
+        attachments.push(badgeAtt);
+      }
+      if (attachCertificatePdf && previewRecipient.form && previewRecipient.record) {
+        const certRes = await buildCertificateAttachmentForRecipient(
+          previewRecipient.form,
+          previewRecipient.record,
+          settings,
+          origin
+        );
+        if (certRes.ok) {
+          attachments.push(certRes.attachment);
+        }
+      }
+
+      const res = await sendBrevoSingleEmail({
+        to: { email: cleanTarget, name: 'Test Recipient' },
+        sender: {
+          name: senderName.trim() || settings.departmentName || 'Department Portal',
+          email: senderEmail.trim() || brevoStatus.defaultSenderEmail || undefined,
+        },
+        replyTo: isValidEmailAddress(replyToEmail)
+          ? { email: replyToEmail.trim(), name: senderName.trim() || settings.departmentName }
+          : undefined,
+        subject: `[TEST] ${previewSubject}`,
+        htmlContent: previewHtml,
+        textContent: interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl),
+        attachments: attachments.length > 0 ? attachments : undefined,
+        tags: sanitizeBrevoTags(['deptos', 'test-email', preset]),
+      });
+
+      if (res.ok) {
+        onToast(`Test email sent to ${cleanTarget}.`, 'success');
+      } else {
+        onToast(`Test email failed: ${res.error || 'Delivery error'}`, 'error');
+      }
+    } finally {
+      setSendingTestEmail(false);
     }
   };
 
@@ -588,7 +724,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
 
   const handleCreateBrevoCampaign = async (sendNow: boolean) => {
     if (selectedRecipients.length === 0) {
-      onToast('Select at least one recipient for the Brevo campaign.', 'warning');
+      onToast('Select at least one recipient for the email campaign.', 'warning');
       return;
     }
     if (!subject.trim() || !bodyText.trim()) {
@@ -596,7 +732,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       return;
     }
     if (!brevoStatus?.configured) {
-      onToast('Add BREVO_API_KEY in Settings > Secrets first.', 'warning');
+      onToast('Email delivery service is not configured yet.', 'warning');
       return;
     }
     setCampaignSending(true);
@@ -616,12 +752,12 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         sendNow,
       });
       if (!res.ok) {
-        onToast(res.error || 'Could not create Brevo campaign.', 'error');
+        onToast(res.error || 'Could not create email campaign.', 'error');
       } else {
         onToast(
           res.dispatchedNow
-            ? `Brevo Campaign #${res.campaignId} created and sent to ${selectedRecipients.length} recipients.`
-            : `Brevo Campaign #${res.campaignId} created${res.scheduledAt ? ` (scheduled for ${res.scheduledAt})` : ' as draft'} for ${selectedRecipients.length} recipients.`,
+            ? `Campaign #${res.campaignId} created and sent to ${selectedRecipients.length} recipients.`
+            : `Campaign #${res.campaignId} created${res.scheduledAt ? ` (scheduled for ${res.scheduledAt})` : ' as draft'} for ${selectedRecipients.length} recipients.`,
           'success'
         );
         setShowCampaignScheduler(false);
@@ -648,7 +784,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 Bulk Email &amp; Participant Broadcast Studio
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Send announcements, event flyers, registration links, QR verification badges, and personalized PDF certificates to hundreds or thousands of participants via Brevo.
+                Send announcements, event flyers, registration links, QR verification badges, and personalized PDF certificates to hundreds or thousands of participants.
               </p>
             </div>
           </div>
@@ -657,7 +793,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             {loadingStatus ? (
               <span className="text-xs text-slate-500 inline-flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Checking Brevo…
+                Checking Mail Service…
               </span>
             ) : brevoStatus?.connected ? (
               <span
@@ -665,7 +801,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                Brevo Ready
+                Mail Service Ready
                 {typeof brevoStatus.creditsRemaining === 'number' && (
                   <span className="font-mono-tabular text-slate-500 font-normal">
                     · {brevoStatus.creditsRemaining.toLocaleString()} credits
@@ -678,7 +814,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 className="text-xs font-semibold text-amber-700 inline-flex items-center gap-1.5"
               >
                 <AlertCircle className="w-4 h-4 text-amber-600" />
-                {brevoStatus?.configured ? 'Verify Brevo Key' : 'Secret Required'}
+                {brevoStatus?.configured ? 'Verify Mail Setup' : 'Setup Required'}
               </span>
             )}
             <button
@@ -696,9 +832,22 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div>
-              <span className="font-semibold">Server-side Brevo setup needed:</span>{' '}
+              <span className="font-semibold">Email service setup needed:</span>{' '}
               {brevoStatus?.message ||
-                'Add BREVO_API_KEY in AI Studio Settings > Secrets so the server can send emails securely without exposing your key in the browser.'}
+                'Email delivery service is not active yet. Please verify your server mail settings.'}
+            </div>
+          </div>
+        )}
+
+        {!loadingStatus && brevoStatus?.connected && brevoStatus?.senderWarning && (
+          <div
+            data-testid="brevo-sender-warning"
+            className="rounded-xl border border-amber-200 bg-amber-50/75 px-4 py-2.5 text-xs text-amber-900 flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">Automatic Verified Sender Protection:</span>{' '}
+              {brevoStatus.senderWarning}
             </div>
           </div>
         )}
@@ -720,18 +869,18 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
           <div>
             <label htmlFor="brevo-sender-email" className="block text-[11px] font-semibold text-slate-600 mb-1">
-              Verified Brevo Sender Email
+              Verified Sender Email
             </label>
-            {brevoStatus?.senders && brevoStatus.senders.length > 1 ? (
+            {activeVerifiedSenders.length >= 1 ? (
               <select
                 id="brevo-sender-email"
                 value={senderEmail}
                 onChange={(e) => setSenderEmail(e.target.value)}
                 className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900 bg-white"
               >
-                {brevoStatus.senders.map((s) => (
+                {activeVerifiedSenders.map((s) => (
                   <option key={s.email} value={s.email}>
-                    {s.email} {s.name ? `(${s.name})` : ''}
+                    {s.email} (Verified)
                   </option>
                 ))}
               </select>
@@ -741,14 +890,14 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 type="email"
                 value={senderEmail}
                 onChange={(e) => setSenderEmail(e.target.value)}
-                placeholder="Auto-uses your verified Brevo sender"
+                placeholder="Auto-uses your verified sender"
                 className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
               />
             )}
           </div>
           <div>
             <label htmlFor="brevo-reply-to" className="block text-[11px] font-semibold text-slate-600 mb-1">
-              Reply-To Email (Optional)
+              Reply-To Email (Replies Go Here)
             </label>
             <input
               id="brevo-reply-to"
@@ -1002,6 +1151,11 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                       <div className="text-[11px] text-slate-500 truncate">
                         {recipient.email} · {recipient.formTitle}
                       </div>
+                      {failReason && (
+                        <div className="text-[10px] text-red-600 mt-0.5 line-clamp-2">
+                          {failReason}
+                        </div>
+                      )}
                     </button>
                   </div>
                 );
@@ -1311,7 +1465,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-800">
                   {isSending
-                    ? `Sending via Brevo… ${progressProcessed} / ${progressTotal}`
+                    ? `Sending emails… ${progressProcessed} / ${progressTotal}`
                     : `Completed (${lastSummary?.mode}): ${lastSummary?.sent} sent, ${lastSummary?.failed} failed`}
                 </span>
                 <span className="font-mono-tabular font-bold text-[var(--brand-primary)]">
@@ -1327,16 +1481,74 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             </div>
           )}
 
+          {/* Visible Failure Diagnostics Summary */}
+          {!isSending && failedCount > 0 && (
+            <div className="rounded-xl border border-red-200 bg-red-50/75 px-3.5 py-2.5 text-xs text-red-900 space-y-1">
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                {failedCount} recipient{failedCount === 1 ? '' : 's'} could not be delivered:
+              </div>
+              <div className="text-[11px] text-red-800">
+                {Array.from(new Set(Object.values(failedMap)))
+                  .slice(0, 3)
+                  .join(' · ')}
+              </div>
+            </div>
+          )}
+
+          {/* Quick 1-Click Test Email Strip */}
+          {showTestEmailBox && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900">
+                  Send Single Test Email (Verifies Inbox Delivery)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTestEmailBox(false)}
+                  aria-label="Close test email box"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="email"
+                  value={testRecipientEmail}
+                  onChange={(e) => setTestRecipientEmail(e.target.value)}
+                  placeholder="your-email@gmail.com"
+                  aria-label="Test recipient email address"
+                  className="flex-1 h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                />
+                <button
+                  type="button"
+                  data-testid="brevo-send-test-confirm-btn"
+                  disabled={sendingTestEmail || !testRecipientEmail.trim()}
+                  onClick={() => void handleSendTestEmail()}
+                  className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {sendingTestEmail ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  {sendingTestEmail ? 'Sending Test…' : 'Send Test Now'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Optional Brevo Campaign Scheduler Drawer */}
           {showCampaignScheduler && (
             <div className="rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/40 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
                   <h4 className="text-xs font-bold text-slate-900">
-                    Create Tracked Brevo Campaign (EmailCampaigns API)
+                    Create Scheduled Email Campaign
                   </h4>
                   <p className="text-[11px] text-slate-600">
-                    Imports the {selectedRecipients.length} selected recipients into a Brevo Contact List and creates a scheduled or instant Brevo Campaign.
+                    Prepares the {selectedRecipients.length} selected recipients into a contact list and creates a scheduled or instant email campaign.
                   </p>
                 </div>
                 <button
@@ -1445,15 +1657,26 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              data-testid="brevo-campaign-toggle-btn"
-              onClick={() => setShowCampaignScheduler((prev) => !prev)}
-              className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-              Brevo Campaign / Schedule
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="brevo-test-toggle-btn"
+                onClick={() => setShowTestEmailBox((prev) => !prev)}
+                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Mail className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                Send Test
+              </button>
+              <button
+                type="button"
+                data-testid="brevo-campaign-toggle-btn"
+                onClick={() => setShowCampaignScheduler((prev) => !prev)}
+                className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                Schedule Campaign
+              </button>
+            </div>
           </div>
         </section>
       </div>

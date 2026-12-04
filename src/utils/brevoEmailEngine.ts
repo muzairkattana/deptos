@@ -109,6 +109,159 @@ export function sanitizePublicEmailUrl(rawUrl?: string): string {
   }
 }
 
+export function estimateBase64DecodedBytes(base64Content: string): number {
+  const clean = String(base64Content ?? '')
+    .replace(/^data:[^;]+;base64,/, '')
+    .replace(/\s+/g, '');
+  if (!clean) return 0;
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
+/**
+ * Normalizes Brevo tags so special characters, spaces, or overly long category labels
+ * never cause Brevo /v3/smtp/email HTTP 400 rejections.
+ */
+export function sanitizeBrevoTags(rawTags: unknown, maxTags = 5): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawTags) {
+    const slug = sanitizeEmailHeaderText(String(raw ?? ''), 48)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(slug);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+
+export interface BrevoVerifiedSenderInput {
+  email: string;
+  name?: string;
+  active?: boolean;
+}
+
+export interface ResolvedVerifiedSenderResult {
+  sender: { name: string; email: string } | null;
+  fallbackApplied: boolean;
+  unverifiedRequestedEmail?: string;
+  suggestedReplyTo?: { email: string; name?: string };
+  warning?: string;
+}
+
+/**
+ * Ensures Brevo always sends from an active verified sender (or authenticated domain).
+ * If a requested or env sender email is not verified in Brevo, falls back to the active
+ * verified Brevo sender and routes participant replies to the unverified email via Reply-To.
+ */
+export function resolveVerifiedBrevoSender(params: {
+  requestedEmail?: string;
+  requestedName?: string;
+  envSenderEmail?: string;
+  envSenderName?: string;
+  verifiedSenders: ReadonlyArray<BrevoVerifiedSenderInput>;
+  authenticatedDomains?: ReadonlyArray<string>;
+  accountEmail?: string;
+  accountName?: string;
+}): ResolvedVerifiedSenderResult {
+  const activeSenders = params.verifiedSenders
+    .filter((s) => Boolean(s?.active) && isValidEmailAddress(s?.email || ''))
+    .map((s) => ({
+      email: s.email.trim().toLowerCase(),
+      name: sanitizeEmailHeaderText(s.name || '', 100),
+    }));
+
+  const authDomains = new Set(
+    (params.authenticatedDomains || [])
+      .map((d) => String(d || '').trim().toLowerCase().replace(/^@/, ''))
+      .filter(Boolean)
+  );
+
+  const isVerifiedEmail = (candidate: string): boolean => {
+    const norm = candidate.trim().toLowerCase();
+    if (!isValidEmailAddress(norm)) return false;
+    if (activeSenders.length === 0 && authDomains.size === 0) {
+      // No sender catalog available (e.g. restricted key) — allow valid email through
+      return true;
+    }
+    if (activeSenders.some((s) => s.email === norm)) return true;
+    const domain = norm.split('@')[1] || '';
+    if (domain && authDomains.has(domain)) return true;
+    return false;
+  };
+
+  const preferredName =
+    sanitizeEmailHeaderText(
+      params.requestedName ||
+        params.envSenderName ||
+        activeSenders[0]?.name ||
+        params.accountName ||
+        'Department Portal',
+      100
+    ) || 'Department Portal';
+
+  const reqEmail = String(params.requestedEmail || '').trim().toLowerCase();
+  const envEmail = String(params.envSenderEmail || '').trim().toLowerCase();
+  const primaryVerified =
+    activeSenders[0] ||
+    (isValidEmailAddress(params.accountEmail || '')
+      ? {
+          email: String(params.accountEmail).trim().toLowerCase(),
+          name: sanitizeEmailHeaderText(params.accountName || '', 100),
+        }
+      : null);
+
+  if (isValidEmailAddress(reqEmail)) {
+    if (isVerifiedEmail(reqEmail)) {
+      return {
+        sender: { name: preferredName, email: reqEmail },
+        fallbackApplied: false,
+      };
+    }
+    if (primaryVerified) {
+      return {
+        sender: { name: preferredName, email: primaryVerified.email },
+        fallbackApplied: true,
+        unverifiedRequestedEmail: reqEmail,
+        suggestedReplyTo: { email: reqEmail, name: preferredName },
+        warning: `Sender "${reqEmail}" is not verified yet. Sending via verified sender "${primaryVerified.email}" with replies routed to "${reqEmail}".`,
+      };
+    }
+  }
+
+  if (isValidEmailAddress(envEmail)) {
+    if (isVerifiedEmail(envEmail)) {
+      return {
+        sender: { name: preferredName, email: envEmail },
+        fallbackApplied: false,
+      };
+    }
+    if (primaryVerified) {
+      return {
+        sender: { name: preferredName, email: primaryVerified.email },
+        fallbackApplied: true,
+        unverifiedRequestedEmail: envEmail,
+        suggestedReplyTo: { email: envEmail, name: preferredName },
+        warning: `Configured sender "${envEmail}" is not verified yet. Using verified sender "${primaryVerified.email}" with replies routed to "${envEmail}".`,
+      };
+    }
+  }
+
+  if (primaryVerified) {
+    return {
+      sender: { name: preferredName, email: primaryVerified.email },
+      fallbackApplied: false,
+    };
+  }
+
+  return { sender: null, fallbackApplied: false };
+}
+
 export function validateBrevoAttachment(
   attachment: BrevoAttachmentInput
 ): { ok: true; sanitized: BrevoAttachmentInput } | { ok: false; error: string } {
@@ -129,7 +282,7 @@ export function validateBrevoAttachment(
   if (!cleanB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64)) {
     return { ok: false, error: `Attachment "${rawName}" contains invalid base64 content.` };
   }
-  const approxBytes = Math.floor((cleanB64.length * 3) / 4);
+  const approxBytes = estimateBase64DecodedBytes(cleanB64);
   if (approxBytes > MAX_BREVO_ATTACHMENT_BYTES) {
     return {
       ok: false,
@@ -242,8 +395,11 @@ export function resolveEmailAudience(params: {
     if (statusFilter === 'cert_pending' && record.certificateStatus === 'Sent') continue;
 
     const certCfg = form.certificateConfig;
+    const configuredFieldVal = certCfg?.emailFieldId
+      ? String(record.data[certCfg.emailFieldId] || '').trim()
+      : '';
     const rawEmail = (
-      (certCfg?.emailFieldId ? record.data[certCfg.emailFieldId] : '') ||
+      (isValidEmailAddress(configuredFieldVal) ? configuredFieldVal : '') ||
       extractRecordEmail(record)
     ).trim();
 

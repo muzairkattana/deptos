@@ -365,6 +365,12 @@ export function isRetryableDeliveryError(statusOrError: number | string | undefi
   if (
     msg.includes('not yet activated') ||
     msg.includes('502 5.7.0') ||
+    msg.includes('525 5.7.1') ||
+    msg.includes('unauthorized ip') ||
+    msg.includes('unrecognised ip') ||
+    msg.includes('unrecognized ip') ||
+    msg.includes('535') ||
+    msg.includes('invalid login') ||
     msg.includes('413') ||
     msg.includes('exceeds the 4.5 mb') ||
     msg.includes('invalid recipient') ||

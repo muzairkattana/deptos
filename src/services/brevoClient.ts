@@ -62,10 +62,164 @@ export interface DeliveryEventsResponse {
   error?: string;
 }
 
+export interface MailChannelProbeResult {
+  configured: boolean;
+  ok: boolean;
+  code: string;
+  headline: string;
+  explanation: string;
+  fixSteps: string[];
+  extractedIp?: string;
+  rawError?: string;
+  latencyMs: number;
+  // REST-specific optional fields
+  accountEmail?: string;
+  activeSendersCount?: number;
+  // SMTP-specific optional fields
+  host?: string;
+  port?: number;
+  loginHint?: string;
+  smtpUserExplicit?: boolean;
+  smtpUserFallbackWarning?: string;
+}
+
+export interface MailConnectionTestResponse {
+  ok: boolean;
+  checkedAt: string;
+  overallStatus: 'ready' | 'degraded_failover' | 'blocked' | 'unconfigured';
+  activeRoute: 'api' | 'smtp' | 'none';
+  failoverAvailable: boolean;
+  runtime: 'vercel' | 'server';
+  transportPreference: 'auto' | 'api' | 'smtp';
+  envChecklist: {
+    hasApiKey: boolean;
+    hasSmtpKey: boolean;
+    hasSmtpUserExplicit: boolean;
+    hasSenderEmail: boolean;
+    senderEmail: string;
+  };
+  rest: MailChannelProbeResult;
+  smtp: MailChannelProbeResult;
+  primaryGuidance: {
+    channel: 'api' | 'smtp';
+    code: string;
+    headline: string;
+    explanation: string;
+    fixSteps: string[];
+    extractedIp?: string;
+  } | null;
+  error?: string;
+}
+
 let cachedStatus: { fetchedAt: number; data: BrevoStatusResponse } | null = null;
 
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isNonRetryableAuthMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('not yet activated') ||
+    lower.includes('502 5.7.0') ||
+    lower.includes('525 5.7.1') ||
+    lower.includes('unauthorized ip') ||
+    lower.includes('unrecognised ip') ||
+    lower.includes('unrecognized ip') ||
+    lower.includes('authorized ips') ||
+    lower.includes('535') ||
+    lower.includes('invalid login') ||
+    lower.includes('authentication failed')
+  );
+}
+
+export async function testBrevoConnection(): Promise<MailConnectionTestResponse> {
+  try {
+    const res = await fetch('/api/brevo/test-connection', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<MailConnectionTestResponse> & {
+      error?: string;
+    };
+    if (!res.ok || !data.rest || !data.smtp) {
+      return {
+        ok: false,
+        checkedAt: new Date().toISOString(),
+        overallStatus: 'blocked',
+        activeRoute: 'none',
+        failoverAvailable: false,
+        runtime: 'server',
+        transportPreference: 'auto',
+        envChecklist: {
+          hasApiKey: false,
+          hasSmtpKey: false,
+          hasSmtpUserExplicit: false,
+          hasSenderEmail: false,
+          senderEmail: '',
+        },
+        rest: {
+          configured: false,
+          ok: false,
+          code: 'unknown',
+          headline: 'Unable to probe REST API v3',
+          explanation: data.error || `Server returned HTTP ${res.status}.`,
+          fixSteps: ['Verify your deployment is online and try Re-Test Connection.'],
+          latencyMs: 0,
+        },
+        smtp: {
+          configured: false,
+          ok: false,
+          code: 'unknown',
+          headline: 'Unable to probe SMTP Relay',
+          explanation: data.error || `Server returned HTTP ${res.status}.`,
+          fixSteps: ['Verify your deployment is online and try Re-Test Connection.'],
+          latencyMs: 0,
+        },
+        primaryGuidance: null,
+        error: data.error || `Connection test failed (HTTP ${res.status}).`,
+      };
+    }
+    return data as MailConnectionTestResponse;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to reach mail connection diagnostic endpoint.';
+    return {
+      ok: false,
+      checkedAt: new Date().toISOString(),
+      overallStatus: 'blocked',
+      activeRoute: 'none',
+      failoverAvailable: false,
+      runtime: 'server',
+      transportPreference: 'auto',
+      envChecklist: {
+        hasApiKey: false,
+        hasSmtpKey: false,
+        hasSmtpUserExplicit: false,
+        hasSenderEmail: false,
+        senderEmail: '',
+      },
+      rest: {
+        configured: false,
+        ok: false,
+        code: 'network_timeout',
+        headline: 'Diagnostic request failed',
+        explanation: message,
+        fixSteps: ['Check your network connection and click Re-Test Connection.'],
+        latencyMs: 0,
+      },
+      smtp: {
+        configured: false,
+        ok: false,
+        code: 'network_timeout',
+        headline: 'Diagnostic request failed',
+        explanation: message,
+        fixSteps: ['Check your network connection and click Re-Test Connection.'],
+        latencyMs: 0,
+      },
+      primaryGuidance: null,
+      error: message,
+    };
+  }
 }
 
 export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatusResponse> {
@@ -188,7 +342,16 @@ export async function sendBrevoSingleEmail(params: {
   formReferenceId?: string;
   maxRetries?: number;
   onRetry?: (attempt: number, reason: string) => void;
-}): Promise<{ ok: boolean; messageId?: string; retried?: boolean; senderWarning?: string; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  transport?: 'api' | 'smtp';
+  failoverApplied?: boolean;
+  messageId?: string;
+  retried?: boolean;
+  senderWarning?: string;
+  errorCode?: string;
+  error?: string;
+}> {
   const { maxRetries = 2, onRetry, ...bodyParams } = params;
   let attempt = 0;
 
@@ -201,9 +364,12 @@ export async function sendBrevoSingleEmail(params: {
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        transport?: 'api' | 'smtp';
+        failoverApplied?: boolean;
         messageId?: string;
         retried?: boolean;
         senderWarning?: string;
+        errorCode?: string;
         error?: string;
       };
       if (res.status === 413) {
@@ -216,6 +382,8 @@ export async function sendBrevoSingleEmail(params: {
       if (res.ok && data.ok) {
         return {
           ok: true,
+          transport: data.transport,
+          failoverApplied: Boolean(data.failoverApplied),
           messageId: data.messageId,
           retried: Boolean(data.retried || attempt > 0),
           senderWarning: data.senderWarning,
@@ -224,14 +392,15 @@ export async function sendBrevoSingleEmail(params: {
       const errMsg = data.error || `HTTP ${res.status}`;
       const canRetry =
         attempt < maxRetries &&
-        (isRetryableDeliveryError(errMsg) || (isRetryableDeliveryError(res.status) && !errMsg.toLowerCase().includes('not yet activated')));
+        !isNonRetryableAuthMessage(errMsg) &&
+        (isRetryableDeliveryError(errMsg) || isRetryableDeliveryError(res.status));
       if (canRetry) {
         attempt += 1;
         onRetry?.(attempt, errMsg);
         await waitMs(700 * attempt);
         continue;
       }
-      return { ok: false, error: errMsg };
+      return { ok: false, errorCode: data.errorCode, error: errMsg };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Network error sending email.';
       if (attempt < maxRetries && isRetryableDeliveryError(errMsg)) {
@@ -265,6 +434,8 @@ export async function sendBrevoBatchEmails(params: {
   onRetry?: (attempt: number, reason: string) => void;
 }): Promise<{
   ok: boolean;
+  transport?: 'api' | 'smtp';
+  failoverApplied?: boolean;
   partial?: boolean;
   retried?: boolean;
   sentCount: number;
@@ -272,6 +443,7 @@ export async function sendBrevoBatchEmails(params: {
   messageIds?: string[];
   results?: BrevoBatchRecipientResult[];
   senderWarning?: string;
+  errorCode?: string;
   error?: string;
 }> {
   const { maxRetries = 2, onRetry, ...bodyParams } = params;
@@ -286,12 +458,15 @@ export async function sendBrevoBatchEmails(params: {
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
+        transport?: 'api' | 'smtp';
+        failoverApplied?: boolean;
         partial?: boolean;
         sentCount?: number;
         failedCount?: number;
         messageIds?: string[];
         results?: BrevoBatchRecipientResult[];
         senderWarning?: string;
+        errorCode?: string;
         error?: string;
       };
       if (res.status === 413) {
@@ -306,6 +481,8 @@ export async function sendBrevoBatchEmails(params: {
       if (res.ok && data.ok) {
         return {
           ok: true,
+          transport: data.transport,
+          failoverApplied: Boolean(data.failoverApplied),
           partial: Boolean(data.partial),
           retried: attempt > 0,
           sentCount: data.sentCount ?? params.versions.length,
@@ -320,7 +497,8 @@ export async function sendBrevoBatchEmails(params: {
       const canRetry =
         !hasPartialSuccess &&
         attempt < maxRetries &&
-        (isRetryableDeliveryError(errMsg) || (isRetryableDeliveryError(res.status) && !errMsg.toLowerCase().includes('not yet activated')));
+        !isNonRetryableAuthMessage(errMsg) &&
+        (isRetryableDeliveryError(errMsg) || isRetryableDeliveryError(res.status));
       if (canRetry) {
         attempt += 1;
         onRetry?.(attempt, errMsg);
@@ -332,6 +510,7 @@ export async function sendBrevoBatchEmails(params: {
         sentCount: data.sentCount ?? 0,
         failedCount: data.failedCount ?? params.versions.length,
         results: Array.isArray(data.results) ? data.results : undefined,
+        errorCode: data.errorCode,
         error: errMsg,
       };
     } catch (err) {

@@ -181,6 +181,7 @@ export async function dispatchParticipantCertificate(params: {
     eventDeadline: form.deadline,
     hasCertificateAttachment: true,
     attachmentNames: [`${bundle.fileNameBase}.pdf`],
+    origin: origin || (typeof window !== 'undefined' ? window.location.origin : undefined),
   });
 
   // Channel 0: Brevo Server Email API (best for reliable high-volume certificate delivery)

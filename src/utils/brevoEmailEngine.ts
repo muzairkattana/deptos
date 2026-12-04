@@ -484,6 +484,194 @@ export function interpolateEmailTokens(
     .replace(/\{\{\s*University\s*\}\}/gi, settings.universityName || 'University');
 }
 
+export const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
+
+/**
+ * Public, unauthenticated HTTPS URL for the official University of Engineering and Technology
+ * Mardan circular seal (SHA-256 identical to /public/assets/aistudio/small_logo_3a03b7a5.png).
+ * External mail clients (Gmail, Outlook, Apple Mail) cannot fetch localhost or cookie-gated
+ * preview origins (*.run.app), so delivered emails always use a publicly reachable HTTPS logo URL.
+ */
+export const DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL =
+  'https://www.uetmardan.edu.pk/uetm/assets/site_img/site/small_logo.png';
+
+const SAFE_RASTER_DATA_URI_RE =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+/**
+ * Returns true if the URL points to a localhost, private LAN, or cookie-gated preview host
+ * that external email image proxies (Gmail, Outlook, Yahoo) and sandboxed iframes cannot load.
+ */
+export function isPrivateOrAuthGatedOrigin(rawUrl?: string): boolean {
+  const clean = String(rawUrl ?? '').trim();
+  if (!clean) return true;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^ais-(dev|pre)-[a-z0-9.-]+\.run\.app$/i.test(host)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function isDefaultUniversityLogoAsset(candidate: string): boolean {
+  const clean = candidate.trim();
+  if (!clean) return true;
+  if (clean === DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH) return true;
+  if (clean.endsWith('/assets/aistudio/small_logo_3a03b7a5.png')) return true;
+  return false;
+}
+
+/**
+ * Resolves the official University Logo for email mastheads.
+ * Strictly prioritizes settings.universityLogoDataUrl (falling back to the official
+ * University seal) and prevents broken logo placeholders across both environments:
+ * - Preview mode (sandboxed srcDoc iframe): uses preloaded raster data URI when available
+ *   so images render in 0ms without cookies, falling back to the public HTTPS seal URL.
+ * - Delivery mode (Gmail, Outlook, Apple Mail): never emits localhost or cookie-gated
+ *   preview URLs (*.run.app), always resolving the default seal to a publicly reachable HTTPS URL.
+ */
+export function resolveEmailUniversityLogoUrl(
+  rawLogo?: string,
+  origin?: string,
+  options?: {
+    forDelivery?: boolean;
+    previewDataUri?: string;
+  }
+): string {
+  const forDelivery = options?.forDelivery ?? true;
+  const previewDataUri = String(options?.previewDataUri ?? '').trim();
+  const rawClean = String(rawLogo ?? '').trim();
+  const candidate = rawClean || DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH;
+
+  // In live sandboxed preview, prefer an explicit validated raster data URI so the logo
+  // renders instantly even behind cookie-gated preview hosts or offline.
+  if (!forDelivery && previewDataUri && SAFE_RASTER_DATA_URI_RE.test(previewDataUri) && previewDataUri.length <= 260_000) {
+    return previewDataUri;
+  }
+
+  // 1. Safe raster data URI uploaded by the institution (never svg+xml or scriptable formats)
+  if (SAFE_RASTER_DATA_URI_RE.test(candidate)) {
+    return candidate.length <= 260_000 ? candidate : '';
+  }
+
+  // 2. Absolute http/https URL
+  if (/^https?:\/\//i.test(candidate)) {
+    const safeUrl = sanitizePublicEmailUrl(candidate);
+    if (!safeUrl) return '';
+    if (isDefaultUniversityLogoAsset(safeUrl) && isPrivateOrAuthGatedOrigin(safeUrl)) {
+      return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+    }
+    return safeUrl;
+  }
+
+  // 3. Relative workspace public asset path (e.g. /assets/aistudio/small_logo_3a03b7a5.png)
+  if (candidate.startsWith('/') && !candidate.startsWith('//') && !candidate.includes('..')) {
+    const cleanOrigin = sanitizePublicEmailUrl(origin);
+    if (isDefaultUniversityLogoAsset(candidate)) {
+      // Only attach the app origin if it is genuinely public (not localhost or cookie-gated preview).
+      if (cleanOrigin && !isPrivateOrAuthGatedOrigin(cleanOrigin)) {
+        return `${cleanOrigin.replace(/\/$/, '')}${candidate}`;
+      }
+      return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+    }
+    if (cleanOrigin && (!forDelivery || !isPrivateOrAuthGatedOrigin(cleanOrigin))) {
+      return `${cleanOrigin.replace(/\/$/, '')}${candidate}`;
+    }
+    return forDelivery ? DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL : candidate;
+  }
+
+  return '';
+}
+
+/**
+ * Server-side email HTML sanitizer/preparer that ensures the University Logo NEVER breaks
+ * in Gmail, Outlook, or Apple Mail:
+ * 1. Rewrites any localhost, relative, or cookie-gated preview URL for the default seal
+ *    (or the default public URL) to the fastest available public CDN URL (e.g. mirrored CDN).
+ * 2. Converts custom uploaded base64 raster data URIs on `class="email-logo"` into inline
+ *    CID attachments (when supported by transactional delivery), because Gmail strips `data:` URIs.
+ */
+export function prepareEmailHtmlForDelivery(params: {
+  htmlContent: string;
+  hostedDefaultLogoUrl?: string;
+  allowInlineCidAttachment?: boolean;
+}): {
+  htmlContent: string;
+  inlineAttachments: BrevoAttachmentInput[];
+} {
+  const targetDefaultLogo =
+    sanitizePublicEmailUrl(params.hostedDefaultLogoUrl) ||
+    DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+  const allowCid = Boolean(params.allowInlineCidAttachment);
+  const inlineAttachments: BrevoAttachmentInput[] = [];
+  let html = String(params.htmlContent ?? '');
+
+  // Rewrite any default University Logo URL (relative, localhost, ais-dev/ais-pre, or uetmardan default)
+  // to the fastest hosted CDN URL.
+  const escapedTarget = escapeEmailHtml(targetDefaultLogo);
+  html = html.replace(
+    /(<img\b[^>]*\bsrc=["'])([^"']+)(["'][^>]*>)/gi,
+    (fullMatch, prefix: string, rawSrc: string, suffix: string) => {
+      const src = rawSrc.trim();
+      const isEmailLogoTag = /\bclass=["'][^"']*\bemail-logo\b[^"']*["']/i.test(fullMatch);
+
+      // Default seal path (relative, localhost, auth-gated preview, or default public URL)
+      if (
+        src === DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL ||
+        src === DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH ||
+        src.endsWith('/assets/aistudio/small_logo_3a03b7a5.png')
+      ) {
+        return `${prefix}${escapedTarget}${suffix}`;
+      }
+
+      // Any auth-gated preview URL on the email-logo tag falls back to the hosted University Logo
+      if (isEmailLogoTag && /^https?:\/\//i.test(src) && isPrivateOrAuthGatedOrigin(src)) {
+        return `${prefix}${escapedTarget}${suffix}`;
+      }
+
+      // Custom uploaded raster data URI on the email-logo tag -> inline CID attachment (Gmail strips data: URIs)
+      if (isEmailLogoTag && SAFE_RASTER_DATA_URI_RE.test(src)) {
+        if (allowCid) {
+          const match = src.match(SAFE_RASTER_DATA_URI_RE);
+          if (match) {
+            const rawExt = match[1].toLowerCase();
+            const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+            const b64 = match[2].replace(/\s+/g, '');
+            const cidName = `university-logo.${ext}`;
+            if (b64 && estimateBase64DecodedBytes(b64) <= 500_000) {
+              if (!inlineAttachments.some((a) => a.name === cidName)) {
+                inlineAttachments.push({ name: cidName, content: b64 });
+              }
+              return `${prefix}cid:${cidName}${suffix}`;
+            }
+          }
+        }
+        // In campaign mode (no attachments), fall back to the public hosted University Logo
+        return `${prefix}${escapedTarget}${suffix}`;
+      }
+
+      return fullMatch;
+    }
+  );
+
+  return { htmlContent: html, inlineAttachments };
+}
+
 export type EmailLayoutStyle = 'executive' | 'editorial' | 'minimal';
 
 export interface PresetEmailTemplateResult {
@@ -504,18 +692,14 @@ export function buildPresetEmailTemplate(params: {
 }): PresetEmailTemplateResult {
   const { preset, form, settings, formUrl } = params;
   const eventName = form?.title || `${settings.departmentName} Event`;
-  const venueBlock = form?.venue ? `\nVenue: ${form.venue}` : '';
-  const deadlineBlock = form?.deadline ? `\nDeadline: ${form.deadline}` : '';
-  const detailsBlock =
-    venueBlock || deadlineBlock ? `\n${[venueBlock.trim(), deadlineBlock.trim()].filter(Boolean).join('\n')}` : '';
   const sig = settings.defaultPostSignature?.trim()
     ? `\n\n${settings.defaultPostSignature.trim()}`
-    : `\n\nBest regards,\n${settings.departmentName}\n${settings.universityName}`;
+    : `\n\nSincerely,\n${settings.departmentName}`;
 
   if (preset === 'verification_badge') {
     return {
-      subject: `Official Verification Pass & QR Badge — {{Event Title}}`,
-      body: `Dear {{Participant Name}},\n\nYour registration for **{{Event Title}}** has been confirmed. Your official entry verification pass is ready and attached to this email for quick check-in.${detailsBlock}\n\n**Check-In Instructions:**\n- Present the attached QR Verification Badge on your phone or printed copy at the registration desk.\n- Keep your verification code (**{{Verification Code}}**) ready in case offline check-in is needed.\n- Please arrive at least 15 minutes prior to the opening session.\n\nImportant: This pass is issued specifically to **{{Participant Name}}** and is non-transferable.${sig}`,
+      subject: `Verification Pass & QR Badge — {{Event Title}}`,
+      body: `Dear {{Participant Name}},\n\nYour registration for **{{Event Title}}** is confirmed. Your official QR Verification Badge is attached for quick entry at the registration desk.\n\n- Present the attached QR badge (phone or print) at check-in.\n- Arrive 15 minutes early; this pass is personal and non-transferable.${sig}`,
       ctaLabel: 'Open Live Verification Pass',
       ctaUrl: '{{Verification Link}}',
       includeVerificationBox: true,
@@ -526,8 +710,8 @@ export function buildPresetEmailTemplate(params: {
 
   if (preset === 'certificate') {
     return {
-      subject: `Official Digital Certificate Awarded — {{Event Title}}`,
-      body: `Dear {{Participant Name}},\n\nCongratulations on your successful participation in **{{Event Title}}** organized by ${settings.departmentName}, ${settings.universityName}. We are pleased to present your personalized official certificate (**{{Certificate ID}}**), attached directly to this email.\n\n**How to Use Your Certificate:**\n- Download and archive the attached high-resolution PDF copy for your academic or professional portfolio.\n- Share your official verification link below with employers, institutions, or LinkedIn for instant online validation.\n\nNote: If you notice any correction needed in your name or registration record, simply reply to this email.${sig}`,
+      subject: `Official Certificate Awarded — {{Event Title}}`,
+      body: `Dear {{Participant Name}},\n\nCongratulations on completing **{{Event Title}}**. Your official digital certificate (**{{Certificate ID}}**) is attached as a high-resolution PDF.\n\n- Save the attached PDF for your academic and professional records.\n- Use the verification button below to confirm authenticity online anytime.${sig}`,
       ctaLabel: 'Verify Certificate Online',
       ctaUrl: '{{Verification Link}}',
       includeVerificationBox: true,
@@ -538,9 +722,9 @@ export function buildPresetEmailTemplate(params: {
 
   if (preset === 'form_link') {
     return {
-      subject: `Registration Now Open: ${eventName} — ${settings.departmentName}`,
-      body: `Dear {{Participant Name}},\n\nYou are formally invited to register for **${eventName}**, hosted by ${settings.departmentName}, ${settings.universityName}.${detailsBlock}\n\n**How to Complete Registration:**\n- Click the registration button below to access the official online form.\n- Enter your accurate academic or institutional details so your verification pass and certificate are issued smoothly.\n- Submit before the closing deadline to confirm your seat.${sig}`,
-      ctaLabel: 'Complete Online Registration',
+      subject: `Registration Open: ${eventName}`,
+      body: `Dear {{Participant Name}},\n\nYou are invited to register for **${eventName}**, hosted by ${settings.departmentName}.\n\n- Complete the online form below using your official academic details.\n- Submit before the closing date to receive your confirmation pass.${sig}`,
+      ctaLabel: 'Complete Registration',
       ctaUrl: formUrl || '{{Form Link}}',
       includeVerificationBox: false,
       includeSummaryCard: Boolean(form?.venue || form?.deadline),
@@ -550,8 +734,8 @@ export function buildPresetEmailTemplate(params: {
 
   if (preset === 'reminder') {
     return {
-      subject: `Important Reminder: {{Event Title}} — ${settings.departmentName}`,
-      body: `Dear {{Participant Name}},\n\nThis is a courtesy reminder regarding your upcoming participation in **{{Event Title}}**. We look forward to welcoming you.${detailsBlock}\n\n**Before You Arrive:**\n- Arrive 15 minutes early to complete registration desk check-in without delay.\n- Keep your Registration ID (**{{Reg No}}**) and Verification Code (**{{Verification Code}}**) accessible.\n- Open your live digital verification pass below for instant QR scanning at entry.${sig}`,
+      subject: `Reminder: {{Event Title}} — Check-In Details`,
+      body: `Dear {{Participant Name}},\n\nThis is a formal reminder for your upcoming session in **{{Event Title}}**. Please review your check-in details below.\n\n- Arrive 15 minutes prior to the start time for smooth entry.\n- Keep your Verification Code (**{{Verification Code}}**) or live pass ready.${sig}`,
       ctaLabel: 'Open Live Verification Pass',
       ctaUrl: '{{Verification Link}}',
       includeVerificationBox: true,
@@ -562,8 +746,8 @@ export function buildPresetEmailTemplate(params: {
 
   if (preset === 'custom') {
     return {
-      subject: `Official Communication — ${settings.departmentName}`,
-      body: `Dear {{Participant Name}},\n\nWrite your structured announcement or update here.\n\n**Key Highlights:**\n- First important point for participants\n- Second important point or next step\n\nNote: Add any important deadline, room change, or contact detail here.${sig}`,
+      subject: `Official Notice — ${settings.departmentName}`,
+      body: `Dear {{Participant Name}},\n\nWrite a clear, concise message for your participants here.\n\n- First key detail or action item\n- Second key detail or deadline${sig}`,
       ctaLabel: '',
       ctaUrl: '',
       includeVerificationBox: false,
@@ -574,9 +758,9 @@ export function buildPresetEmailTemplate(params: {
 
   // Default: 'announcement'
   return {
-    subject: `Official Announcement: ${eventName} — ${settings.departmentName}`,
-    body: `Dear {{Participant Name}},\n\nWe are pleased to share an official update regarding **${eventName}** from ${settings.departmentName}, ${settings.universityName}.${detailsBlock}\n\n**Key Details & Next Steps:**\n- Review the program details and schedule summarized below.\n- Keep an eye on your inbox for your verification badge and session updates.\n- Reply directly to this email if you need any assistance from the coordinating team.${sig}`,
-    ctaLabel: formUrl ? 'View Program Details' : '',
+    subject: `Official Announcement: ${eventName}`,
+    body: `Dear {{Participant Name}},\n\nWe are pleased to share an official update regarding **${eventName}** from ${settings.departmentName}.\n\n- Review the key program details summarized below.\n- Reply directly to this email if you need any assistance.${sig}`,
+    ctaLabel: formUrl ? 'View Program Form' : '',
     ctaUrl: formUrl || '',
     includeVerificationBox: false,
     includeSummaryCard: true,
@@ -584,9 +768,9 @@ export function buildPresetEmailTemplate(params: {
   };
 }
 
-function deriveDepartmentMonogram(departmentName: string, universityName?: string): string {
-  const stopWords = new Set(['of', 'the', 'and', 'for', 'in', 'department', 'dept', 'faculty', 'school', 'center', 'centre']);
-  const tokens = String(departmentName || '')
+function deriveUniversityMonogram(universityName?: string): string {
+  const stopWords = new Set(['of', 'the', 'and', 'for', 'in']);
+  const tokens = String(universityName || '')
     .replace(/[^A-Za-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
@@ -595,14 +779,7 @@ function deriveDepartmentMonogram(departmentName: string, universityName?: strin
   if (pool.length >= 2) {
     return `${pool[0][0]}${pool[1][0]}`.toUpperCase();
   }
-  if (pool.length === 1 && pool[0].length >= 2) {
-    return pool[0].slice(0, 2).toUpperCase();
-  }
-  const uniLetters = String(universityName || 'DP')
-    .replace(/[^A-Za-z]/g, '')
-    .slice(0, 2)
-    .toUpperCase();
-  return uniLetters || 'DP';
+  return (pool[0] || 'UN').slice(0, 2).toUpperCase();
 }
 
 function applySafeInlineFormatting(escapedText: string): string {
@@ -648,7 +825,7 @@ function formatStructuredEmailSections(
     // Horizontal divider
     if (/^(-{3,}|_{3,}|\*{3,})$/.test(rawBlock)) {
       out.push(
-        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;"><tr><td style="border-top:1px solid #E2E8F0;font-size:0;line-height:0;">&nbsp;</td></tr></table>`
+        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:14px 0;"><tr><td style="border-top:1px solid #E2E8F0;font-size:0;line-height:0;">&nbsp;</td></tr></table>`
       );
       continue;
     }
@@ -662,10 +839,10 @@ function formatStructuredEmailSections(
       const label = escapeEmailHtml(singleNoticeMatch[1].toUpperCase());
       const content = applySafeInlineFormatting(escapeEmailHtml(singleNoticeMatch[2].trim()));
       out.push(
-        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;">
+        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:12px 0;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">
           <tr>
-            <td style="padding:13px 16px;font-size:13.5px;line-height:1.65;color:#334155;">
-              <span style="display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:0.06em;color:${escapeEmailHtml(safeAccent)};text-transform:uppercase;margin-right:8px;">${label}</span>${content}
+            <td style="padding:10px 14px;font-size:13px;line-height:1.55;color:#334155;">
+              <span style="display:inline-block;font-size:10px;font-weight:700;letter-spacing:0.06em;color:${escapeEmailHtml(safeAccent)};text-transform:uppercase;margin-right:7px;">${label}</span>${content}
             </td>
           </tr>
         </table>`
@@ -682,13 +859,13 @@ function formatStructuredEmailSections(
           const v = applySafeInlineFormatting(escapeEmailHtml(match[2].trim()));
           const borderTop = rIdx > 0 ? 'border-top:1px solid #E2E8F0;' : '';
           return `<tr>
-            <td style="padding:9px 14px;${borderTop}width:118px;vertical-align:top;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#64748B;">${k}</td>
-            <td style="padding:9px 14px;${borderTop}vertical-align:top;font-size:13.5px;font-weight:600;color:#0F172A;line-height:1.5;">${v}</td>
+            <td style="padding:7px 12px;${borderTop}width:104px;vertical-align:top;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#64748B;">${k}</td>
+            <td style="padding:7px 12px;${borderTop}vertical-align:top;font-size:13px;font-weight:600;color:#0F172A;line-height:1.45;word-break:break-word;">${v}</td>
           </tr>`;
         })
         .join('');
       out.push(
-        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;border-collapse:separate;">
+        `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:12px 0;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;border-collapse:separate;">
           ${rowsHtml}
         </table>`
       );
@@ -702,7 +879,7 @@ function formatStructuredEmailSections(
       let introHtml = '';
       const bulletLines = isBulletLine(lines[0]) ? lines : lines.slice(1);
       if (!isBulletLine(lines[0])) {
-        introHtml = `<p style="margin:0 0 10px 0;font-size:14px;font-weight:700;color:#0F172A;line-height:1.5;">${applySafeInlineFormatting(
+        introHtml = `<p style="margin:0 0 7px 0;font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.45;">${applySafeInlineFormatting(
           escapeEmailHtml(lines[0])
         )}</p>`;
       }
@@ -710,13 +887,13 @@ function formatStructuredEmailSections(
         .map((line) => {
           const itemText = applySafeInlineFormatting(escapeEmailHtml(line.replace(/^[-•*]\s+/, '').trim()));
           return `<tr>
-            <td width="18" valign="top" style="padding:3px 0 8px 0;color:${escapeEmailHtml(safeAccent)};font-size:16px;line-height:1.4;font-weight:700;">&#8226;</td>
-            <td valign="top" style="padding:3px 0 8px 0;font-size:14px;line-height:1.65;color:#334155;">${itemText}</td>
+            <td width="16" valign="top" style="padding:2px 0 6px 0;color:${escapeEmailHtml(safeAccent)};font-size:15px;line-height:1.35;font-weight:700;">&#8226;</td>
+            <td valign="top" style="padding:2px 0 6px 0;font-size:13.5px;line-height:1.58;color:#334155;">${itemText}</td>
           </tr>`;
         })
         .join('');
       out.push(
-        `<div style="margin:14px 0 16px 0;">
+        `<div style="margin:10px 0 12px 0;">
           ${introHtml}
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">${listRows}</table>
         </div>`
@@ -724,17 +901,17 @@ function formatStructuredEmailSections(
       continue;
     }
 
-    // Trailing sign-off block (extracted so it renders cleanly after CTA & credentials)
+    // Trailing sign-off block (extracted so it renders cleanly after the card & CTA)
     if (idx === blocks.length - 1 && SIGN_OFF_RE.test(lines[0])) {
       const signLinesHtml = lines
         .map((line, lIdx) => {
           const formatted = applySafeInlineFormatting(escapeEmailHtml(line));
-          if (lIdx === 0) return `<div style="color:#64748B;font-size:13.5px;margin-bottom:4px;">${formatted}</div>`;
-          if (lIdx === 1) return `<div style="color:#0F172A;font-size:14px;font-weight:700;">${formatted}</div>`;
-          return `<div style="color:#475569;font-size:13px;">${formatted}</div>`;
+          if (lIdx === 0) return `<div style="color:#64748B;font-size:12.5px;margin-bottom:2px;">${formatted}</div>`;
+          if (lIdx === 1) return `<div style="color:#0F172A;font-size:13.5px;font-weight:700;">${formatted}</div>`;
+          return `<div style="color:#475569;font-size:12.5px;">${formatted}</div>`;
         })
         .join('');
-      signOffHtml = `<div style="margin:24px 0 4px 0;padding-top:16px;border-top:1px solid #E2E8F0;line-height:1.55;">
+      signOffHtml = `<div style="margin:18px 0 2px 0;padding-top:14px;border-top:1px solid #E2E8F0;line-height:1.5;">
           ${signLinesHtml}
         </div>`;
       continue;
@@ -743,19 +920,19 @@ function formatStructuredEmailSections(
     // Salutation line (first paragraph)
     if (idx === 0 && lines.length === 1 && SALUTATION_RE.test(lines[0])) {
       out.push(
-        `<p style="margin:0 0 14px 0;font-size:15px;font-weight:700;color:#0F172A;line-height:1.5;">${applySafeInlineFormatting(
+        `<p style="margin:0 0 10px 0;font-size:14.5px;font-weight:700;color:#0F172A;line-height:1.45;">${applySafeInlineFormatting(
           escapeEmailHtml(lines[0])
         )}</p>`
       );
       continue;
     }
 
-    // Standard editorial paragraph
+    // Standard formal paragraph
     const formattedLines = lines
       .map((line) => applySafeInlineFormatting(escapeEmailHtml(line)))
       .join('<br/>');
     out.push(
-      `<p style="margin:0 0 15px 0;font-size:14.5px;line-height:1.7;color:#334155;">${formattedLines}</p>`
+      `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.62;color:#334155;">${formattedLines}</p>`
     );
   }
 
@@ -763,7 +940,8 @@ function formatStructuredEmailSections(
 }
 
 /**
- * Generates executive, cross-client responsive HTML email markup (Gmail, Outlook, Apple Mail, Mobile).
+ * Generates concise, formal, mobile-first cross-client HTML email markup
+ * (Gmail, Outlook, Apple Mail, Android & iOS Mail) featuring the official University Logo.
  * All dynamic tokens and user copy are strictly HTML-escaped; CTA and banner URLs
  * are validated to allow only http/https schemes.
  */
@@ -788,6 +966,9 @@ export function buildBrandedEmailHtml(params: {
   replyToEmail?: string;
   preheaderText?: string;
   issuedDateLabel?: string;
+  origin?: string;
+  forDelivery?: boolean;
+  previewLogoDataUri?: string;
 }): string {
   const {
     subject,
@@ -810,6 +991,9 @@ export function buildBrandedEmailHtml(params: {
     replyToEmail,
     preheaderText,
     issuedDateLabel,
+    origin,
+    forDelivery = true,
+    previewLogoDataUri,
   } = params;
 
   const accent = /^#[0-9A-Fa-f]{6}$/.test(settings.accentColor || '')
@@ -820,12 +1004,13 @@ export function buildBrandedEmailHtml(params: {
   const safeCtaUrl = sanitizePublicEmailUrl(ctaUrl);
   const safeCtaLabel = (ctaLabel || '').trim();
   const safeVerifyUrl = sanitizePublicEmailUrl(recipient.verificationUrl);
-  const safeLogoUrl = sanitizePublicEmailUrl(
-    settings.logoDataUrl || settings.universityLogoDataUrl
-  );
+  const safeUniLogoSrc = resolveEmailUniversityLogoUrl(settings.universityLogoDataUrl, origin, {
+    forDelivery,
+    previewDataUri: forDelivery ? undefined : previewLogoDataUri,
+  });
   const safeReplyTo = isValidEmailAddress(replyToEmail || '') ? String(replyToEmail).trim() : '';
 
-  const monogram = deriveDepartmentMonogram(settings.departmentName, settings.universityName);
+  const uniMonogram = deriveUniversityMonogram(settings.universityName);
   const badgeCategory = (categoryLabel || subtitle || 'Official Communication').trim();
   const dateStamp =
     issuedDateLabel ||
@@ -836,7 +1021,7 @@ export function buildBrandedEmailHtml(params: {
     String(bodyText || '')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 130);
+      .slice(0, 120);
 
   const fontStack =
     "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
@@ -845,20 +1030,21 @@ export function buildBrandedEmailHtml(params: {
 
   const { mainHtml: bodyHtml, signOffHtml } = formatStructuredEmailSections(bodyText, accent);
 
-  // Institutional emblem cell (uses hosted HTTPS logo if valid, else crisp monogram tile)
-  const emblemHtml = safeLogoUrl
-    ? `<img src="${escapeEmailHtml(safeLogoUrl)}" alt="${escapeEmailHtml(settings.departmentName)}" width="42" height="42" style="display:block;width:42px;height:42px;border-radius:10px;object-fit:cover;border:1px solid rgba(255,255,255,0.2);background:#FFFFFF;" />`
-    : `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="width:42px;height:42px;border-radius:10px;background:${
+  // Official University Logo seal (replaces any random department monogram)
+  const logoBorder = layoutStyle === 'executive' ? '2px solid rgba(255,255,255,0.28)' : '1px solid #E2E8F0';
+  const emblemHtml = safeUniLogoSrc
+    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(settings.universityName)}" width="48" height="48" border="0" style="display:block;width:48px;height:48px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:2px;border:${logoBorder};box-sizing:border-box;" />`
+    : `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="width:46px;height:46px;border-radius:50%;background:${
         layoutStyle === 'executive' ? escapeEmailHtml(accent) : '#0F172A'
       };">
         <tr>
-          <td align="center" valign="middle" style="font-family:${fontStack};font-size:15px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;">
-            ${escapeEmailHtml(monogram)}
+          <td align="center" valign="middle" style="font-family:${fontStack};font-size:14px;font-weight:800;letter-spacing:0.04em;color:#FFFFFF;">
+            ${escapeEmailHtml(uniMonogram)}
           </td>
         </tr>
       </table>`;
 
-  // Masthead variations for the 3 visual layouts (responsive mobile stacking)
+  // Compact institutional masthead variations featuring the University Logo
   let mastheadHtml = '';
   if (layoutStyle === 'editorial') {
     mastheadHtml = `
@@ -866,26 +1052,26 @@ export function buildBrandedEmailHtml(params: {
         <td style="height:4px;background:${escapeEmailHtml(accent)};font-size:0;line-height:0;">&nbsp;</td>
       </tr>
       <tr>
-        <td class="email-pad-x" style="padding:24px 32px 20px 32px;background:#FFFFFF;border-bottom:1px solid #E2E8F0;">
+        <td class="email-pad-x" style="padding:18px 26px 14px 26px;background:#FFFFFF;border-bottom:1px solid #E2E8F0;">
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
             <tr>
-              <td width="52" valign="middle" style="padding-right:10px;">${emblemHtml}</td>
+              <td width="58" valign="middle" style="padding-right:10px;">${emblemHtml}</td>
               <td valign="middle">
-                <div style="font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.09em;color:#64748B;line-height:1.4;">
+                <div class="email-uni-name" style="font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#64748B;line-height:1.35;">
                   ${escapeEmailHtml(settings.universityName)}
                 </div>
-                <div style="font-family:${serifStack};font-size:20px;font-weight:700;color:#0F172A;margin-top:3px;line-height:1.25;">
+                <div class="email-dept-title" style="font-family:${serifStack};font-size:18px;font-weight:700;color:#0F172A;margin-top:2px;line-height:1.25;">
                   ${escapeEmailHtml(settings.departmentName)}
                 </div>
               </td>
             </tr>
           </table>
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:14px;border-top:1px solid #F1F5F9;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:11px;border-top:1px solid #F1F5F9;">
             <tr>
-              <td style="padding-top:10px;font-family:${fontStack};font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:${escapeEmailHtml(accent)};">
+              <td style="padding-top:8px;font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:${escapeEmailHtml(accent)};">
                 ${escapeEmailHtml(badgeCategory)}
               </td>
-              <td align="right" style="padding-top:10px;font-family:${fontStack};font-size:11px;font-weight:600;color:#94A3B8;white-space:nowrap;">
+              <td align="right" style="padding-top:8px;font-family:${fontStack};font-size:10.5px;font-weight:600;color:#94A3B8;white-space:nowrap;">
                 ${escapeEmailHtml(dateStamp)}
               </td>
             </tr>
@@ -895,25 +1081,31 @@ export function buildBrandedEmailHtml(params: {
   } else if (layoutStyle === 'minimal') {
     mastheadHtml = `
       <tr>
-        <td class="email-pad-x" style="padding:22px 32px 18px 32px;background:#FFFFFF;border-bottom:1px solid #E2E8F0;">
+        <td class="email-pad-x" style="padding:18px 26px 14px 26px;background:#FFFFFF;border-bottom:1px solid #E2E8F0;">
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
             <tr>
-              <td valign="middle">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${escapeEmailHtml(accent)};margin-right:8px;vertical-align:middle;"></span>
-                <span style="font-family:${fontStack};font-size:13.5px;font-weight:700;color:#0F172A;vertical-align:middle;">
-                  ${escapeEmailHtml(settings.departmentName)}
-                </span>
+              <td width="46" valign="middle" style="padding-right:10px;">
+                ${
+                  safeUniLogoSrc
+                    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(settings.universityName)}" width="38" height="38" style="display:block;width:38px;height:38px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:1px;border:1px solid #E2E8F0;" />`
+                    : emblemHtml
+                }
               </td>
-              <td align="right" valign="middle" style="font-family:${fontStack};font-size:11px;font-weight:600;color:#64748B;white-space:nowrap;">
+              <td valign="middle">
+                <div style="font-family:${fontStack};font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.3;">
+                  ${escapeEmailHtml(settings.departmentName)}
+                </div>
+                <div style="font-family:${fontStack};font-size:11px;color:#64748B;line-height:1.35;margin-top:1px;">
+                  ${escapeEmailHtml(settings.universityName)}
+                </div>
+              </td>
+              <td align="right" valign="top" style="font-family:${fontStack};font-size:10.5px;font-weight:600;color:#94A3B8;white-space:nowrap;padding-left:8px;">
                 ${escapeEmailHtml(dateStamp)}
               </td>
             </tr>
           </table>
-          <div style="margin-top:10px;font-family:${fontStack};font-size:17px;font-weight:700;color:#0F172A;line-height:1.35;">
+          <div style="margin-top:10px;padding-top:9px;border-top:1px solid #F1F5F9;font-family:${fontStack};font-size:15px;font-weight:700;color:#0F172A;line-height:1.35;">
             ${escapeEmailHtml(subject || badgeCategory)}
-          </div>
-          <div style="margin-top:4px;font-family:${fontStack};font-size:11.5px;color:#64748B;">
-            ${escapeEmailHtml(settings.universityName)} &middot; ${escapeEmailHtml(badgeCategory)}
           </div>
         </td>
       </tr>`;
@@ -924,26 +1116,26 @@ export function buildBrandedEmailHtml(params: {
         <td style="height:4px;background:${escapeEmailHtml(accent)};font-size:0;line-height:0;">&nbsp;</td>
       </tr>
       <tr>
-        <td class="email-pad-x" style="padding:24px 32px 20px 32px;background:#0F172A;color:#FFFFFF;">
+        <td class="email-pad-x" style="padding:18px 26px 14px 26px;background:#0F172A;color:#FFFFFF;">
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
             <tr>
-              <td width="52" valign="middle" style="padding-right:10px;">${emblemHtml}</td>
+              <td width="58" valign="middle" style="padding-right:10px;">${emblemHtml}</td>
               <td valign="middle">
-                <div style="font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.09em;color:#94A3B8;line-height:1.4;">
+                <div class="email-uni-name" style="font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#94A3B8;line-height:1.35;">
                   ${escapeEmailHtml(settings.universityName)}
                 </div>
-                <div style="font-family:${fontStack};font-size:19px;font-weight:700;color:#FFFFFF;margin-top:3px;line-height:1.25;">
+                <div class="email-dept-title" style="font-family:${fontStack};font-size:17.5px;font-weight:700;color:#FFFFFF;margin-top:2px;line-height:1.25;">
                   ${escapeEmailHtml(settings.departmentName)}
                 </div>
               </td>
             </tr>
           </table>
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:14px;border-top:1px solid rgba(148,163,184,0.22);">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:11px;border-top:1px solid rgba(148,163,184,0.22);">
             <tr>
-              <td style="padding-top:10px;font-family:${fontStack};font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#CBD5E1;">
+              <td style="padding-top:8px;font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#CBD5E1;">
                 ${escapeEmailHtml(badgeCategory)}
               </td>
-              <td align="right" style="padding-top:10px;font-family:${fontStack};font-size:11px;font-weight:600;color:#94A3B8;white-space:nowrap;">
+              <td align="right" style="padding-top:8px;font-family:${fontStack};font-size:10.5px;font-weight:600;color:#94A3B8;white-space:nowrap;">
                 ${escapeEmailHtml(dateStamp)}
               </td>
             </tr>
@@ -956,78 +1148,102 @@ export function buildBrandedEmailHtml(params: {
   const bannerRow = safeBannerUrl
     ? `<tr>
         <td style="padding:0;background:#F8FAFC;border-bottom:1px solid #E2E8F0;">
-          <img src="${escapeEmailHtml(safeBannerUrl)}" alt="${escapeEmailHtml(recipient.formTitle || 'Event banner')}" width="600" style="display:block;width:100%;max-height:300px;object-fit:cover;border:0;" />
+          <img src="${escapeEmailHtml(safeBannerUrl)}" alt="${escapeEmailHtml(recipient.formTitle || 'Event banner')}" width="600" style="display:block;width:100%;max-height:240px;object-fit:cover;border:0;" />
         </td>
       </tr>`
     : '';
 
-  // Optional Certificate Award Highlight Block
-  const certHighlightHtml = hasCertificateAttachment
-    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;">
-        <tr>
-          <td style="padding:16px 18px;">
-            <div style="font-family:${fontStack};font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:${escapeEmailHtml(accent)};">
-              Official Digital Certificate Attached
-            </div>
-            <div style="font-family:${fontStack};font-size:15px;font-weight:700;color:#0F172A;margin-top:4px;">
-              Awarded to ${escapeEmailHtml(recipient.name)}
-            </div>
-            <div style="font-family:${fontStack};font-size:12.5px;color:#475569;margin-top:4px;line-height:1.55;">
-              Your print-ready PDF certificate for <strong style="color:#0F172A;">${escapeEmailHtml(recipient.formTitle)}</strong> is attached directly to this email.
-            </div>
-            ${
-              recipient.certificateId
-                ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid #E2E8F0;font-family:${fontStack};font-size:11.5px;color:#64748B;">
-                    Certificate ID: <strong style="font-family:${monoStack};color:#0F172A;">${escapeEmailHtml(recipient.certificateId)}</strong>
-                  </div>`
-                : ''
-            }
-          </td>
-        </tr>
-      </table>`
-    : '';
-
-  // Optional Event & Registration Summary Card (only populated fields)
+  // ONE UNIFIED, COMPACT INSTITUTIONAL RECORD & CREDENTIALS CARD (eliminates redundant stacked boxes)
   const resolvedVenue = (eventVenue || recipient.form?.venue || '').trim();
   const resolvedDeadline = (eventDeadline || recipient.form?.deadline || '').trim();
-  const summaryRows: Array<{ label: string; value: string; mono?: boolean }> = [];
-  if (includeSummaryCard) {
+  const showVerificationDetails = Boolean(
+    includeVerificationBox && (recipient.verificationCode || recipient.certificateId)
+  );
+  const showUnifiedCard =
+    Boolean(includeSummaryCard) || showVerificationDetails || Boolean(hasCertificateAttachment);
+
+  const unifiedRows: Array<{ label: string; value: string; mono?: boolean }> = [];
+  if (showUnifiedCard) {
     if (recipient.formTitle) {
-      summaryRows.push({ label: 'Program / Event', value: recipient.formTitle });
+      unifiedRows.push({ label: 'Event', value: recipient.formTitle });
     }
     if (recipient.name) {
-      summaryRows.push({ label: 'Participant', value: recipient.name });
+      unifiedRows.push({ label: 'Participant', value: recipient.name });
     }
     if (recipient.regNo) {
-      summaryRows.push({ label: 'Registration ID', value: recipient.regNo, mono: true });
+      unifiedRows.push({ label: 'Reg. No', value: recipient.regNo, mono: true });
+    }
+    if ((hasCertificateAttachment || showVerificationDetails) && recipient.certificateId) {
+      unifiedRows.push({ label: 'Certificate ID', value: recipient.certificateId, mono: true });
     }
     if (resolvedVenue) {
-      summaryRows.push({ label: 'Venue', value: resolvedVenue });
+      unifiedRows.push({ label: 'Venue', value: resolvedVenue });
     }
     if (resolvedDeadline) {
-      summaryRows.push({ label: 'Date / Deadline', value: resolvedDeadline, mono: true });
+      unifiedRows.push({ label: 'Date / Deadline', value: resolvedDeadline, mono: true });
     }
-    if (recipient.status && recipient.sourceType === 'record') {
-      summaryRows.push({ label: 'Registration Status', value: recipient.status });
+    if (recipient.status && recipient.sourceType === 'record' && !hasCertificateAttachment) {
+      unifiedRows.push({ label: 'Status', value: recipient.status });
     }
   }
 
-  const summaryCardHtml =
-    includeSummaryCard && summaryRows.length >= 2
-      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;border-collapse:separate;">
+  const cardHeading = hasCertificateAttachment
+    ? 'Official Digital Certificate'
+    : showVerificationDetails
+    ? 'Verification Pass & Record'
+    : 'Event Summary';
+
+  const cardRightTag = hasCertificateAttachment
+    ? 'PDF Attached'
+    : hasVerificationBadgeAttachment
+    ? 'QR Badge Attached'
+    : recipient.status && recipient.sourceType === 'record'
+    ? recipient.status
+    : '';
+
+  const unifiedCardHtml =
+    showUnifiedCard && (unifiedRows.length > 0 || showVerificationDetails)
+      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:14px 0 16px 0;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;border-collapse:separate;overflow:hidden;">
           <tr>
-            <td colspan="2" style="padding:11px 16px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;font-family:${fontStack};font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#475569;border-radius:12px 12px 0 0;">
-              Event &amp; Registration Summary
+            <td colspan="2" style="padding:9px 14px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td style="font-family:${fontStack};font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#475569;">
+                    ${escapeEmailHtml(cardHeading)}
+                  </td>
+                  ${
+                    cardRightTag
+                      ? `<td align="right" style="font-family:${fontStack};font-size:10.5px;font-weight:700;color:${escapeEmailHtml(accent)};white-space:nowrap;padding-left:8px;">
+                          ${escapeEmailHtml(cardRightTag)}
+                        </td>`
+                      : ''
+                  }
+                </tr>
+              </table>
             </td>
           </tr>
-          ${summaryRows
+          ${
+            showVerificationDetails && recipient.verificationCode
+              ? `<tr>
+                  <td colspan="2" style="padding:10px 14px;background:#F8FAFC;border-bottom:1px solid #E2E8F0;">
+                    <div style="font-family:${fontStack};font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.07em;color:#64748B;">
+                      Verification Code
+                    </div>
+                    <div style="font-family:${monoStack};font-size:14.5px;font-weight:700;letter-spacing:0.04em;color:#0F172A;margin-top:2px;word-break:break-all;">
+                      ${escapeEmailHtml(recipient.verificationCode)}
+                    </div>
+                  </td>
+                </tr>`
+              : ''
+          }
+          ${unifiedRows
             .map((row, rIdx) => {
               const topRule = rIdx > 0 ? 'border-top:1px solid #F1F5F9;' : '';
               return `<tr>
-                <td style="padding:10px 16px;${topRule}width:40%;font-family:${fontStack};font-size:12px;font-weight:600;color:#64748B;vertical-align:top;">
+                <td class="email-kv-label" style="padding:8px 14px;${topRule}width:34%;font-family:${fontStack};font-size:11.5px;font-weight:600;color:#64748B;vertical-align:top;white-space:nowrap;">
                   ${escapeEmailHtml(row.label)}
                 </td>
-                <td style="padding:10px 16px;${topRule}font-family:${row.mono ? monoStack : fontStack};font-size:13px;font-weight:600;color:#0F172A;vertical-align:top;">
+                <td class="email-kv-val" style="padding:8px 14px;${topRule}font-family:${row.mono ? monoStack : fontStack};font-size:12.5px;font-weight:600;color:#0F172A;vertical-align:top;word-break:break-word;">
                   ${escapeEmailHtml(row.value)}
                 </td>
               </tr>`;
@@ -1036,17 +1252,21 @@ export function buildBrandedEmailHtml(params: {
         </table>`
       : '';
 
-  // Bulletproof Primary CTA Button + Subtle Fallback Link
+  // Primary Action CTA Button (full-width thumb tap on mobile) + single clean fallback URL
+  const effectiveCtaUrl = safeCtaUrl || (showVerificationDetails ? safeVerifyUrl : '');
+  const effectiveCtaLabel =
+    safeCtaLabel || (showVerificationDetails && safeVerifyUrl ? 'Verify Online' : '');
+
   const ctaBlockHtml =
-    safeCtaUrl && safeCtaLabel
-      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0 8px 0;">
+    effectiveCtaUrl && effectiveCtaLabel
+      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:16px 0 4px 0;">
           <tr>
             <td align="left">
-              <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+              <table role="presentation" class="email-cta-wrap" cellspacing="0" cellpadding="0" border="0">
                 <tr>
-                  <td align="center" style="border-radius:9px;background:${escapeEmailHtml(accent)};">
-                    <a href="${escapeEmailHtml(safeCtaUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-family:${fontStack};font-size:13.5px;font-weight:700;color:#FFFFFF;text-decoration:none;letter-spacing:0.01em;">
-                      ${escapeEmailHtml(safeCtaLabel)}
+                  <td align="center" style="border-radius:8px;background:${escapeEmailHtml(accent)};">
+                    <a class="email-cta-btn" href="${escapeEmailHtml(effectiveCtaUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 22px;font-family:${fontStack};font-size:13.5px;font-weight:700;color:#FFFFFF;text-decoration:none;letter-spacing:0.01em;box-sizing:border-box;">
+                      ${escapeEmailHtml(effectiveCtaLabel)}
                     </a>
                   </td>
                 </tr>
@@ -1054,79 +1274,21 @@ export function buildBrandedEmailHtml(params: {
             </td>
           </tr>
           <tr>
-            <td style="padding-top:10px;font-family:${fontStack};font-size:11.5px;color:#64748B;line-height:1.5;word-break:break-all;">
-              Direct link: <a href="${escapeEmailHtml(safeCtaUrl)}" target="_blank" rel="noopener noreferrer" style="color:${escapeEmailHtml(accent)};text-decoration:underline;">${escapeEmailHtml(safeCtaUrl)}</a>
+            <td style="padding-top:8px;font-family:${fontStack};font-size:11px;color:#64748B;line-height:1.45;word-break:break-all;">
+              Link: <a href="${escapeEmailHtml(effectiveCtaUrl)}" target="_blank" rel="noopener noreferrer" style="color:${escapeEmailHtml(accent)};text-decoration:underline;">${escapeEmailHtml(effectiveCtaUrl)}</a>
             </td>
           </tr>
         </table>`
       : '';
 
-  // Official Verification Credentials Card
-  const verificationCardHtml =
-    includeVerificationBox && (recipient.verificationCode || recipient.certificateId)
-      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:22px 0 4px 0;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;">
-          <tr>
-            <td style="padding:16px 18px;">
-              <div style="font-family:${fontStack};font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#475569;margin-bottom:10px;">
-                Official Verification Credentials
-              </div>
-              ${
-                recipient.verificationCode
-                  ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-bottom:10px;background:#FFFFFF;border:1px solid #CBD5E1;border-radius:8px;">
-                      <tr>
-                        <td style="padding:10px 14px;">
-                          <div style="font-family:${fontStack};font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:#64748B;">
-                            Verification Code
-                          </div>
-                          <div style="font-family:${monoStack};font-size:15px;font-weight:700;letter-spacing:0.05em;color:#0F172A;margin-top:2px;word-break:break-all;">
-                            ${escapeEmailHtml(recipient.verificationCode)}
-                          </div>
-                        </td>
-                        ${
-                          hasVerificationBadgeAttachment
-                            ? `<td align="right" valign="middle" style="padding:10px 14px;font-family:${fontStack};font-size:11px;font-weight:600;color:${escapeEmailHtml(accent)};white-space:nowrap;">
-                                QR Badge Attached
-                              </td>`
-                            : ''
-                        }
-                      </tr>
-                    </table>`
-                  : ''
-              }
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="font-family:${fontStack};font-size:12px;color:#475569;line-height:1.6;">
-                ${
-                  recipient.regNo
-                    ? `<tr><td style="padding:2px 0;">Registration / Roll No: <strong style="font-family:${monoStack};color:#0F172A;">${escapeEmailHtml(recipient.regNo)}</strong></td></tr>`
-                    : ''
-                }
-                ${
-                  recipient.certificateId
-                    ? `<tr><td style="padding:2px 0;">Certificate Reference: <strong style="font-family:${monoStack};color:#0F172A;">${escapeEmailHtml(recipient.certificateId)}</strong></td></tr>`
-                    : ''
-                }
-                ${
-                  safeVerifyUrl
-                    ? `<tr><td style="padding:4px 0 0 0;word-break:break-all;">Online Verification: <a href="${escapeEmailHtml(safeVerifyUrl)}" target="_blank" rel="noopener noreferrer" style="color:${escapeEmailHtml(accent)};text-decoration:underline;">${escapeEmailHtml(safeVerifyUrl)}</a></td></tr>`
-                    : ''
-                }
-              </table>
-            </td>
-          </tr>
-        </table>`
-      : '';
-
-  // Clean Attachment Manifest Strip (when files are attached)
+  // Compact Attachment Manifest (only when files are attached)
   const cleanAttachments = attachmentNames.map((n) => n.trim()).filter(Boolean);
   const attachmentStripHtml =
     cleanAttachments.length > 0
-      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0 0 0;border-top:1px solid #E2E8F0;">
-          <tr>
-            <td style="padding-top:14px;font-family:${fontStack};font-size:12px;color:#475569;line-height:1.6;">
-              <strong style="color:#0F172A;">Included Attachments:</strong>
-              ${cleanAttachments.map((name) => `<span style="font-family:${monoStack};font-size:11.5px;color:#334155;">${escapeEmailHtml(name)}</span>`).join(' &middot; ')}
-            </td>
-          </tr>
-        </table>`
+      ? `<div style="margin-top:12px;font-family:${fontStack};font-size:11.5px;color:#64748B;line-height:1.5;word-break:break-word;">
+          <strong style="color:#334155;">Attached:</strong>
+          ${cleanAttachments.map((name) => `<span style="font-family:${monoStack};font-size:11px;color:#334155;">${escapeEmailHtml(name)}</span>`).join(' &middot; ')}
+        </div>`
       : '';
 
   const outerBg = layoutStyle === 'executive' ? '#F1F5F9' : '#F8FAFC';
@@ -1140,9 +1302,17 @@ export function buildBrandedEmailHtml(params: {
     <title>${escapeEmailHtml(subject || settings.departmentName)}</title>
     <style>
       @media only screen and (max-width: 520px) {
-        .email-outer-pad { padding: 12px 8px !important; }
-        .email-pad-x { padding-left: 20px !important; padding-right: 20px !important; }
-        .email-body-pad { padding: 22px 20px !important; }
+        .email-outer-pad { padding: 10px 6px !important; }
+        .email-card { border-radius: 10px !important; }
+        .email-pad-x { padding-left: 16px !important; padding-right: 16px !important; }
+        .email-body-pad { padding: 18px 16px !important; }
+        .email-logo { width: 40px !important; height: 40px !important; }
+        .email-dept-title { font-size: 15.5px !important; }
+        .email-uni-name { font-size: 9.5px !important; }
+        .email-cta-wrap { width: 100% !important; }
+        .email-cta-btn { display: block !important; width: 100% !important; text-align: center !important; padding: 12px 16px !important; }
+        .email-kv-label { width: 36% !important; padding: 7px 10px !important; font-size: 11px !important; }
+        .email-kv-val { padding: 7px 10px !important; font-size: 12px !important; }
       }
     </style>
   </head>
@@ -1150,27 +1320,25 @@ export function buildBrandedEmailHtml(params: {
     <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
       ${escapeEmailHtml(resolvedPreheader)}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
     </div>
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="email-outer-pad" style="background:${outerBg};padding:24px 12px;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="email-outer-pad" style="background:${outerBg};padding:20px 10px;">
       <tr>
         <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" class="email-card" style="max-width:580px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;overflow:hidden;">
             ${mastheadHtml}
             ${bannerRow}
             <tr>
-              <td class="email-body-pad" style="padding:28px 32px 26px 32px;">
+              <td class="email-body-pad" style="padding:22px 26px 20px 26px;">
                 ${bodyHtml}
-                ${certHighlightHtml}
-                ${summaryCardHtml}
+                ${unifiedCardHtml}
                 ${ctaBlockHtml}
-                ${verificationCardHtml}
                 ${signOffHtml}
                 ${attachmentStripHtml}
               </td>
             </tr>
             <tr>
-              <td class="email-pad-x" style="padding:18px 32px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-family:${fontStack};font-size:11.5px;line-height:1.6;color:#64748B;">
+              <td class="email-pad-x" style="padding:14px 26px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-family:${fontStack};font-size:11px;line-height:1.55;color:#64748B;">
                 <div style="font-weight:700;color:#334155;">
-                  ${escapeEmailHtml(settings.departmentName)} &middot; ${escapeEmailHtml(settings.universityName)}
+                  ${escapeEmailHtml(settings.universityName)} &middot; ${escapeEmailHtml(settings.departmentName)}
                 </div>
                 ${
                   settings.address?.trim()
@@ -1179,12 +1347,9 @@ export function buildBrandedEmailHtml(params: {
                 }
                 ${
                   safeReplyTo
-                    ? `<div style="margin-top:4px;">Need help? Reply directly to <a href="mailto:${escapeEmailHtml(safeReplyTo)}" style="color:${escapeEmailHtml(accent)};text-decoration:none;font-weight:600;">${escapeEmailHtml(safeReplyTo)}</a></div>`
+                    ? `<div style="margin-top:3px;">Queries: <a href="mailto:${escapeEmailHtml(safeReplyTo)}" style="color:${escapeEmailHtml(accent)};text-decoration:none;font-weight:600;">${escapeEmailHtml(safeReplyTo)}</a></div>`
                     : ''
                 }
-                <div style="margin-top:4px;font-size:11px;color:#94A3B8;">
-                  Official institutional communication issued via the ${escapeEmailHtml(settings.departmentName)} Portal.
-                </div>
               </td>
             </tr>
           </table>

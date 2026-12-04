@@ -224,16 +224,11 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
     [
       `Dear ${participantName},`,
       '',
-      `Your registration for "${form.title}" (${settings.departmentName}, ${settings.universityName}) is recorded with status: ${record.status}.`,
-      '',
-      `Verification Code: ${verificationCode}`,
-      `Live Verification Pass Link: ${verificationUrl}`,
-      form.venue ? `Venue: ${form.venue}` : '',
+      `Your registration for **${form.title}** is recorded with status **${record.status}**. Present your verification code or QR pass below at check-in.`,
       '',
       emailNote.trim(),
       '',
-      `Regards,`,
-      `${settings.adminName}`,
+      `Sincerely,`,
       `${settings.departmentName}`,
     ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
@@ -298,6 +293,7 @@ export const RecordDetailModal: React.FC<RecordDetailModalProps> = ({
         hasVerificationBadgeAttachment: attachQrBadgePng,
         attachmentNames: attachments ? attachments.map((a) => a.name) : undefined,
         replyToEmail: brevoStatus.suggestedReplyTo,
+        origin,
       });
 
       const res = await sendBrevoSingleEmail({

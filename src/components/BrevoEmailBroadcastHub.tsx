@@ -36,6 +36,7 @@ import {
   buildBrandedEmailHtml,
   buildPresetEmailTemplate,
   chunkRecipients,
+  DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH,
   interpolateEmailTokens,
   isValidEmailAddress,
   resolveEmailAudience,
@@ -175,6 +176,48 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  // Preload local University Logo into a base64 data URI so the sandboxed srcDoc preview iframe
+  // renders the seal immediately with zero cookie/origin issues behind authenticated preview hosts.
+  const [previewLogoDataUri, setPreviewLogoDataUri] = useState<string>('');
+  useEffect(() => {
+    const rawLogo = (settings.universityLogoDataUrl || DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH).trim();
+    if (!rawLogo) {
+      setPreviewLogoDataUri('');
+      return;
+    }
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawLogo)) {
+      setPreviewLogoDataUri(rawLogo);
+      return;
+    }
+    if (!rawLogo.startsWith('/') || rawLogo.startsWith('//') || rawLogo.includes('..')) {
+      setPreviewLogoDataUri('');
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(rawLogo, { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (!blob.type.startsWith('image/') || blob.type.includes('svg')) return;
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+        });
+        if (!cancelled && dataUrl) {
+          setPreviewLogoDataUri(dataUrl);
+        }
+      } catch {
+        // Fallback to public University Logo URL inside resolveEmailUniversityLogoUrl
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.universityLogoDataUrl]);
 
   const activeVerifiedSenders = useMemo(
     () => (brevoStatus?.senders || []).filter((s) => s.active),
@@ -398,9 +441,11 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       resolvedBody: string;
       resolvedCtaUrl: string;
       attachmentNames?: string[];
+      forDelivery?: boolean;
     }) => {
       const activePresetMeta = PRESET_OPTIONS.find((p) => p.id === preset);
       const targetForm = params.recipient.form || activeForm;
+      const isDelivery = params.forDelivery ?? true;
       return buildBrandedEmailHtml({
         subject: params.resolvedSubject,
         bodyText: params.resolvedBody,
@@ -420,6 +465,9 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         hasVerificationBadgeAttachment: attachVerificationBadge && params.recipient.sourceType === 'record',
         attachmentNames: params.attachmentNames ?? computeExpectedAttachmentNames(params.recipient),
         replyToEmail,
+        origin,
+        forDelivery: isDelivery,
+        previewLogoDataUri: isDelivery ? undefined : previewLogoDataUri,
       });
     },
     [
@@ -433,7 +481,9 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       emailLayout,
       includeSummaryCard,
       includeVerificationBox,
+      origin,
       preset,
+      previewLogoDataUri,
       replyToEmail,
       settings,
     ]
@@ -453,6 +503,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       resolvedBody,
       resolvedCtaUrl,
       attachmentNames: previewAttachmentNames,
+      forDelivery: false,
     });
   }, [
     bodyText,

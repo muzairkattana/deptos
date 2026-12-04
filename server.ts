@@ -49,7 +49,9 @@ import {
 } from './src/utils/staffServerStore.ts';
 import { UniversityServerStore } from './src/utils/universityServerStore.ts';
 import {
+  DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
   isValidEmailAddress,
+  prepareEmailHtmlForDelivery,
   resolveVerifiedBrevoSender,
   sanitizeBrevoTags,
   sanitizeEmailHeaderText,
@@ -2113,6 +2115,40 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return undefined;
   }
 
+  let cachedHostedEmailLogoUrl: string | null = null;
+  let hostedEmailLogoAttemptedAt = 0;
+
+  /**
+   * Mirrors the official University seal once into the mail service's global image CDN
+   * so Gmail, Outlook, and Apple Mail proxies load it reliably at low latency.
+   * Always falls back cleanly to DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL (HTTP 200 PNG).
+   */
+  async function resolveHostedEmailLogoUrl(): Promise<string> {
+    if (cachedHostedEmailLogoUrl) return cachedHostedEmailLogoUrl;
+    const now = Date.now();
+    if (now - hostedEmailLogoAttemptedAt < 10 * 60 * 1000) {
+      return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+    }
+    hostedEmailLogoAttemptedAt = now;
+    try {
+      const uploadRes = await callBrevoApi<{ url?: string }>('/emailCampaigns/images', {
+        method: 'POST',
+        body: {
+          imageUrl: DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
+          name: 'uet-mardan-university-logo.png',
+        },
+      });
+      const hosted = typeof uploadRes.data?.url === 'string' ? uploadRes.data.url.trim() : '';
+      if (uploadRes.ok && /^https:\/\//i.test(hosted)) {
+        cachedHostedEmailLogoUrl = hosted;
+        return hosted;
+      }
+    } catch {
+      // Fall back to direct public HTTPS University logo URL
+    }
+    return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+  }
+
   async function runWithConcurrency<T, R>(
     items: ReadonlyArray<T>,
     concurrency: number,
@@ -2258,6 +2294,18 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
       const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
       const cleanTags = sanitizeBrevoTags(tags);
+      const hostedLogoUrl = await resolveHostedEmailLogoUrl();
+      const prepared = prepareEmailHtmlForDelivery({
+        htmlContent,
+        hostedDefaultLogoUrl: hostedLogoUrl,
+        allowInlineCidAttachment: true,
+      });
+      const finalAttachments: BrevoAttachmentInput[] = [
+        ...validatedAttachments,
+        ...prepared.inlineAttachments.filter(
+          (inlineAtt) => !validatedAttachments.some((a) => a.name === inlineAtt.name)
+        ),
+      ];
 
       const payload: Record<string, unknown> = {
         sender: senderResolution.sender,
@@ -2268,7 +2316,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           },
         ],
         subject: cleanSubject,
-        htmlContent,
+        htmlContent: prepared.htmlContent,
       };
       if (typeof textContent === 'string' && textContent.trim()) {
         payload.textContent = textContent.slice(0, 100_000);
@@ -2276,8 +2324,8 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       if (effectiveReplyTo) {
         payload.replyTo = effectiveReplyTo;
       }
-      if (validatedAttachments.length > 0) {
-        payload.attachment = validatedAttachments;
+      if (finalAttachments.length > 0) {
+        payload.attachment = finalAttachments;
       }
       if (cleanTags.length > 0) {
         payload.tags = cleanTags;
@@ -2402,11 +2450,34 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
       const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
       const cleanTags = sanitizeBrevoTags(tags);
+      const hostedLogoUrl = await resolveHostedEmailLogoUrl();
+
+      const preparedVersions = cleanVersions.map((entry) => {
+        const prepared = prepareEmailHtmlForDelivery({
+          htmlContent: entry.htmlContent,
+          hostedDefaultLogoUrl: hostedLogoUrl,
+          allowInlineCidAttachment: true,
+        });
+        return {
+          ...entry,
+          htmlContent: prepared.htmlContent,
+          inlineAttachments: prepared.inlineAttachments,
+        };
+      });
+      const hasInlineLogoAttachment = preparedVersions.some(
+        (v) => v.inlineAttachments.length > 0
+      );
 
       // Helper for resilient per-recipient delivery (used whenever attachments are present,
       // for 1 recipient, or as automatic fallback if Brevo rejects a messageVersions chunk).
       const sendIndividually = async (): Promise<BatchRecipientResult[]> => {
-        return runWithConcurrency(cleanVersions, 4, async (entry) => {
+        return runWithConcurrency(preparedVersions, 4, async (entry) => {
+          const mergedAttachments: BrevoAttachmentInput[] = [
+            ...validatedAttachments,
+            ...entry.inlineAttachments.filter(
+              (inlineAtt) => !validatedAttachments.some((a) => a.name === inlineAtt.name)
+            ),
+          ];
           const singlePayload: Record<string, unknown> = {
             sender: senderResolution.sender,
             to: [{ email: entry.email, name: entry.name }],
@@ -2414,7 +2485,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
             htmlContent: entry.htmlContent,
           };
           if (effectiveReplyTo) singlePayload.replyTo = effectiveReplyTo;
-          if (validatedAttachments.length > 0) singlePayload.attachment = validatedAttachments;
+          if (mergedAttachments.length > 0) singlePayload.attachment = mergedAttachments;
           if (cleanTags.length > 0) singlePayload.tags = cleanTags;
 
           const singleRes = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
@@ -2439,14 +2510,21 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
       // Brevo's messageVersions does NOT reliably support attachments; use per-recipient delivery directly.
       const useBatchMessageVersions =
-        validatedAttachments.length === 0 && cleanVersions.length > 1;
+        validatedAttachments.length === 0 &&
+        !hasInlineLogoAttachment &&
+        preparedVersions.length > 1;
 
       if (useBatchMessageVersions) {
+        const preparedDefaultHtml = prepareEmailHtmlForDelivery({
+          htmlContent: String(defaultHtmlContent || preparedVersions[0].htmlContent),
+          hostedDefaultLogoUrl: hostedLogoUrl,
+          allowInlineCidAttachment: false,
+        }).htmlContent;
         const payload: Record<string, unknown> = {
           sender: senderResolution.sender,
-          subject: sanitizeEmailHeaderText(defaultSubject || cleanVersions[0].subject, 220),
-          htmlContent: String(defaultHtmlContent || cleanVersions[0].htmlContent),
-          messageVersions: cleanVersions.map((entry) => ({
+          subject: sanitizeEmailHeaderText(defaultSubject || preparedVersions[0].subject, 220),
+          htmlContent: preparedDefaultHtml,
+          messageVersions: preparedVersions.map((entry) => ({
             to: [{ email: entry.email, name: entry.name }],
             subject: entry.subject,
             htmlContent: entry.htmlContent,
@@ -2641,12 +2719,18 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
 
       const effectiveReplyTo = resolveEffectiveReplyTo(undefined, senderResolution);
+      const hostedLogoUrl = await resolveHostedEmailLogoUrl();
+      const preparedCampaign = prepareEmailHtmlForDelivery({
+        htmlContent,
+        hostedDefaultLogoUrl: hostedLogoUrl,
+        allowInlineCidAttachment: false,
+      });
       const campaignPayload: Record<string, unknown> = {
         name: cleanName,
         subject: cleanSubject,
         sender: senderResolution.sender,
         type: 'classic',
-        htmlContent,
+        htmlContent: preparedCampaign.htmlContent,
         recipients: { listIds: targetListIds },
       };
       if (effectiveReplyTo?.email) {

@@ -4,11 +4,15 @@ import {
   buildBrandedEmailHtml,
   buildPresetEmailTemplate,
   chunkRecipients,
+  DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
   estimateBase64DecodedBytes,
   formatStructuredEmailBodyHtml,
   interpolateEmailTokens,
+  isPrivateOrAuthGatedOrigin,
   isValidEmailAddress,
+  prepareEmailHtmlForDelivery,
   resolveEmailAudience,
+  resolveEmailUniversityLogoUrl,
   resolveVerifiedBrevoSender,
   sanitizeBrevoTags,
   sanitizeEmailHeaderText,
@@ -298,7 +302,21 @@ test('sanitizeBrevoTags, estimateBase64DecodedBytes, and email field fallback ha
   assert.equal(audience.recipients[0].email, 'sana.ullah@uetmardan.edu.pk');
 });
 
-test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/editorial/minimal structured emails safely', () => {
+test('resolveEmailUniversityLogoUrl and buildBrandedEmailHtml render University Logo in concise mobile-first layouts safely', () => {
+  assert.equal(
+    resolveEmailUniversityLogoUrl('/assets/aistudio/small_logo_3a03b7a5.png', 'https://portal.uetmardan.edu.pk/'),
+    'https://portal.uetmardan.edu.pk/assets/aistudio/small_logo_3a03b7a5.png'
+  );
+  assert.equal(
+    resolveEmailUniversityLogoUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+  // Blocks SVG XSS, javascript:, protocol-relative, and path traversal
+  assert.equal(resolveEmailUniversityLogoUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+  assert.equal(resolveEmailUniversityLogoUrl('javascript:alert(1)'), '');
+  assert.equal(resolveEmailUniversityLogoUrl('//evil.com/logo.png'), '');
+  assert.equal(resolveEmailUniversityLogoUrl('/assets/../etc/passwd'), '');
+
   const demo = createDemoWorkspaceData();
   const sampleBody = [
     'Dear Ali <img src=x onerror=alert(1)>,',
@@ -308,7 +326,6 @@ test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/
     'Venue: Main Auditorium Hall A',
     'Deadline: 2026-12-20',
     '',
-    '**Check-In Steps:**',
     '- Bring your **QR Pass** for express entry',
     '- Arrive 15 minutes early',
     '',
@@ -316,7 +333,7 @@ test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/
     '',
     '---',
     '',
-    'Best regards,',
+    'Sincerely,',
     'Department of Computer Science',
   ].join('\n');
 
@@ -346,7 +363,7 @@ test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/
 
   for (const layoutStyle of ['executive', 'editorial', 'minimal'] as const) {
     const html = buildBrandedEmailHtml({
-      subject: 'Official Digital Certificate Awarded — Annual AI Summit 2026',
+      subject: 'Official Certificate Awarded — Annual AI Summit 2026',
       bodyText: sampleBody,
       settings: demo.settings,
       recipient,
@@ -360,14 +377,23 @@ test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/
       eventDeadline: '2026-12-20',
       hasCertificateAttachment: true,
       hasVerificationBadgeAttachment: true,
-      attachmentNames: ['Official_Certificate_FA22-BCS-019.pdf', 'QR_Verification_Badge_FA22-BCS-019.png'],
+      attachmentNames: ['Official_Certificate_FA22-BCS-019.pdf'],
       replyToEmail: 'coordinator@uetmardan.edu.pk',
+      origin: 'https://portal.uetmardan.edu.pk',
     });
 
+    // University logo renders as an <img> pointing to the official University logo asset
+    assert.equal(
+      html.includes('https://portal.uetmardan.edu.pk/assets/aistudio/small_logo_3a03b7a5.png'),
+      true
+    );
+    assert.equal(html.includes('class="email-logo"'), true);
+    assert.equal(html.includes('class="email-cta-btn"'), true);
     assert.equal(html.includes('role="presentation"'), true);
-    assert.equal(html.includes('Official Digital Certificate Attached'), true);
-    assert.equal(html.includes('Event &amp; Registration Summary'), true);
-    assert.equal(html.includes('Official Verification Credentials'), true);
+    assert.equal(html.includes('Official Digital Certificate'), true);
+    assert.equal(html.includes('PDF Attached'), true);
+    assert.equal(html.includes('CS-VER-420'), true);
+    assert.equal(html.includes('CS-CERT-420'), true);
     assert.equal(html.includes('Official_Certificate_FA22-BCS-019.pdf'), true);
     assert.equal(html.includes('coordinator@uetmardan.edu.pk'), true);
     // Strict brand hygiene: never mention Brevo or API in rendered email HTML
@@ -375,3 +401,76 @@ test('formatStructuredEmailBodyHtml and buildBrandedEmailHtml produce executive/
     assert.equal(/\bapi\b/i.test(html), false);
   }
 });
+
+test('email logo never emits localhost or cookie-gated preview URLs and prepares deliverable CDN/CID logos', () => {
+  assert.equal(isPrivateOrAuthGatedOrigin('http://localhost:3000'), true);
+  assert.equal(
+    isPrivateOrAuthGatedOrigin('https://ais-dev-gdoyht65leitasbvnwik3h-962009296837.asia-northeast1.run.app'),
+    true
+  );
+  assert.equal(
+    isPrivateOrAuthGatedOrigin('https://ais-pre-gdoyht65leitasbvnwik3h-962009296837.asia-northeast1.run.app'),
+    true
+  );
+  assert.equal(isPrivateOrAuthGatedOrigin('https://portal.uetmardan.edu.pk'), false);
+
+  // Delivery mode behind ais-dev or localhost resolves default logo to public HTTPS URL
+  assert.equal(
+    resolveEmailUniversityLogoUrl(
+      '/assets/aistudio/small_logo_3a03b7a5.png',
+      'https://ais-dev-gdoyht65leitasbvnwik3h-962009296837.asia-northeast1.run.app',
+      { forDelivery: true }
+    ),
+    DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL
+  );
+  assert.equal(
+    resolveEmailUniversityLogoUrl('/assets/aistudio/small_logo_3a03b7a5.png', 'http://localhost:3000', {
+      forDelivery: true,
+    }),
+    DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL
+  );
+
+  // Preview mode prefers validated inlined raster data URI for 0ms sandboxed iframe rendering
+  const fakeDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  assert.equal(
+    resolveEmailUniversityLogoUrl('/assets/aistudio/small_logo_3a03b7a5.png', 'https://ais-dev-xyz.run.app', {
+      forDelivery: false,
+      previewDataUri: fakeDataUri,
+    }),
+    fakeDataUri
+  );
+
+  // Server-side prepareEmailHtmlForDelivery rewrites auth-gated/default logo URLs to mirrored CDN URL
+  const cdnUrl = 'https://img.mailinblue.com/999999/images/rnb/original/uet-logo.png';
+  const privateHtml =
+    '<img class="email-logo" src="https://ais-dev-abc.run.app/assets/aistudio/small_logo_3a03b7a5.png" width="48" height="48" />';
+  const rewritten = prepareEmailHtmlForDelivery({
+    htmlContent: privateHtml,
+    hostedDefaultLogoUrl: cdnUrl,
+    allowInlineCidAttachment: true,
+  });
+  assert.equal(rewritten.htmlContent.includes(cdnUrl), true);
+  assert.equal(rewritten.htmlContent.includes('ais-dev-abc.run.app'), false);
+  assert.equal(rewritten.inlineAttachments.length, 0);
+
+  // Server-side prepareEmailHtmlForDelivery converts custom uploaded data URI to inline CID for transactional sends
+  const customHtml = `<img class="email-logo" src="${fakeDataUri}" width="48" height="48" />`;
+  const cidPrepared = prepareEmailHtmlForDelivery({
+    htmlContent: customHtml,
+    hostedDefaultLogoUrl: cdnUrl,
+    allowInlineCidAttachment: true,
+  });
+  assert.equal(cidPrepared.htmlContent.includes('src="cid:university-logo.png"'), true);
+  assert.equal(cidPrepared.inlineAttachments.length, 1);
+  assert.equal(cidPrepared.inlineAttachments[0].name, 'university-logo.png');
+
+  // Campaign mode (no attachments) falls back custom data URI cleanly to hosted CDN URL
+  const campaignPrepared = prepareEmailHtmlForDelivery({
+    htmlContent: customHtml,
+    hostedDefaultLogoUrl: cdnUrl,
+    allowInlineCidAttachment: false,
+  });
+  assert.equal(campaignPrepared.htmlContent.includes(cdnUrl), true);
+  assert.equal(campaignPrepared.inlineAttachments.length, 0);
+});
+

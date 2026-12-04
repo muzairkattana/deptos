@@ -130,7 +130,11 @@ import {
 } from './utils/deptLogic';
 import { saveOrShareBlob } from './utils/mobileFileShare';
 import { parseInternalShortFormPath } from './utils/linkShortener';
-import { checkDuplicateSubmission, evaluateFormAvailability } from './utils/formLifecycle';
+import {
+  checkDuplicateSubmission,
+  evaluateFormAvailability,
+  shouldRenderPublicFormShell,
+} from './utils/formLifecycle';
 import {
   applyFormDeletionState,
   isFormRecentlyDeleted,
@@ -180,6 +184,8 @@ import { OfflineIndicator } from './components/PWAInstallUI';
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
 import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
+import { SectionLoadingCard, SystemLoadingScreen } from './components/SystemLoadingScreen';
+import { resolveBootLoadingMode } from './utils/loadingScreen';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
@@ -256,12 +262,7 @@ const ExportSheet = lazy(loadExportSheet);
 const FileDataImporterModal = lazy(loadFileDataImporterModal);
 const PublicQueryPortal = lazy(loadPublicQueryPortal);
 
-const ViewLoadingFallback: React.FC = () => (
-  <div className="rounded-2xl bg-white border border-slate-200 p-8 flex items-center justify-center gap-3 text-slate-600">
-    <Loader2 className="w-5 h-5 text-[var(--brand-primary)] animate-spin" />
-    <span className="text-sm font-semibold">Loading section…</span>
-  </div>
-);
+const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
 const NAV_ITEMS: Array<{
   id: TabId;
@@ -520,7 +521,6 @@ export default function App() {
   const [publicErrors, setPublicErrors] = useState<Record<string, string>>({});
   const [publicDuplicateError, setPublicDuplicateError] = useState<string>('');
   const [publicSubmitting, setPublicSubmitting] = useState(false);
-  const [publicClosedPopupTrigger, setPublicClosedPopupTrigger] = useState(0);
   const [publicSubmitOutcome, setPublicSubmitOutcome] = useState<{
     recordId: string;
     record: FormRecord;
@@ -4704,13 +4704,15 @@ export default function App() {
 
   // === Boot Loader ===
   if (booting) {
+    const bootMode = resolveBootLoadingMode({
+      hasPublicForm: Boolean(publicParams),
+      hasVerifyPass: Boolean(verifyParams),
+      hasQueryDesk: Boolean(queryParams),
+    });
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-        <div className="rounded-2xl bg-white border border-slate-200 px-6 py-5 shadow-xs flex items-center gap-3">
-          <Loader2 className="w-5 h-5 text-[var(--brand-primary)] animate-spin" />
-          <span className="text-sm font-semibold text-slate-700">Loading workspace storage…</span>
-        </div>
-      </div>
+      <BrandingProvider settings={settings} onUpdateSettings={() => {}}>
+        <SystemLoadingScreen mode={bootMode} settings={settings} />
+      </BrandingProvider>
     );
   }
 
@@ -4719,9 +4721,9 @@ export default function App() {
     return (
       <Suspense
         fallback={
-          <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-            <Loader2 className="w-6 h-6 animate-spin text-slate-500" />
-          </div>
+          <BrandingProvider settings={settings} onUpdateSettings={() => {}}>
+            <SystemLoadingScreen mode="query" settings={settings} />
+          </BrandingProvider>
         }
       >
         <PublicQueryPortal
@@ -5061,7 +5063,6 @@ export default function App() {
             fromServer: publicResolved?.fromServer,
             serverSubmissionCount: latestServerCount,
           });
-          setPublicClosedPopupTrigger((n) => n + 1);
           return;
         }
 
@@ -5265,6 +5266,29 @@ export default function App() {
         ? `Seats: ${effectivePublicCount} / ${publicForm.maxResponses}`
         : null,
     ].filter(Boolean) as string[];
+
+    // When the participant form is closed, paused, full, not yet open, or draft,
+    // render ONLY the standalone institutional closed screen with ZERO participant form in the background.
+    if (
+      publicForm &&
+      availability &&
+      !shouldRenderPublicFormShell({
+        hasForm: Boolean(publicForm),
+        hasSubmittedReceipt: Boolean(publicSubmitOutcome),
+        availability,
+      })
+    ) {
+      return (
+        <BrandingProvider settings={publicSettings} onUpdateSettings={() => {}}>
+          <PublicFormClosedNotice
+            form={publicForm}
+            settings={publicSettings}
+            availability={availability}
+            queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
+          />
+        </BrandingProvider>
+      );
+    }
 
     return (
       <BrandingProvider settings={publicSettings} onUpdateSettings={() => {}}>
@@ -5600,14 +5624,6 @@ export default function App() {
                         )}
                       </div>
                     </div>
-                  ) : availability && !availability.canAccept ? (
-                    <PublicFormClosedNotice
-                      form={publicForm}
-                      settings={publicSettings}
-                      availability={availability}
-                      queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
-                      popupTrigger={publicClosedPopupTrigger}
-                    />
                   ) : (
                     <form onSubmit={handlePublicSubmit} className="space-y-5">
                       {publicDuplicateError && (
@@ -5880,12 +5896,9 @@ export default function App() {
   // === Wait for Firebase Auth check before revealing admin workspace ===
   if (!firebaseAuthReady) {
     return (
-      <div className="min-h-screen bg-[#F3F5F9] flex items-center justify-center p-6">
-        <div className="rounded-2xl bg-white border border-slate-200 px-6 py-5 shadow-xs flex items-center gap-3">
-          <Loader2 className="w-5 h-5 text-[var(--brand-primary)] animate-spin" />
-          <span className="text-sm font-semibold text-slate-700">Checking authentication…</span>
-        </div>
-      </div>
+      <BrandingProvider settings={settings} onUpdateSettings={() => {}}>
+        <SystemLoadingScreen mode="auth" settings={settings} />
+      </BrandingProvider>
     );
   }
 

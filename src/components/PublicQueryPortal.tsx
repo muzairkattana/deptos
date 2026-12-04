@@ -11,6 +11,7 @@ import {
 import { appendFormReferenceToSubject } from '../utils/formEmailInbox';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 import type { DeptForm, DeptSettings } from '../types';
+import { SystemLoadingScreen } from './SystemLoadingScreen';
 
 interface PublicQueryPortalProps {
   formId: string;
@@ -181,6 +182,10 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
 
   const logoSrc = branding.universityLogoDataUrl || DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH;
 
+  if (loading) {
+    return <SystemLoadingScreen mode="query" settings={branding} />;
+  }
+
   return (
     <div
       data-testid="public-query-portal"
@@ -206,12 +211,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         </div>
 
         <div className="p-6">
-          {loading ? (
-            <div className="py-12 flex flex-col items-center gap-2 text-slate-500 text-xs">
-              <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
-              Loading form query desk...
-            </div>
-          ) : notFoundError || !form ? (
+          {notFoundError || !form ? (
             <div className="py-8 text-center space-y-2">
               <p className="text-sm font-bold text-slate-900">Form Not Available</p>
               <p className="text-xs text-slate-500">{notFoundError}</p>

@@ -5,6 +5,7 @@ import {
   CLOSED_FORM_MESSAGE_PRESETS,
   buildPublicClosedNotice,
   evaluateFormAvailability,
+  shouldRenderPublicFormShell,
 } from './formLifecycle.ts';
 
 function makeForm(overrides: Partial<DeptForm> = {}): DeptForm {
@@ -116,3 +117,60 @@ test('CLOSED_FORM_MESSAGE_PRESETS provides non-empty institutional presets', () 
     assert.ok(preset.message.length >= 20);
   }
 });
+
+test('shouldRenderPublicFormShell hides the participant form completely when closed or unavailable', () => {
+  const closedAvail = evaluateFormAvailability(makeForm({ status: 'Closed' }), []);
+  assert.equal(
+    shouldRenderPublicFormShell({
+      hasForm: true,
+      hasSubmittedReceipt: false,
+      availability: closedAvail,
+    }),
+    false
+  );
+
+  const expiredAvail = evaluateFormAvailability(
+    makeForm({ closeAt: '2026-11-01T09:00:00Z' }),
+    [],
+    new Date('2026-12-01T09:00:00Z').getTime()
+  );
+  assert.equal(
+    shouldRenderPublicFormShell({
+      hasForm: true,
+      hasSubmittedReceipt: false,
+      availability: expiredAvail,
+    }),
+    false
+  );
+
+  const pausedAvail = evaluateFormAvailability(makeForm({ status: 'Paused' }), []);
+  assert.equal(
+    shouldRenderPublicFormShell({
+      hasForm: true,
+      hasSubmittedReceipt: false,
+      availability: pausedAvail,
+    }),
+    false
+  );
+
+  const activeAvail = evaluateFormAvailability(makeForm({ status: 'Active' }), []);
+  assert.equal(
+    shouldRenderPublicFormShell({
+      hasForm: true,
+      hasSubmittedReceipt: false,
+      availability: activeAvail,
+    }),
+    true
+  );
+
+  // If participant just submitted and form immediately reached capacity, keep receipt shell visible
+  assert.equal(
+    shouldRenderPublicFormShell({
+      hasForm: true,
+      hasSubmittedReceipt: true,
+      availability: closedAvail,
+    }),
+    true
+  );
+});
+

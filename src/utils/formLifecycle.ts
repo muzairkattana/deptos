@@ -307,3 +307,18 @@ export function buildPublicClosedNotice(
   }
 }
 
+/**
+ * Determines whether the standalone public participant form card/header should be rendered.
+ * When a form is closed, paused, not open yet, full, or in draft (and the responder has not
+ * just submitted a receipt), the participant form MUST NOT be rendered in the background.
+ */
+export function shouldRenderPublicFormShell(params: {
+  hasForm: boolean;
+  hasSubmittedReceipt: boolean;
+  availability: FormAvailabilityResult | null;
+}): boolean {
+  if (!params.hasForm) return true;
+  if (params.hasSubmittedReceipt) return true;
+  if (params.availability && !params.availability.canAccept) return false;
+  return true;
+}

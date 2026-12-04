@@ -209,3 +209,101 @@ export function checkDuplicateSubmission(
 
   return { isDuplicate: false };
 }
+
+export interface ClosedMessagePreset {
+  id: string;
+  label: string;
+  message: string;
+}
+
+export const CLOSED_FORM_MESSAGE_PRESETS: ClosedMessagePreset[] = [
+  {
+    id: 'closed-general',
+    label: 'Registrations Closed',
+    message:
+      'This form is now closed and is no longer accepting responses. Thank you for your interest — please contact the department office for further updates.',
+  },
+  {
+    id: 'deadline-passed',
+    label: 'Deadline Passed',
+    message:
+      'The submission deadline for this form has passed. No further registrations or entries can be submitted.',
+  },
+  {
+    id: 'seats-full',
+    label: 'All Seats Filled',
+    message:
+      'All available seats for this event have been filled. Watch for our next announcement from the department.',
+  },
+];
+
+export interface PublicClosedNoticeContent {
+  tone: 'closed' | 'paused' | 'scheduled' | 'full';
+  statusLabel: string;
+  headline: string;
+  message: string;
+  guidance: string;
+}
+
+/**
+ * Pure presentation helper turning a non-accepting FormAvailabilityResult into
+ * clear, responder-facing popup/screen copy without exposing internal codes.
+ */
+export function buildPublicClosedNotice(
+  availability: FormAvailabilityResult,
+  departmentName?: string
+): PublicClosedNoticeContent {
+  const dept = (departmentName || 'the organizer').trim();
+  switch (availability.reason) {
+    case 'paused':
+      return {
+        tone: 'paused',
+        statusLabel: 'Temporarily Paused',
+        headline: 'Submissions Are Temporarily Paused',
+        message: availability.message,
+        guidance: `Please check back later or reach out to ${dept} if you have an urgent question.`,
+      };
+    case 'not_open_yet':
+      return {
+        tone: 'scheduled',
+        statusLabel: 'Opening Soon',
+        headline: 'This Form Is Not Open Yet',
+        message: availability.message,
+        guidance: 'Bookmark this link and return once the registration window opens.',
+      };
+    case 'deadline_passed':
+      return {
+        tone: 'closed',
+        statusLabel: 'Deadline Passed',
+        headline: 'This Form Is Closed',
+        message: availability.message,
+        guidance: `The submission window has ended. Contact ${dept} if you need assistance.`,
+      };
+    case 'limit_reached':
+      return {
+        tone: 'full',
+        statusLabel: 'Capacity Reached',
+        headline: 'This Form Is Closed — Seats Full',
+        message: availability.message,
+        guidance: `All allotted seats have been claimed. Contact ${dept} for waitlist or upcoming sessions.`,
+      };
+    case 'draft':
+      return {
+        tone: 'scheduled',
+        statusLabel: 'Not Published',
+        headline: 'This Form Is Currently Unavailable',
+        message: availability.message,
+        guidance: `This form has not been opened for public responses yet by ${dept}.`,
+      };
+    case 'closed':
+    default:
+      return {
+        tone: 'closed',
+        statusLabel: 'Form Closed',
+        headline: 'This Form Is Closed',
+        message: availability.message,
+        guidance: `New submissions are disabled. Contact ${dept} if you need further information.`,
+      };
+  }
+}
+

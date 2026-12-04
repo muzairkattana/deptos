@@ -179,6 +179,7 @@ import { SignInGate, type LoginPortalSection } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
+import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
@@ -519,6 +520,7 @@ export default function App() {
   const [publicErrors, setPublicErrors] = useState<Record<string, string>>({});
   const [publicDuplicateError, setPublicDuplicateError] = useState<string>('');
   const [publicSubmitting, setPublicSubmitting] = useState(false);
+  const [publicClosedPopupTrigger, setPublicClosedPopupTrigger] = useState(0);
   const [publicSubmitOutcome, setPublicSubmitOutcome] = useState<{
     recordId: string;
     record: FormRecord;
@@ -4180,6 +4182,38 @@ export default function App() {
       : updated;
     lastLocalFormEditRef.current.set(normalizedUpdated.id, Date.now());
     setForms((prev) => prev.map((f) => (f.id === normalizedUpdated.id ? normalizedUpdated : f)));
+
+    // Immediately propagate status / closedMessage changes to live public endpoints so closing a form takes effect right away
+    const lifecycleChanged =
+      !previous ||
+      previous.status !== normalizedUpdated.status ||
+      (previous.closedMessage || '') !== (normalizedUpdated.closedMessage || '') ||
+      (previous.closeAt || '') !== (normalizedUpdated.closeAt || '') ||
+      (previous.openAt || '') !== (normalizedUpdated.openAt || '') ||
+      previous.maxResponses !== normalizedUpdated.maxResponses;
+    if (lifecycleChanged && normalizedUpdated.title.trim()) {
+      const liveWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+      const liveBranding = extractPublicBranding(settingsRef.current);
+      const liveQuotaCounts = computeQuotaCounts(normalizedUpdated, recordsRef.current);
+      const payloadForm = { ...normalizedUpdated, liveQuotaCounts };
+      if (isFirestoreConfigured && firebaseUser) {
+        void publishPublicFormToFirestore(
+          payloadForm,
+          liveBranding,
+          liveWsId,
+          firebaseUser.uid
+        ).catch(() => {});
+      }
+      void fetch(`/api/public-forms/${encodeURIComponent(normalizedUpdated.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: liveWsId,
+          form: payloadForm,
+          branding: liveBranding,
+        }),
+      }).catch(() => {});
+    }
     if (staffSessionRef.current && previous) {
       const activeStaff = staffSessionRef.current;
       const staffToken = activeStaff.token;
@@ -4949,47 +4983,91 @@ export default function App() {
       setPublicSubmitting(true);
 
       try {
-        // Fresh pre-submit live quota check to prevent race conditions when the last seat fills while a student is typing
-        if (publicQuotaActive) {
-          let freshSnapshot = publicQuotaCounts;
-          if (isFirestoreConfigured) {
-            try {
-              const latestDoc = await fetchPublicFormFromFirestore(publicForm.id);
-              if (latestDoc?.form?.liveQuotaCounts) {
+        // Fresh pre-submit live availability & quota check: prevents submissions if the admin closed the form or filled the last seat while the responder had the page open
+        let latestFormForCheck: DeptForm = publicForm;
+        let freshSnapshot = publicQuotaCounts;
+        let latestServerCount = effectivePublicCount;
+
+        if (isFirestoreConfigured) {
+          try {
+            const latestDoc = await fetchPublicFormFromFirestore(publicForm.id);
+            if (latestDoc?.form) {
+              latestFormForCheck = latestDoc.form;
+              if (latestDoc.form.liveQuotaCounts) {
                 freshSnapshot = computeQuotaCounts(
                   latestDoc.form,
                   publicFormRecords,
                   latestDoc.form.liveQuotaCounts
                 );
               }
-            } catch {
-              // Continue to server check
-            }
-          }
-          try {
-            const freshSrvRes = await fetch(
-              `/api/public-forms/${encodeURIComponent(publicForm.id)}?optional=1${
-                publicWs.workspaceId ? `&orgId=${encodeURIComponent(publicWs.workspaceId)}` : ''
-              }`
-            );
-            if (freshSrvRes.ok) {
-              const srvJson = (await freshSrvRes.json()) as {
-                quotaCounts?: DeptForm['liveQuotaCounts'];
-              };
-              if (srvJson.quotaCounts) {
-                freshSnapshot = computeQuotaCounts(
-                  { ...publicForm, liveQuotaCounts: freshSnapshot || undefined },
-                  publicFormRecords,
-                  srvJson.quotaCounts
-                );
-              }
             }
           } catch {
-            // Non-blocking
+            // Continue to server check
           }
+        }
+        try {
+          const freshSrvRes = await fetch(
+            `/api/public-forms/${encodeURIComponent(publicForm.id)}?optional=1${
+              publicWs.workspaceId ? `&orgId=${encodeURIComponent(publicWs.workspaceId)}` : ''
+            }`
+          );
+          if (freshSrvRes.ok) {
+            const srvJson = (await freshSrvRes.json()) as {
+              form?: DeptForm;
+              submissionCount?: number;
+              quotaCounts?: DeptForm['liveQuotaCounts'];
+            };
+            if (srvJson.form && (!isFirestoreConfigured || latestFormForCheck === publicForm)) {
+              latestFormForCheck = srvJson.form;
+            }
+            if (typeof srvJson.submissionCount === 'number') {
+              latestServerCount = Math.max(latestServerCount, srvJson.submissionCount);
+            }
+            if (srvJson.quotaCounts) {
+              freshSnapshot = computeQuotaCounts(
+                { ...latestFormForCheck, liveQuotaCounts: freshSnapshot || undefined },
+                publicFormRecords,
+                srvJson.quotaCounts
+              );
+              latestServerCount = Math.max(latestServerCount, freshSnapshot.total);
+            }
+          }
+        } catch {
+          // Non-blocking
+        }
 
+        const freshAvailability = evaluateFormAvailability(
+          latestFormForCheck,
+          latestServerCount > publicFormRecords.length
+            ? Array.from({ length: latestServerCount }, (_, i) => ({
+                id: `cnt-live-${i}`,
+                formId: latestFormForCheck.id,
+                submittedAt: '',
+                status: 'Pending' as const,
+                syncState: 'Synced' as const,
+                data: {},
+              }))
+            : publicFormRecords,
+          Date.now(),
+          freshSnapshot
+        );
+
+        if (!freshAvailability.canAccept) {
+          setPublicResolved({
+            workspaceData: publicWs,
+            form: freshSnapshot
+              ? { ...latestFormForCheck, liveQuotaCounts: freshSnapshot }
+              : latestFormForCheck,
+            fromServer: publicResolved?.fromServer,
+            serverSubmissionCount: latestServerCount,
+          });
+          setPublicClosedPopupTrigger((n) => n + 1);
+          return;
+        }
+
+        if (publicQuotaActive) {
           const freshQuotaEval = evaluateQuotaForSubmission(
-            publicForm,
+            latestFormForCheck,
             publicValues,
             publicFormRecords,
             freshSnapshot
@@ -4998,9 +5076,9 @@ export default function App() {
             if (freshSnapshot) {
               setPublicResolved({
                 workspaceData: publicWs,
-                form: { ...publicForm, liveQuotaCounts: freshSnapshot },
+                form: { ...latestFormForCheck, liveQuotaCounts: freshSnapshot },
                 fromServer: publicResolved?.fromServer,
-                serverSubmissionCount: Math.max(effectivePublicCount, freshSnapshot.total),
+                serverSubmissionCount: Math.max(latestServerCount, freshSnapshot.total),
               });
             }
             setPublicDuplicateError(
@@ -5255,7 +5333,7 @@ export default function App() {
                         ))}
                       </p>
                     )}
-                    {publicForm.paymentConfig?.enabled && (
+                    {availability?.canAccept && publicForm.paymentConfig?.enabled && (
                       <div
                         data-testid="public-form-fee-banner"
                         className="mt-2 rounded-2xl border border-emerald-200/90 bg-emerald-50/75 px-4 py-3 text-xs space-y-1"
@@ -5282,7 +5360,7 @@ export default function App() {
                         )}
                       </div>
                     )}
-                    {publicQuotaActive && publicQuotaCfg && (
+                    {availability?.canAccept && publicQuotaActive && publicQuotaCfg && (
                       <div
                         data-testid="public-form-quota-banner"
                         className="mt-2 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 px-4 py-3 text-xs space-y-2"
@@ -5505,29 +5583,31 @@ export default function App() {
                             </button>
                           </>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPublicSubmitOutcome(null);
-                            setPublicBadgePreviewUrl(null);
-                            setPublicValues({});
-                            setPublicAttachments([]);
-                            setPublicFieldAttachments({});
-                          }}
-                          className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
-                        >
-                          Submit Another Response
-                        </button>
+                        {availability?.canAccept && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPublicSubmitOutcome(null);
+                              setPublicBadgePreviewUrl(null);
+                              setPublicValues({});
+                              setPublicAttachments([]);
+                              setPublicFieldAttachments({});
+                            }}
+                            className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
+                          >
+                            Submit Another Response
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : availability && !availability.canAccept ? (
-                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 text-center space-y-2.5">
-                      <AlertCircle className="w-9 h-9 text-amber-600 mx-auto" />
-                      <h2 className="text-base font-bold text-amber-950">{availability.title}</h2>
-                      <p className="text-xs text-amber-800 max-w-md mx-auto leading-relaxed">
-                        {availability.message}
-                      </p>
-                    </div>
+                    <PublicFormClosedNotice
+                      form={publicForm}
+                      settings={publicSettings}
+                      availability={availability}
+                      queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
+                      popupTrigger={publicClosedPopupTrigger}
+                    />
                   ) : (
                     <form onSubmit={handlePublicSubmit} className="space-y-5">
                       {publicDuplicateError && (
@@ -5744,7 +5824,7 @@ export default function App() {
                 </>
               )}
               <footer className="pt-3 border-t border-slate-100 space-y-2.5">
-                {publicForm && (
+                {publicForm && (availability?.canAccept || publicSubmitOutcome) && (
                   <div className="text-center">
                     <a
                       href={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}

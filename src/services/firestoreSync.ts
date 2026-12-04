@@ -327,7 +327,9 @@ export async function publishPublicFormToFirestore(
 
   if (form.openAt) mutableFields.openAt = truncateString(form.openAt, 64);
   if (form.closeAt) mutableFields.closeAt = truncateString(form.closeAt, 64);
-  if (form.closedMessage) mutableFields.closedMessage = truncateString(form.closedMessage, 400);
+  mutableFields.closedMessage = form.closedMessage
+    ? truncateString(form.closedMessage, 400)
+    : '';
   if (form.certificateConfig) {
     const baseWithoutCertBytes = JSON.stringify({
       formId,

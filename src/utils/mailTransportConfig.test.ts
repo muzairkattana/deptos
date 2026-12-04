@@ -84,7 +84,7 @@ test('auto-detects xsmtpsib key placed in BREVO_API_KEY and activates SMTP with 
   assert.equal(withoutUser.senderEmail, DEFAULT_UNIVERSITY_SENDER_EMAIL);
 });
 
-test('routes auto mode to REST API v3 on Vercel and SMTP locally, respecting explicit BREVO_TRANSPORT overrides', () => {
+test('routes auto mode to REST API v3 across all runtimes and respects explicit BREVO_TRANSPORT overrides', () => {
   const localAuto = resolveMailTransportConfig({
     BREVO_API_KEY: 'xkeysib-rest-demo-key',
     BREVO_SMTP_USER: 'demo-login@smtp-brevo.com',
@@ -92,7 +92,7 @@ test('routes auto mode to REST API v3 on Vercel and SMTP locally, respecting exp
     BREVO_SMTP_PORT: '2525',
   });
   assert.equal(localAuto.mode, 'api_and_smtp');
-  assert.equal(localAuto.primaryTransport, 'smtp');
+  assert.equal(localAuto.primaryTransport, 'api');
   assert.equal(localAuto.isVercelRuntime, false);
   assert.equal(localAuto.smtpPort, 2525);
 

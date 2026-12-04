@@ -137,14 +137,12 @@ export function resolveMailTransportConfig(env: MailEnvInput): ResolvedMailTrans
 
   let primaryTransport: ResolvedMailTransportConfig['primaryTransport'] = 'none';
   if (mode === 'api_and_smtp') {
-    if (transportPreference === 'api') {
-      primaryTransport = 'api';
-    } else if (transportPreference === 'smtp') {
+    if (transportPreference === 'smtp') {
       primaryTransport = 'smtp';
     } else {
-      // On Vercel serverless runtimes, HTTPS REST API v3 avoids rotating-IP SMTP blocks
-      // while automatically failing over to SMTP Relay if needed.
-      primaryTransport = isVercelRuntime ? 'api' : 'smtp';
+      // HTTPS REST API v3 avoids rotating cloud-IP SMTP 525/502 blocks on Vercel,
+      // Cloud Run, and serverless hosts, while keeping automatic failover to SMTP Relay.
+      primaryTransport = 'api';
     }
   } else if (hasSmtpConfig) {
     primaryTransport = 'smtp';

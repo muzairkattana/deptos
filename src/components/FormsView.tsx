@@ -47,6 +47,7 @@ import {
   shortenFormShareUrl,
 } from '../utils/linkShortener';
 import {
+  CLOSED_FORM_MESSAGE_PRESETS,
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
@@ -163,8 +164,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const [certPreviewRecordId, setCertPreviewRecordId] = useState<string | null>(null);
 
-  // Delete confirmation
+  // Delete confirmation & Close Form dialog
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [closeDialogOpen, setCloseDialogOpen] = useState(false);
+  const [closeMessageDraft, setCloseMessageDraft] = useState('');
 
   const launchCardRef = useRef<HTMLElement | null>(null);
   const liveRecordsRef = useRef<HTMLDivElement | null>(null);
@@ -650,12 +653,21 @@ export const FormsView: React.FC<FormsViewProps> = ({
                       <button
                         key={item.status}
                         type="button"
+                        data-testid={`form-status-${item.status.toLowerCase()}-btn`}
                         disabled={readOnly}
                         onClick={() => {
+                          if (item.status === 'Closed') {
+                            setCloseMessageDraft(
+                              activeForm.closedMessage?.trim() ||
+                                CLOSED_FORM_MESSAGE_PRESETS[0].message
+                            );
+                            setCloseDialogOpen(true);
+                            return;
+                          }
                           onUpdateForm({ ...activeForm, status: item.status });
                           onToast(`"${activeForm.title}" is now ${item.status}.`, 'info');
                         }}
-                        className={`min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-40 ${
+                        className={`min-h-[38px] sm:min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors disabled:opacity-40 ${
                           selected
                             ? item.status === 'Active'
                               ? 'bg-emerald-600 text-white shadow-2xs'
@@ -710,6 +722,60 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {activeForm.status === 'Closed' && (
+              <div
+                data-testid="admin-form-closed-banner"
+                className="rounded-xl border border-rose-200 bg-rose-50/75 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-rose-950">
+                      Form Closed — Responders Cannot Submit
+                    </p>
+                    <p className="text-xs text-rose-800/90 mt-0.5 line-clamp-2">
+                      Popup message shown to visitors:{' '}
+                      <span className="font-medium">
+                        &ldquo;
+                        {activeForm.closedMessage?.trim() ||
+                          'This form has been closed and is no longer accepting new responses.'}
+                        &rdquo;
+                      </span>
+                    </p>
+                  </div>
+                </div>
+                {!readOnly && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="edit-closed-message-btn"
+                      onClick={() => {
+                        setCloseMessageDraft(
+                          activeForm.closedMessage?.trim() ||
+                            CLOSED_FORM_MESSAGE_PRESETS[0].message
+                        );
+                        setCloseDialogOpen(true);
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-xs font-semibold text-rose-800 whitespace-nowrap transition-colors"
+                    >
+                      Edit Message
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="reopen-form-btn"
+                      onClick={() => {
+                        onUpdateForm({ ...activeForm, status: 'Active' });
+                        onToast(`"${activeForm.title}" has been reopened for responses.`, 'success');
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-semibold text-white whitespace-nowrap transition-colors"
+                    >
+                      Reopen Form
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div
               role="tablist"
@@ -2062,6 +2128,125 @@ export const FormsView: React.FC<FormsViewProps> = ({
         onUpdateRecord={onUpdateRecord}
         onToast={onToast}
       />
+
+      {closeDialogOpen && activeForm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="close-form-dialog-title"
+          data-testid="close-form-modal"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="h-1.5 bg-rose-600" />
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3
+                      id="close-form-dialog-title"
+                      className="font-display text-base font-bold text-slate-900"
+                    >
+                      {activeForm.status === 'Closed'
+                        ? 'Update Closed Form Notice'
+                        : 'Close Form to New Responses'}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Responders opening &ldquo;{activeForm.title}&rdquo; will be blocked from
+                      submitting and shown this popup notice immediately.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Cancel closing form"
+                  onClick={() => setCloseDialogOpen(false)}
+                  className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 inline-flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Quick Notice Presets
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {CLOSED_FORM_MESSAGE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setCloseMessageDraft(preset.message)}
+                      className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 whitespace-nowrap transition-colors"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="close-form-message-input"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Message Shown to Responders
+                </label>
+                <textarea
+                  id="close-form-message-input"
+                  data-testid="close-form-message-textarea"
+                  rows={3}
+                  maxLength={400}
+                  value={closeMessageDraft}
+                  onChange={(e) => setCloseMessageDraft(e.target.value)}
+                  placeholder="This form is now closed and is no longer accepting responses."
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-[var(--brand-primary)] resize-none"
+                />
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Shown in the responder popup and on the closed form screen.</span>
+                  <span className="font-mono-tabular">{closeMessageDraft.length}/400</span>
+                </div>
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCloseDialogOpen(false)}
+                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-close-form-btn"
+                  onClick={() => {
+                    const trimmed = closeMessageDraft.trim();
+                    onUpdateForm({
+                      ...activeForm,
+                      status: 'Closed',
+                      closedMessage: trimmed || CLOSED_FORM_MESSAGE_PRESETS[0].message,
+                    });
+                    setCloseDialogOpen(false);
+                    onToast(
+                      activeForm.status === 'Closed'
+                        ? `Updated closed notice for "${activeForm.title}".`
+                        : `"${activeForm.title}" is now closed. Responders can no longer submit.`,
+                      'info'
+                    );
+                  }}
+                  className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  {activeForm.status === 'Closed' ? 'Save Closed Notice' : 'Close Form Now'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

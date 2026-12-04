@@ -345,12 +345,10 @@ function resolveMailConfig(): ResolvedMailConfig {
 
   let primaryTransport: ResolvedMailConfig['primaryTransport'] = 'none';
   if (mode === 'api_and_smtp') {
-    if (transportPreference === 'api') {
-      primaryTransport = 'api';
-    } else if (transportPreference === 'smtp') {
+    if (transportPreference === 'smtp') {
       primaryTransport = 'smtp';
     } else {
-      primaryTransport = isVercelRuntime ? 'api' : 'smtp';
+      primaryTransport = 'api';
     }
   } else if (hasSmtpConfig) {
     primaryTransport = 'smtp';

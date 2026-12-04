@@ -50,6 +50,7 @@ import {
   checkDuplicateSubmission,
   evaluateFormAvailability,
 } from '../utils/formLifecycle';
+import { buildFormDeletionSummary } from '../utils/formDeletion';
 import {
   evaluateQuotaForSubmission,
   getFieldQuotaOptionStatuses,
@@ -204,6 +205,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
   const certPreviewRecord = certPreviewRecordId
     ? activeFormRecords.find((r) => r.id === certPreviewRecordId) || null
     : null;
+  const deleteSummary = useMemo(
+    () => buildFormDeletionSummary(activeForm, activeFormRecords.length),
+    [activeForm, activeFormRecords.length]
+  );
 
   useEffect(() => {
     if (initialLaunchTab && launchTabTrigger) {
@@ -667,12 +672,12 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   })}
                 </div>
 
-                <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   <button
                     type="button"
                     data-testid="copy-short-form-link-btn"
                     onClick={() => void handleCopyFormShareLink('link')}
-                    className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     {copiedKey === 'link' ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <Link2 className="w-4 h-4 shrink-0" />}
                     <span className="truncate">
@@ -683,12 +688,25 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     href={activeShareUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="flex-1 sm:flex-none min-h-[42px] sm:min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] hover:opacity-90 text-xs font-semibold text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <ExternalLink className="w-4 h-4 shrink-0" />
                     <span className="truncate sm:hidden">Open Form</span>
                     <span className="hidden sm:inline">Open Candidate Form</span>
                   </a>
+                  {!readOnly && !restrictedCreatorMode && (
+                    <button
+                      type="button"
+                      data-testid="delete-active-form-btn"
+                      aria-label={`Delete ${activeForm.title}`}
+                      title={`Delete "${activeForm.title}"`}
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="min-h-[42px] sm:min-h-[40px] px-3 py-2 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-xs font-semibold text-red-600 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span className="hidden sm:inline">Delete Form</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1961,17 +1979,19 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 )}
               </div>
 
-              <div className="pt-4 border-t border-slate-100 flex justify-end">
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  onClick={() => setConfirmDeleteOpen(true)}
-                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-red-200 bg-red-50/40 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-40 inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  Delete This Form
-                </button>
-              </div>
+              {!restrictedCreatorMode && (
+                <div className="pt-4 border-t border-slate-100 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-red-200 bg-red-50/40 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-40 inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Delete This Form
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2006,8 +2026,9 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
       <ConfirmDialog
         open={confirmDeleteOpen}
-        title="Delete Departmental Form?"
-        description={`Deleting "${activeForm?.title ?? ''}" will permanently remove this form and its submissions from your live workspace.`}
+        title={deleteSummary.title}
+        description={deleteSummary.description}
+        details={deleteSummary.details}
         confirmLabel="Delete Form"
         destructive
         onConfirm={() => {

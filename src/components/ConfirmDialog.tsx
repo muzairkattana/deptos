@@ -76,7 +76,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         {details && details.length > 0 && (
           <ul className="mt-4 max-h-36 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
             {details.map((item, idx) => (
-              <li key={idx} className="truncate">
+              <li key={idx} className="leading-relaxed">
                 {item}
               </li>
             ))}

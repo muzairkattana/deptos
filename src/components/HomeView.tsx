@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -14,6 +14,7 @@ import {
   Pin,
   QrCode,
   RefreshCw,
+  Trash2,
   Users,
 } from 'lucide-react';
 import type {
@@ -26,6 +27,8 @@ import type {
   WorkspaceRole,
 } from '../types';
 import { computeDepartmentStats } from '../utils/deptLogic';
+import { buildFormDeletionSummary } from '../utils/formDeletion';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface HomeViewProps {
   forms: DeptForm[];
@@ -43,6 +46,7 @@ interface HomeViewProps {
   onSelectFormForRecords: (formId: string) => void;
   onSelectFormForBuilder: (formId: string) => void;
   onOpenExport: (formId: string) => void;
+  onDeleteForm?: (formId: string) => void;
   onOpenQrScannerTool: () => void;
   onOpenCertificatesTool: () => void;
   onOpenContactsTool: () => void;
@@ -55,6 +59,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   contacts,
   notes,
   settings,
+  role = 'Admin',
   workspaceUser,
   isSyncingCloud = false,
   lastCloudSyncLabel = null,
@@ -64,11 +69,14 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   onSelectFormForRecords,
   onSelectFormForBuilder,
   onOpenExport,
+  onDeleteForm,
   onOpenQrScannerTool,
   onOpenCertificatesTool,
   onOpenContactsTool,
   onOpenNotesTool,
 }) => {
+  const readOnly = role === 'Viewer';
+  const [pendingDeleteFormId, setPendingDeleteFormId] = useState<string | null>(null);
   const stats = useMemo(
     () => computeDepartmentStats(forms, records, contacts, notes),
     [forms, records, contacts, notes]
@@ -95,6 +103,18 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
     }
     return { formTitleById: titles, recordCountByFormId: counts };
   }, [forms, records]);
+
+  const pendingDeleteForm = pendingDeleteFormId
+    ? forms.find((f) => f.id === pendingDeleteFormId) || null
+    : null;
+  const pendingDeleteSummary = useMemo(
+    () =>
+      buildFormDeletionSummary(
+        pendingDeleteForm,
+        pendingDeleteForm ? recordCountByFormId[pendingDeleteForm.id] || 0 : 0
+      ),
+    [pendingDeleteForm, recordCountByFormId]
+  );
 
   return (
     <div className="space-y-5 sm:space-y-6 lg:space-y-7">
@@ -361,7 +381,13 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                           </span>
                         </p>
                       </div>
-                      <div className="grid grid-cols-[1fr_1fr_auto] sm:flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                      <div
+                        className={`grid ${
+                          onDeleteForm && !readOnly
+                            ? 'grid-cols-[1fr_1fr_auto_auto]'
+                            : 'grid-cols-[1fr_1fr_auto]'
+                        } sm:flex items-center gap-2 shrink-0 w-full sm:w-auto`}
+                      >
                         <button
                           type="button"
                           onClick={() => onSelectFormForBuilder(form.id)}
@@ -380,10 +406,23 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                           type="button"
                           onClick={() => onOpenExport(form.id)}
                           aria-label={`Export ${form.title}`}
+                          title={`Export "${form.title}"`}
                           className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors"
                         >
                           <Download className="w-4 h-4" />
                         </button>
+                        {onDeleteForm && !readOnly && (
+                          <button
+                            type="button"
+                            data-testid={`home-delete-form-${form.id}`}
+                            onClick={() => setPendingDeleteFormId(form.id)}
+                            aria-label={`Delete ${form.title}`}
+                            title={`Delete "${form.title}"`}
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-red-200/90 bg-white text-red-600 hover:bg-red-50 hover:border-red-300 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -557,6 +596,23 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           </section>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteForm)}
+        title={pendingDeleteSummary.title}
+        description={pendingDeleteSummary.description}
+        details={pendingDeleteSummary.details}
+        confirmLabel="Delete Form"
+        destructive
+        onConfirm={() => {
+          const targetId = pendingDeleteForm?.id;
+          setPendingDeleteFormId(null);
+          if (targetId && onDeleteForm) {
+            onDeleteForm(targetId);
+          }
+        }}
+        onCancel={() => setPendingDeleteFormId(null)}
+      />
     </div>
   );
 };

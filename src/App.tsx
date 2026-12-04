@@ -132,6 +132,11 @@ import { saveOrShareBlob } from './utils/mobileFileShare';
 import { parseInternalShortFormPath } from './utils/linkShortener';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './utils/formLifecycle';
 import {
+  applyFormDeletionState,
+  isFormRecentlyDeleted,
+  pruneExpiredFormTombstones,
+} from './utils/formDeletion';
+import {
   buildQuotaSummaryRows,
   computeQuotaCounts,
   evaluateQuotaForSubmission,
@@ -367,6 +372,7 @@ export default function App() {
   const [desktopSidebarHovered, setDesktopSidebarHovered] = useState<boolean>(false);
   const desktopSidebarCollapsed = !desktopSidebarHovered;
   const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
+  const recentlyDeletedFormIdsRef = useRef<Map<string, number>>(new Map());
   const lastLocalRecordEditRef = useRef<Map<string, number>>(new Map());
   const remoteFormsApplyingRef = useRef<boolean>(false);
   const syncedAutoContactIdsRef = useRef<Set<string>>(new Set());
@@ -1082,10 +1088,15 @@ export default function App() {
         );
         if (!scopedRemote.length) return;
         const now = Date.now();
+        pruneExpiredFormTombstones(recentlyDeletedFormIdsRef.current, now);
         setForms((prev) => {
           const prevMap = new Map(prev.map((f) => [f.id, f]));
           let changed = false;
           for (const rf of scopedRemote) {
+            // Never resurrect a form that the admin just deleted while Firestore deleteDoc propagates
+            if (isFormRecentlyDeleted(rf.id, recentlyDeletedFormIdsRef.current, now)) {
+              continue;
+            }
             // Never let a Firestore echo overwrite a form the admin edited within the last 6 seconds
             const lastLocalEdit = lastLocalFormEditRef.current.get(rf.id) || 0;
             if (now - lastLocalEdit < 6000) {
@@ -4344,15 +4355,32 @@ export default function App() {
   };
 
   const handleDeleteForm = (formId: string) => {
-    const formRecordIds = recordsRef.current.filter((r) => r.formId === formId).map((r) => r.id);
-    setForms((prev) => {
-      const remaining = prev.filter((f) => f.id !== formId);
-      if (selectedFormId === formId) {
-        setSelectedFormId(remaining[0]?.id || '');
-      }
-      return remaining;
-    });
-    setRecords((prev) => prev.filter((r) => r.formId !== formId));
+    const now = Date.now();
+    const deletion = applyFormDeletionState(
+      formsRef.current,
+      recordsRef.current,
+      selectedFormId,
+      formId
+    );
+    if (!deletion.deletedForm) {
+      return;
+    }
+
+    recentlyDeletedFormIdsRef.current.set(formId, now);
+    lastLocalFormEditRef.current.set(formId, now);
+    remoteFormWorkspaceMapRef.current.delete(formId);
+
+    formsRef.current = deletion.nextForms;
+    recordsRef.current = deletion.nextRecords;
+    setForms(deletion.nextForms);
+    setRecords(deletion.nextRecords);
+    if (selectedFormId === formId) {
+      setSelectedFormId(deletion.nextSelectedFormId);
+    }
+    if (exportFormId === formId) {
+      setExportFormId(null);
+    }
+
     const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
     const deptTok =
       departmentSessionRef.current?.workspaceId === activeWsId
@@ -4364,17 +4392,34 @@ export default function App() {
     } else {
       certDelHeaders['X-Requested-With'] = 'DeptOS-Admin';
     }
+
+    // Revoke the live public form, its server-side submissions, and its certificate on the app server
+    void fetch(
+      `/api/public-forms/${encodeURIComponent(formId)}?orgId=${encodeURIComponent(activeWsId)}`,
+      { method: 'DELETE', headers: certDelHeaders }
+    ).catch(() => {});
+
     void fetch(
       `/api/certificates/${encodeURIComponent(activeWsId)}/${encodeURIComponent(formId)}`,
       { method: 'DELETE', headers: certDelHeaders }
     ).catch(() => {});
+
     if (isFirestoreConfigured && firebaseUser) {
       deletePublicFormFromFirestore(formId).catch(reportFirestoreWriteError);
-      if (formRecordIds.length > 0) {
-        deleteAdminSubmissionsFromFirestore(formRecordIds).catch(reportFirestoreWriteError);
+      if (deletion.deletedRecordIds.length > 0) {
+        deleteAdminSubmissionsFromFirestore(deletion.deletedRecordIds).catch(
+          reportFirestoreWriteError
+        );
       }
     }
-    showToast('Deleted form and its records.', 'info');
+
+    const recCount = deletion.deletedRecordIds.length;
+    showToast(
+      recCount > 0
+        ? `Deleted "${deletion.deletedForm.title}" and ${recCount} linked record${recCount === 1 ? '' : 's'}.`
+        : `Deleted "${deletion.deletedForm.title}".`,
+      'info'
+    );
   };
 
   const handleAddRecord = (
@@ -6430,6 +6475,7 @@ export default function App() {
                     navigateTab('forms');
                   }}
                   onOpenExport={(formId) => setExportFormId(formId)}
+                  onDeleteForm={handleDeleteForm}
                   onOpenQrScannerTool={() => {
                     setToolsSubTab('qr-scanner');
                     navigateTab('tools');

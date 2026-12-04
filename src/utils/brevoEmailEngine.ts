@@ -485,6 +485,8 @@ export function interpolateEmailTokens(
 }
 
 export const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
+export const GENERIC_PLACEHOLDER_DEPT_LOGO_PATH =
+  '/assets/aistudio/Logo_Design_with_Separate_Icons__4__8045dc34.png';
 
 /**
  * Public, unauthenticated HTTPS URL for the official University of Engineering and Technology
@@ -596,6 +598,88 @@ export function resolveEmailUniversityLogoUrl(
   }
 
   return '';
+}
+
+/**
+ * Returns true if the supplied department logo is a real institution/department-assigned logo
+ * (not empty and not the bundled generic placeholder icon).
+ */
+export function hasCustomDepartmentLogo(rawDeptLogo?: string): boolean {
+  const clean = String(rawDeptLogo ?? '').trim();
+  if (!clean) return false;
+  if (
+    clean === GENERIC_PLACEHOLDER_DEPT_LOGO_PATH ||
+    clean.endsWith('/assets/aistudio/Logo_Design_with_Separate_Icons__4__8045dc34.png')
+  ) {
+    return false;
+  }
+  return Boolean(
+    SAFE_RASTER_DATA_URI_RE.test(clean) ||
+      /^https?:\/\//i.test(clean) ||
+      (clean.startsWith('/') && !clean.startsWith('//') && !clean.includes('..'))
+  );
+}
+
+/**
+ * Resolves the email header logo according to organizational hierarchy:
+ * - If sending from a Department Portal and that department has its own custom logo
+ *   (uploaded by the department or assigned by University Administration), use the department logo.
+ * - Otherwise (no custom department logo, or sending from the University Central Portal),
+ *   use the official University Logo by default.
+ */
+export function resolveEmailHeaderLogoUrl(
+  settings: Pick<DeptSettings, 'logoDataUrl' | 'universityLogoDataUrl' | 'departmentId'>,
+  origin?: string,
+  options?: {
+    forDelivery?: boolean;
+    previewDataUri?: string;
+  }
+): { src: string; source: 'department' | 'university' } {
+  const isUniversityCentral = settings.departmentId === 'uni-central';
+  const rawDeptLogo = String(settings.logoDataUrl ?? '').trim();
+  const rawUniLogo = String(settings.universityLogoDataUrl ?? '').trim();
+
+  if (!isUniversityCentral && hasCustomDepartmentLogo(rawDeptLogo) && rawDeptLogo !== rawUniLogo) {
+    const resolvedDept = resolveEmailUniversityLogoUrl(rawDeptLogo, origin, options);
+    if (resolvedDept) {
+      return { src: resolvedDept, source: 'department' };
+    }
+  }
+
+  return {
+    src: resolveEmailUniversityLogoUrl(rawUniLogo, origin, options),
+    source: 'university',
+  };
+}
+
+/**
+ * Sanitizes a display phone number for email footers (allows +, digits, spaces, hyphens, parentheses).
+ */
+export function sanitizeEmailContactPhone(raw?: string): string {
+  const clean = String(raw ?? '')
+    .replace(/[^\d+\-\s()]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  const digits = clean.replace(/\D/g, '');
+  return digits.length >= 7 ? clean : '';
+}
+
+/**
+ * Converts a phone/WhatsApp number into a safe https://wa.me/<digits> URL.
+ * Supports local 03xx Pakistani numbers (auto-normalizing leading 0 to 92) and international formats.
+ */
+export function buildEmailWhatsAppUrl(raw?: string): string {
+  const clean = sanitizeEmailContactPhone(raw);
+  if (!clean) return '';
+  let digits = clean.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('03')) {
+    digits = `92${digits.slice(1)}`;
+  }
+  if (digits.length < 7 || digits.length > 15) return '';
+  return `https://wa.me/${digits}`;
 }
 
 /**
@@ -964,6 +1048,8 @@ export function buildBrandedEmailHtml(params: {
   hasVerificationBadgeAttachment?: boolean;
   attachmentNames?: string[];
   replyToEmail?: string;
+  queryPhone?: string;
+  queryWhatsApp?: string;
   preheaderText?: string;
   issuedDateLabel?: string;
   origin?: string;
@@ -989,6 +1075,8 @@ export function buildBrandedEmailHtml(params: {
     hasVerificationBadgeAttachment = false,
     attachmentNames = [],
     replyToEmail,
+    queryPhone,
+    queryWhatsApp,
     preheaderText,
     issuedDateLabel,
     origin,
@@ -1004,11 +1092,20 @@ export function buildBrandedEmailHtml(params: {
   const safeCtaUrl = sanitizePublicEmailUrl(ctaUrl);
   const safeCtaLabel = (ctaLabel || '').trim();
   const safeVerifyUrl = sanitizePublicEmailUrl(recipient.verificationUrl);
-  const safeUniLogoSrc = resolveEmailUniversityLogoUrl(settings.universityLogoDataUrl, origin, {
+  const resolvedHeaderLogo = resolveEmailHeaderLogoUrl(settings, origin, {
     forDelivery,
     previewDataUri: forDelivery ? undefined : previewLogoDataUri,
   });
+  const safeUniLogoSrc = resolvedHeaderLogo.src;
+  const logoAltText =
+    resolvedHeaderLogo.source === 'department' ? settings.departmentName : settings.universityName;
   const safeReplyTo = isValidEmailAddress(replyToEmail || '') ? String(replyToEmail).trim() : '';
+  const safeQueryPhone = sanitizeEmailContactPhone(queryPhone);
+  const safeQueryPhoneHref = safeQueryPhone
+    ? `tel:${safeQueryPhone.replace(/[^+\d]/g, '')}`
+    : '';
+  const safeQueryWhatsApp = sanitizeEmailContactPhone(queryWhatsApp);
+  const safeQueryWhatsAppUrl = buildEmailWhatsAppUrl(queryWhatsApp);
 
   const uniMonogram = deriveUniversityMonogram(settings.universityName);
   const badgeCategory = (categoryLabel || subtitle || 'Official Communication').trim();
@@ -1030,10 +1127,10 @@ export function buildBrandedEmailHtml(params: {
 
   const { mainHtml: bodyHtml, signOffHtml } = formatStructuredEmailSections(bodyText, accent);
 
-  // Official University Logo seal (replaces any random department monogram)
+  // Department Logo when assigned/uploaded, falling back to official University Logo seal
   const logoBorder = layoutStyle === 'executive' ? '2px solid rgba(255,255,255,0.28)' : '1px solid #E2E8F0';
   const emblemHtml = safeUniLogoSrc
-    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(settings.universityName)}" width="48" height="48" border="0" style="display:block;width:48px;height:48px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:2px;border:${logoBorder};box-sizing:border-box;" />`
+    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(logoAltText)}" width="48" height="48" border="0" style="display:block;width:48px;height:48px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:2px;border:${logoBorder};box-sizing:border-box;" />`
     : `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="width:46px;height:46px;border-radius:50%;background:${
         layoutStyle === 'executive' ? escapeEmailHtml(accent) : '#0F172A'
       };">
@@ -1087,7 +1184,7 @@ export function buildBrandedEmailHtml(params: {
               <td width="46" valign="middle" style="padding-right:10px;">
                 ${
                   safeUniLogoSrc
-                    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(settings.universityName)}" width="38" height="38" style="display:block;width:38px;height:38px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:1px;border:1px solid #E2E8F0;" />`
+                    ? `<img class="email-logo" src="${escapeEmailHtml(safeUniLogoSrc)}" alt="${escapeEmailHtml(logoAltText)}" width="38" height="38" border="0" style="display:block;width:38px;height:38px;border-radius:50%;object-fit:contain;background:#FFFFFF;padding:1px;border:1px solid #E2E8F0;" />`
                     : emblemHtml
                 }
               </td>
@@ -1345,11 +1442,28 @@ export function buildBrandedEmailHtml(params: {
                     ? `<div style="margin-top:2px;color:#64748B;">${escapeEmailHtml(settings.address.trim())}</div>`
                     : ''
                 }
-                ${
-                  safeReplyTo
-                    ? `<div style="margin-top:3px;">Queries: <a href="mailto:${escapeEmailHtml(safeReplyTo)}" style="color:${escapeEmailHtml(accent)};text-decoration:none;font-weight:600;">${escapeEmailHtml(safeReplyTo)}</a></div>`
-                    : ''
-                }
+                ${(() => {
+                  const queryItems: string[] = [];
+                  if (safeReplyTo) {
+                    queryItems.push(
+                      `Email: <a href="mailto:${escapeEmailHtml(safeReplyTo)}" style="color:${escapeEmailHtml(accent)};text-decoration:none;font-weight:600;">${escapeEmailHtml(safeReplyTo)}</a>`
+                    );
+                  }
+                  if (safeQueryPhone && safeQueryPhoneHref) {
+                    queryItems.push(
+                      `Phone: <a href="${escapeEmailHtml(safeQueryPhoneHref)}" style="color:${escapeEmailHtml(accent)};text-decoration:none;font-weight:600;white-space:nowrap;">${escapeEmailHtml(safeQueryPhone)}</a>`
+                    );
+                  }
+                  if (safeQueryWhatsApp && safeQueryWhatsAppUrl) {
+                    queryItems.push(
+                      `WhatsApp: <a href="${escapeEmailHtml(safeQueryWhatsAppUrl)}" target="_blank" rel="noopener noreferrer" style="color:#15803D;text-decoration:none;font-weight:600;white-space:nowrap;">${escapeEmailHtml(safeQueryWhatsApp)}</a>`
+                    );
+                  }
+                  if (queryItems.length === 0) return '';
+                  return `<div style="margin-top:4px;line-height:1.65;">
+                    <strong style="color:#334155;">Queries:</strong> ${queryItems.join(' &middot; ')}
+                  </div>`;
+                })()}
               </td>
             </tr>
           </table>

@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/f/:formId",
+      "destination": "/?form=:formId"
+    },
+    {
+      "source": "/((?!api/|assets/|sw\\.js|manifest\\.json|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

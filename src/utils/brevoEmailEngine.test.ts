@@ -2,19 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBrandedEmailHtml,
+  buildEmailWhatsAppUrl,
   buildPresetEmailTemplate,
   chunkRecipients,
   DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
   estimateBase64DecodedBytes,
   formatStructuredEmailBodyHtml,
+  GENERIC_PLACEHOLDER_DEPT_LOGO_PATH,
+  hasCustomDepartmentLogo,
   interpolateEmailTokens,
   isPrivateOrAuthGatedOrigin,
   isValidEmailAddress,
   prepareEmailHtmlForDelivery,
   resolveEmailAudience,
+  resolveEmailHeaderLogoUrl,
   resolveEmailUniversityLogoUrl,
   resolveVerifiedBrevoSender,
   sanitizeBrevoTags,
+  sanitizeEmailContactPhone,
   sanitizeEmailHeaderText,
   sanitizePublicEmailUrl,
   validateBrevoAttachment,
@@ -473,4 +478,124 @@ test('email logo never emits localhost or cookie-gated preview URLs and prepares
   assert.equal(campaignPrepared.htmlContent.includes(cdnUrl), true);
   assert.equal(campaignPrepared.inlineAttachments.length, 0);
 });
+
+test('department logo takes priority for Department Portals, defaults to University Logo when unset/generic or in University Central Portal', () => {
+  const demo = createDemoWorkspaceData();
+  const customDeptLogo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const sampleRecipient = {
+    id: 'r-logo-1',
+    sourceType: 'record' as const,
+    email: 'student@uetmardan.edu.pk',
+    name: 'Zainab Ali',
+    regNo: '23MDBCS101',
+    formId: demo.forms[0].id,
+    formTitle: 'CS Orientation',
+    formCategory: 'Notice',
+    status: 'Verified',
+    certificateId: 'CS-CERT-101',
+    verificationCode: 'CS-VER-101',
+    verificationUrl: 'https://portal.uetmardan.edu.pk/?verify=r-logo-1',
+    formUrl: 'https://portal.uetmardan.edu.pk/?form=cs',
+  };
+
+  // Generic placeholder path is NOT treated as a custom department logo
+  assert.equal(hasCustomDepartmentLogo(''), false);
+  assert.equal(hasCustomDepartmentLogo(GENERIC_PLACEHOLDER_DEPT_LOGO_PATH), false);
+  assert.equal(hasCustomDepartmentLogo('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(hasCustomDepartmentLogo(customDeptLogo), true);
+  assert.equal(hasCustomDepartmentLogo('https://dept.uetmardan.edu.pk/cs-logo.png'), true);
+
+  // 1) Department with NO custom logo (only generic placeholder) falls back to University Logo
+  const fallbackRes = resolveEmailHeaderLogoUrl(
+    { ...demo.settings, departmentId: 'dept-cs', logoDataUrl: GENERIC_PLACEHOLDER_DEPT_LOGO_PATH },
+    'https://portal.uetmardan.edu.pk',
+    { forDelivery: true }
+  );
+  assert.equal(fallbackRes.source, 'university');
+  assert.equal(fallbackRes.src, 'https://portal.uetmardan.edu.pk/assets/aistudio/small_logo_3a03b7a5.png');
+
+  // 2) Department WITH its own custom logo uses its department logo
+  const deptRes = resolveEmailHeaderLogoUrl(
+    { ...demo.settings, departmentId: 'dept-cs', logoDataUrl: customDeptLogo },
+    'https://portal.uetmardan.edu.pk',
+    { forDelivery: true }
+  );
+  assert.equal(deptRes.source, 'department');
+  assert.equal(deptRes.src, customDeptLogo);
+
+  // 3) University Central Portal (uni-central) always uses University Logo even if logoDataUrl is set
+  const centralRes = resolveEmailHeaderLogoUrl(
+    { ...demo.settings, departmentId: 'uni-central', logoDataUrl: customDeptLogo },
+    'https://portal.uetmardan.edu.pk',
+    { forDelivery: true }
+  );
+  assert.equal(centralRes.source, 'university');
+  assert.equal(centralRes.src, 'https://portal.uetmardan.edu.pk/assets/aistudio/small_logo_3a03b7a5.png');
+
+  // Rendered HTML reflects department logo & alt text when department has its own logo
+  const htmlWithDeptLogo = buildBrandedEmailHtml({
+    subject: 'CS Department Notice',
+    bodyText: 'Dear Student,\n\nClasses resume Monday.',
+    settings: {
+      ...demo.settings,
+      departmentId: 'dept-cs',
+      departmentName: 'Department of Computer Science',
+      logoDataUrl: customDeptLogo,
+    },
+    recipient: sampleRecipient,
+    origin: 'https://portal.uetmardan.edu.pk',
+    forDelivery: true,
+  });
+  assert.equal(htmlWithDeptLogo.includes(customDeptLogo), true);
+  assert.equal(htmlWithDeptLogo.includes('alt="Department of Computer Science"'), true);
+});
+
+test('Phone and WhatsApp query contact helpers normalize numbers safely and render clickable footer links', () => {
+  assert.equal(sanitizeEmailContactPhone('+92 (937) 923-0295'), '+92 (937) 923-0295');
+  assert.equal(sanitizeEmailContactPhone('abc'), '');
+  assert.equal(sanitizeEmailContactPhone('0300<script>1234567'), '03001234567');
+
+  // Local Pakistani 11-digit 03xx number converts to 923xx for wa.me
+  assert.equal(buildEmailWhatsAppUrl('0300-1234567'), 'https://wa.me/923001234567');
+  assert.equal(buildEmailWhatsAppUrl('+92 312 9876543'), 'https://wa.me/923129876543');
+  assert.equal(buildEmailWhatsAppUrl('00923451112222'), 'https://wa.me/923451112222');
+  assert.equal(buildEmailWhatsAppUrl('123'), '');
+
+  const demo = createDemoWorkspaceData();
+  const sampleRecipient = {
+    id: 'r-query-1',
+    sourceType: 'record' as const,
+    email: 'ali@uetmardan.edu.pk',
+    name: 'Ali Raza',
+    regNo: '23MDBCS102',
+    formId: demo.forms[0].id,
+    formTitle: 'AI Workshop',
+    formCategory: 'Workshop',
+    status: 'Verified',
+    certificateId: 'CS-CERT-102',
+    verificationCode: 'CS-VER-102',
+    verificationUrl: 'https://portal.uetmardan.edu.pk/?verify=r-query-1',
+    formUrl: 'https://portal.uetmardan.edu.pk/?form=ai',
+  };
+  const html = buildBrandedEmailHtml({
+    subject: 'Workshop Registration Confirmation',
+    bodyText: 'Dear Ali,\n\nYour seat is confirmed.',
+    settings: demo.settings,
+    recipient: sampleRecipient,
+    replyToEmail: 'coordinator@uetmardan.edu.pk',
+    queryPhone: '+92 937 9230295',
+    queryWhatsApp: '0300 1234567',
+    origin: 'https://portal.uetmardan.edu.pk',
+  });
+
+  assert.equal(html.includes('mailto:coordinator@uetmardan.edu.pk'), true);
+  assert.equal(html.includes('tel:+929379230295'), true);
+  assert.equal(html.includes('+92 937 9230295'), true);
+  assert.equal(html.includes('WhatsApp: <a href="https://wa.me/923001234567"'), true);
+  assert.equal(html.includes('>0300 1234567</a>'), true);
+  // Ensure no Brevo / API wording leaks into footer
+  assert.equal(/\bbrevo\b/i.test(html), false);
+  assert.equal(/\bapi\b/i.test(html), false);
+});
+
 

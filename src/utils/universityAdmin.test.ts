@@ -87,6 +87,29 @@ test('universityAdmin propagates official university logo and locked branding to
   assert.equal(deptSettings.departmentName, 'Department of Software Engineering');
   assert.equal(deptSettings.hodName, 'Dr. Usman Khan');
   assert.equal(deptSettings.refPrefix, 'UETM-SE/2026');
+
+  // Assigned department logo propagates from University Admin; clearing it resets back to default
+  const withAssignedLogo = applyUniversityBrandingToDepartmentSettings(
+    deptSettings,
+    uniBranding,
+    {
+      id: 'dept-se',
+      departmentName: 'Department of Software Engineering',
+      logoDataUrl: 'data:image/png;base64,CUSTOM_SE_DEPT_LOGO',
+    }
+  );
+  assert.equal(withAssignedLogo.logoDataUrl, 'data:image/png;base64,CUSTOM_SE_DEPT_LOGO');
+
+  const withClearedLogo = applyUniversityBrandingToDepartmentSettings(
+    withAssignedLogo,
+    uniBranding,
+    {
+      id: 'dept-se',
+      departmentName: 'Department of Software Engineering',
+      logoDataUrl: '',
+    }
+  );
+  assert.equal(withClearedLogo.logoDataUrl, '');
 });
 
 test('universityAdmin builds short codes, ref prefixes, and cross-department analytics accurately', () => {

@@ -191,6 +191,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   const [editEmail, setEditEmail] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editShowPass, setEditShowPass] = useState(false);
+  const [editLogo, setEditLogo] = useState('');
   const [editAllowLogo, setEditAllowLogo] = useState(true);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState('');
@@ -374,8 +375,30 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     setEditEmail(dept.email || '');
     setEditPassword('');
     setEditShowPass(false);
+    setEditLogo(dept.logoDataUrl || '');
     setEditAllowLogo(dept.allowCustomDepartmentLogo !== false);
     setEditError('');
+  };
+
+  const handleUploadDeptLogo = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: 'create' | 'edit'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, {
+        maxDim: 360,
+        preserveAlpha: true,
+        quality: 0.9,
+      });
+      if (target === 'create') setCreateLogo(dataUrl);
+      else setEditLogo(dataUrl);
+      onToast('Department logo attached. It will appear in this department’s emails and reports.', 'success');
+    } catch {
+      onToast('Could not read the selected logo image.', 'error');
+    }
   };
 
   const handleEditSubmit = async (e: React.FormEvent) => {
@@ -407,6 +430,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         coordinatorName: editCoord.trim(),
         email,
         password: editPassword || undefined,
+        logoDataUrl: editLogo,
         allowCustomDepartmentLogo: editAllowLogo,
       });
       if (!res.ok) {
@@ -1496,6 +1520,52 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                 </div>
               </div>
 
+              {/* Department Logo Assignment (Optional — defaults to University Logo) */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                      <img
+                        src={createLogo || effectiveUniLogo}
+                        alt="Department email header logo preview"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800">
+                        Department Logo <span className="text-slate-400 font-normal">(Optional)</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {createLogo
+                          ? 'Custom department logo assigned for emails & reports.'
+                          : 'Uses the official University Logo by default.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      {createLogo ? 'Change' : 'Assign Logo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => void handleUploadDeptLogo(e, 'create')}
+                        className="sr-only"
+                      />
+                    </label>
+                    {createLogo && (
+                      <button
+                        type="button"
+                        onClick={() => setCreateLogo('')}
+                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
+                      >
+                        Use Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -1669,6 +1739,52 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     >
                       {editShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Department Logo Assignment (Optional — defaults to University Logo) */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                      <img
+                        src={editLogo || effectiveUniLogo}
+                        alt="Department email header logo preview"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800">
+                        Department Logo <span className="text-slate-400 font-normal">(Optional)</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {editLogo
+                          ? 'Custom department logo assigned for this department.'
+                          : 'Using official University Logo by default.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      {editLogo ? 'Change' : 'Assign Logo'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => void handleUploadDeptLogo(e, 'edit')}
+                        className="sr-only"
+                      />
+                    </label>
+                    {editLogo && (
+                      <button
+                        type="button"
+                        onClick={() => setEditLogo('')}
+                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
+                      >
+                        Use Default
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -17,10 +17,12 @@ import {
   Loader2,
   Mail,
   Megaphone,
+  MessageCircle,
   Minus,
   Monitor,
   Paperclip,
   Pause,
+  Phone,
   QrCode,
   RefreshCw,
   RotateCcw,
@@ -37,6 +39,7 @@ import {
   buildPresetEmailTemplate,
   chunkRecipients,
   DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH,
+  hasCustomDepartmentLogo,
   interpolateEmailTokens,
   isValidEmailAddress,
   resolveEmailAudience,
@@ -118,6 +121,42 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [senderName, setSenderName] = useState(settings.departmentName || 'Department Portal');
   const [senderEmail, setSenderEmail] = useState('');
   const [replyToEmail, setReplyToEmail] = useState('');
+  const contactStorageKey = `deptos_email_query_contact_${settings.departmentId || settings.departmentName || 'primary'}`;
+  const [queryPhone, setQueryPhone] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(contactStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { phone?: string };
+        return typeof parsed.phone === 'string' ? parsed.phone : '';
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return '';
+  });
+  const [queryWhatsApp, setQueryWhatsApp] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(contactStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { whatsapp?: string };
+        return typeof parsed.whatsapp === 'string' ? parsed.whatsapp : '';
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return '';
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        contactStorageKey,
+        JSON.stringify({ phone: queryPhone.trim(), whatsapp: queryWhatsApp.trim() })
+      );
+    } catch {
+      // Non-blocking
+    }
+  }, [contactStorageKey, queryPhone, queryWhatsApp]);
 
   // Audience targeting state
   const [audienceMode, setAudienceMode] = useState<EmailAudienceMode>(
@@ -177,11 +216,18 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
-  // Preload local University Logo into a base64 data URI so the sandboxed srcDoc preview iframe
-  // renders the seal immediately with zero cookie/origin issues behind authenticated preview hosts.
+  // Preload active email header logo (department logo if assigned/uploaded, else University Logo)
+  // into a base64 data URI so the sandboxed srcDoc preview iframe renders instantaneously with zero cookie issues.
   const [previewLogoDataUri, setPreviewLogoDataUri] = useState<string>('');
   useEffect(() => {
-    const rawLogo = (settings.universityLogoDataUrl || DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH).trim();
+    const isUniversityCentral = settings.departmentId === 'uni-central';
+    const rawDeptLogo = (settings.logoDataUrl || '').trim();
+    const rawUniLogo = (settings.universityLogoDataUrl || DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH).trim();
+    const rawLogo =
+      !isUniversityCentral && hasCustomDepartmentLogo(rawDeptLogo) && rawDeptLogo !== rawUniLogo
+        ? rawDeptLogo
+        : rawUniLogo;
+
     if (!rawLogo) {
       setPreviewLogoDataUri('');
       return;
@@ -211,13 +257,13 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           setPreviewLogoDataUri(dataUrl);
         }
       } catch {
-        // Fallback to public University Logo URL inside resolveEmailUniversityLogoUrl
+        // Fallback to public University Logo URL inside resolveEmailHeaderLogoUrl
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [settings.universityLogoDataUrl]);
+  }, [settings.departmentId, settings.logoDataUrl, settings.universityLogoDataUrl]);
 
   const activeVerifiedSenders = useMemo(
     () => (brevoStatus?.senders || []).filter((s) => s.active),
@@ -465,6 +511,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         hasVerificationBadgeAttachment: attachVerificationBadge && params.recipient.sourceType === 'record',
         attachmentNames: params.attachmentNames ?? computeExpectedAttachmentNames(params.recipient),
         replyToEmail,
+        queryPhone,
+        queryWhatsApp,
         origin,
         forDelivery: isDelivery,
         previewLogoDataUri: isDelivery ? undefined : previewLogoDataUri,
@@ -484,6 +532,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       origin,
       preset,
       previewLogoDataUri,
+      queryPhone,
+      queryWhatsApp,
       replyToEmail,
       settings,
     ]
@@ -1076,7 +1126,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
           <div>
             <label htmlFor="brevo-reply-to" className="block text-[11px] font-semibold text-slate-600 mb-1">
-              Reply-To Email (Replies Go Here)
+              Reply-To Email (Queries Email)
             </label>
             <input
               id="brevo-reply-to"
@@ -1086,6 +1136,44 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               placeholder="coordinator@university.edu.pk"
               className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
             />
+          </div>
+        </div>
+
+        {/* Queries Phone & WhatsApp Contact Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="brevo-query-phone" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Queries Phone Number (Optional)
+            </label>
+            <div className="relative">
+              <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                id="brevo-query-phone"
+                data-testid="brevo-query-phone-input"
+                type="tel"
+                value={queryPhone}
+                onChange={(e) => setQueryPhone(e.target.value)}
+                placeholder="+92 937 9230295 or 0300 1234567"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="brevo-query-whatsapp" className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Queries WhatsApp Number (Optional — Clickable Link)
+            </label>
+            <div className="relative">
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                id="brevo-query-whatsapp"
+                data-testid="brevo-query-whatsapp-input"
+                type="tel"
+                value={queryWhatsApp}
+                onChange={(e) => setQueryWhatsApp(e.target.value)}
+                placeholder="+92 300 1234567"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900"
+              />
+            </div>
           </div>
         </div>
       </section>

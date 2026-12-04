@@ -351,8 +351,8 @@ export function applyUniversityBrandingToDepartmentSettings(
     if (department.refPrefix) next.refPrefix = department.refPrefix;
     if (department.hodName) next.hodName = department.hodName;
     if (department.coordinatorName) next.adminName = department.coordinatorName;
-    if (department.logoDataUrl) {
-      next.logoDataUrl = department.logoDataUrl;
+    if (department.logoDataUrl !== undefined) {
+      next.logoDataUrl = department.logoDataUrl || '';
     } else if (!next.logoDataUrl && uniBranding.universityLogoDataUrl) {
       next.logoDataUrl = uniBranding.universityLogoDataUrl;
     }

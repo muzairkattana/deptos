@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  AlertTriangle,
   Award,
   Bell,
   Bold,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   FileText,
   Image as ImageIcon,
@@ -29,6 +33,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Users,
@@ -40,6 +45,7 @@ import {
   buildPresetEmailTemplate,
   chunkRecipients,
   DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH,
+  estimateBase64DecodedBytes,
   hasCustomDepartmentLogo,
   interpolateEmailTokens,
   isValidEmailAddress,
@@ -53,8 +59,15 @@ import {
   type EmailRecipientCandidate,
   type EmailStatusFilter,
 } from '../utils/brevoEmailEngine';
+import {
+  auditEmailDeliverability,
+  buildPlainTextEmailBody,
+  cleanSpammySubject,
+  type DeliverabilityFixAction,
+} from '../utils/emailDeliverability';
 import { buildShareableFormUrl } from '../utils/deptLogic';
 import { hasUploadedCertificateTemplate } from '../utils/certificateEngine';
+import { DEFAULT_UNIVERSITY_SENDER_EMAIL } from '../utils/mailTransportConfig';
 import {
   buildCertificateAttachmentForRecipient,
   buildVerificationBadgeAttachment,
@@ -65,7 +78,6 @@ import {
   type BrevoStatusResponse,
 } from '../services/brevoClient';
 import {
-  appendFormReferenceToSubject,
   buildFormQueryPortalUrl,
   type FormEmailThread,
 } from '../utils/formEmailInbox';
@@ -78,6 +90,7 @@ import {
   updateFormEmailThreadInCloud,
 } from '../services/formEmailSync';
 import { FormEmailInboxPanel } from './FormEmailInboxPanel';
+import { EmailDeliveryTrackerPanel } from './EmailDeliveryTrackerPanel';
 
 export interface BulkEmailInitialScope {
   mode?: EmailAudienceMode;
@@ -134,8 +147,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [brevoStatus, setBrevoStatus] = useState<BrevoStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [senderName, setSenderName] = useState(settings.departmentName || 'Department Portal');
-  const [senderEmail, setSenderEmail] = useState('');
-  const [replyToEmail, setReplyToEmail] = useState('');
+  const [senderEmail, setSenderEmail] = useState(DEFAULT_UNIVERSITY_SENDER_EMAIL);
+  const [replyToEmail, setReplyToEmail] = useState(DEFAULT_UNIVERSITY_SENDER_EMAIL);
   const contactStorageKey = `deptos_email_query_contact_${settings.departmentId || settings.departmentName || 'primary'}`;
   const [queryPhone, setQueryPhone] = useState<string>(() => {
     try {
@@ -221,16 +234,19 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [lastSummary, setLastSummary] = useState<{
     sent: number;
     failed: number;
+    retried?: number;
     mode: string;
   } | null>(null);
+  const [dispatchStatusNote, setDispatchStatusNote] = useState('');
+  const [showReadinessDetails, setShowReadinessDetails] = useState(true);
 
   // Quick 1-click test email state
   const [showTestEmailBox, setShowTestEmailBox] = useState(false);
   const [testRecipientEmail, setTestRecipientEmail] = useState('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
-  // Top-level studio mode: Broadcast Composer vs Per-Form Email History & Queries Inbox
-  const [hubView, setHubView] = useState<'compose' | 'inbox'>('compose');
+  // Top-level studio mode: Broadcast Composer | Per-Form Email History & Queries | Live Delivery Tracker
+  const [hubView, setHubView] = useState<'compose' | 'inbox' | 'tracker'>('compose');
   const workspaceScopeId = settings.departmentId || 'primary';
   const [formEmailThreads, setFormEmailThreads] = useState<FormEmailThread[]>(() =>
     loadLocalFormEmails(workspaceScopeId)
@@ -324,22 +340,29 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     }
     let cancelled = false;
     (async () => {
-      try {
-        const res = await fetch(rawLogo, { credentials: 'same-origin' });
-        if (!res.ok) return;
-        const blob = await res.blob();
-        if (!blob.type.startsWith('image/') || blob.type.includes('svg')) return;
-        const dataUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-          reader.onerror = () => resolve('');
-          reader.readAsDataURL(blob);
-        });
-        if (!cancelled && dataUrl) {
-          setPreviewLogoDataUri(dataUrl);
+      const candidates =
+        rawLogo === DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH
+          ? [DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH]
+          : [rawLogo, DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH];
+      for (const pathCandidate of candidates) {
+        try {
+          const res = await fetch(pathCandidate, { credentials: 'same-origin' });
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          if (!blob.type.startsWith('image/') || blob.type.includes('svg')) continue;
+          const dataUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(blob);
+          });
+          if (!cancelled && dataUrl) {
+            setPreviewLogoDataUri(dataUrl);
+            return;
+          }
+        } catch {
+          // Try next fallback candidate
         }
-      } catch {
-        // Fallback to public University Logo URL inside resolveEmailHeaderLogoUrl
       }
     })();
     return () => {
@@ -357,7 +380,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     const st = await fetchBrevoStatus(force);
     setBrevoStatus(st);
     setSenderEmail((prev) => {
-      if (!prev) return st.defaultSenderEmail || '';
+      const preferredDefault = st.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL;
+      if (!prev) return preferredDefault;
       const activeEmails = (st.senders || []).filter((s) => s.active).map((s) => s.email.toLowerCase());
       if (activeEmails.length > 0 && !activeEmails.includes(prev.trim().toLowerCase())) {
         return st.defaultSenderEmail || activeEmails[0];
@@ -365,10 +389,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       return prev;
     });
     setSenderName((prev) => prev || st.defaultSenderName || settings.departmentName || 'Department Portal');
-    if (st.suggestedReplyTo) {
-      setReplyToEmail((prev) => prev || st.suggestedReplyTo || '');
-    }
-    setTestRecipientEmail((prev) => prev || st.accountEmail || st.defaultSenderEmail || '');
+    setReplyToEmail((prev) => prev || st.suggestedReplyTo || st.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
+    setTestRecipientEmail((prev) => prev || st.defaultSenderEmail || st.accountEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
     setLoadingStatus(false);
   }, [settings.departmentName]);
 
@@ -605,6 +627,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         queryPhone,
         queryWhatsApp,
         queryPortalUrl,
+        formReferenceId: targetForm?.id,
         origin,
         forDelivery: isDelivery,
         previewLogoDataUri: isDelivery ? undefined : previewLogoDataUri,
@@ -629,6 +652,125 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       replyToEmail,
       settings,
     ]
+  );
+
+  const buildRecipientPlainText = useCallback(
+    (params: {
+      recipient: EmailRecipientCandidate;
+      resolvedSubject: string;
+      resolvedBody: string;
+      resolvedCtaUrl: string;
+      attachmentNames?: string[];
+    }) => {
+      const targetForm = params.recipient.form || activeForm;
+      const queryPortalUrl = targetForm
+        ? buildFormQueryPortalUrl({
+            origin: origin || 'https://deptos-uetm.vercel.app',
+            formId: targetForm.id,
+            orgId: settings.departmentId,
+            studentName: params.recipient.name,
+            studentEmail: params.recipient.email,
+          })
+        : '';
+      return buildPlainTextEmailBody({
+        subject: params.resolvedSubject,
+        bodyText: params.resolvedBody,
+        settings,
+        recipient: params.recipient,
+        ctaLabel,
+        ctaUrl: params.resolvedCtaUrl,
+        includeVerificationBox,
+        includeSummaryCard,
+        eventVenue: targetForm?.venue,
+        eventDeadline: targetForm?.deadline,
+        attachmentNames: params.attachmentNames ?? computeExpectedAttachmentNames(params.recipient),
+        replyToEmail,
+        queryPhone,
+        queryWhatsApp,
+        queryPortalUrl,
+        formReferenceId: targetForm?.id,
+      });
+    },
+    [
+      activeForm,
+      computeExpectedAttachmentNames,
+      ctaLabel,
+      includeSummaryCard,
+      includeVerificationBox,
+      origin,
+      queryPhone,
+      queryWhatsApp,
+      replyToEmail,
+      settings,
+    ]
+  );
+
+  const deliverabilityAudit = useMemo(
+    () =>
+      auditEmailDeliverability({
+        senderEmail: senderEmail.trim() || brevoStatus?.defaultSenderEmail || '',
+        replyToEmail: replyToEmail.trim(),
+        authenticatedDomains: brevoStatus?.authenticatedDomains || [],
+        subject,
+        bodyText,
+        ctaUrl,
+        recipients: selectedRecipients,
+        skippedNoEmail: audience.skippedNoEmail,
+        skippedDuplicateEmail: audience.skippedDuplicateEmail,
+        hasSharedAttachment: Boolean(sharedAttachment),
+        sharedAttachmentBytes: sharedAttachment
+          ? estimateBase64DecodedBytes(sharedAttachment.content)
+          : 0,
+        hasCertificatePdf: attachCertificatePdf,
+        hasVerificationBadge: attachVerificationBadge,
+      }),
+    [
+      senderEmail,
+      brevoStatus?.defaultSenderEmail,
+      brevoStatus?.authenticatedDomains,
+      replyToEmail,
+      subject,
+      bodyText,
+      ctaUrl,
+      selectedRecipients,
+      audience.skippedNoEmail,
+      audience.skippedDuplicateEmail,
+      sharedAttachment,
+      attachCertificatePdf,
+      attachVerificationBadge,
+    ]
+  );
+
+  const suspectedTypoByRecipientId = useMemo(() => {
+    const map = new Map<string, { suggestedEmail: string; reason: string }>();
+    for (const item of deliverabilityAudit.suspectedTypos) {
+      map.set(item.recipientId, {
+        suggestedEmail: item.suggestedEmail,
+        reason: item.reason,
+      });
+    }
+    return map;
+  }, [deliverabilityAudit.suspectedTypos]);
+
+  const handleDeliverabilityFix = useCallback(
+    (action: DeliverabilityFixAction) => {
+      if (action === 'align_reply_to') {
+        const effectiveSender = senderEmail.trim() || brevoStatus?.defaultSenderEmail || '';
+        if (effectiveSender) {
+          setReplyToEmail(effectiveSender);
+          onToast(`Aligned Reply-To with sender (${effectiveSender}) for stronger Gmail inbox placement.`, 'success');
+        }
+        return;
+      }
+      if (action === 'clean_subject') {
+        const cleaned = cleanSpammySubject(subject);
+        if (cleaned) {
+          setSubject(cleaned);
+          onToast('Cleaned subject line for better Primary inbox placement.', 'success');
+        }
+      }
+    },
+    [brevoStatus?.defaultSenderEmail, onToast, senderEmail, subject]
   );
 
   const previewAttachmentNames = useMemo(
@@ -723,8 +865,11 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      onToast('Attachment must be 5 MB or smaller.', 'warning');
+    if (file.size > 2.5 * 1024 * 1024) {
+      onToast(
+        'Attachment must be 2.5 MB or smaller for reliable cloud email delivery (especially when combining with certificates or QR badges).',
+        'warning'
+      );
       return;
     }
     const reader = new FileReader();
@@ -772,36 +917,54 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     setProgressTotal(targets.length);
     setProgressProcessed(0);
     setLastSummary(null);
+    setDispatchStatusNote('');
 
     let sentCount = 0;
     let failedCount = 0;
+    let retriedCount = 0;
     const nextFailed: Record<string, string> = {};
 
     try {
       if (!needsUniquePerRecipientAttachment) {
-        // High-throughput personalized batch mode (50 recipients per Brevo API call — handles 1,000+ smoothly!)
-        const chunks = chunkRecipients(targets, 50);
-        for (const chunk of chunks) {
+        // Timeout-safe paced batch mode (8 recipients/chunk + 450ms inter-chunk pacing + auto-retry)
+        const chunks = chunkRecipients(targets, 8);
+        for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx += 1) {
           if (pauseRequestedRef.current) break;
+          const chunk = chunks[chunkIdx];
+          setDispatchStatusNote(
+            chunks.length > 1
+              ? `Paced chunk ${chunkIdx + 1} of ${chunks.length} (${chunk.length} recipients)`
+              : `Sending to ${chunk.length} recipient${chunk.length === 1 ? '' : 's'} with plain-text parity`
+          );
+
+          const batchFormRef =
+            (audienceMode === 'specific_form' ? activeForm?.id : chunk[0]?.formId) || activeForm?.id;
 
           const versions = chunk.map((recipient) => {
-            const rawSub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
-            const formRefId = recipient.formId || (audienceMode === 'specific_form' ? activeForm?.id : undefined);
-            const sub = formRefId ? appendFormReferenceToSubject(rawSub, formRefId) : rawSub;
+            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
+            const attNames = sharedAttachment ? [sharedAttachment.name] : [];
             const html = buildRecipientEmailHtml({
               recipient,
               resolvedSubject: sub,
               resolvedBody: body,
               resolvedCtaUrl: resolvedCta,
-              attachmentNames: sharedAttachment ? [sharedAttachment.name] : [],
+              attachmentNames: attNames,
+            });
+            const plainText = buildRecipientPlainText({
+              recipient,
+              resolvedSubject: sub,
+              resolvedBody: body,
+              resolvedCtaUrl: resolvedCta,
+              attachmentNames: attNames,
             });
             return {
               email: recipient.email,
               name: recipient.name,
               subject: sub,
               htmlContent: html,
+              textContent: plainText,
             };
           });
 
@@ -810,10 +973,22 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             replyTo: replyToObj,
             defaultSubject: versions[0].subject,
             defaultHtmlContent: versions[0].htmlContent,
+            defaultTextContent: versions[0].textContent,
+            formReferenceId: batchFormRef,
             versions,
             attachments: sharedAttachment ? [sharedAttachment] : undefined,
             tags: sanitizeBrevoTags(['deptos', preset, activeForm?.category || 'broadcast']),
+            onRetry: (attempt) => {
+              retriedCount += 1;
+              setDispatchStatusNote(
+                `Chunk ${chunkIdx + 1}/${chunks.length} — transient delay detected, auto-retrying (attempt ${attempt}/2)…`
+              );
+            },
           });
+
+          if (res.retried) {
+            retriedCount += 1;
+          }
 
           if (Array.isArray(res.results) && res.results.length > 0) {
             const byEmail = new Map(
@@ -824,6 +999,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               const row = byEmail.get(recipient.email.toLowerCase());
               if (row?.ok) {
                 sentCount += 1;
+                if (row.retried) retriedCount += 1;
                 succeededInChunk.push(recipient);
                 if (recipient.record && onUpdateRecord) {
                   onUpdateRecord(recipient.record.id, {
@@ -866,11 +1042,16 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             });
           }
           setProgressProcessed((prev) => prev + chunk.length);
+          if (chunkIdx < chunks.length - 1 && !pauseRequestedRef.current) {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+          }
         }
       } else {
-        // Personalized per-recipient attachment mode (Unique QR Verification Badge PNG and/or Personalized Certificate PDF)
-        for (const recipient of targets) {
+        // Paced per-recipient attachment mode (350ms pacing + auto-retry on transient drops)
+        for (let rIdx = 0; rIdx < targets.length; rIdx += 1) {
           if (pauseRequestedRef.current) break;
+          const recipient = targets[rIdx];
+          setDispatchStatusNote(`Preparing & sending to ${recipient.name} (${rIdx + 1}/${targets.length})…`);
           try {
             const attachments: BrevoAttachmentInput[] = [];
             if (sharedAttachment) attachments.push(sharedAttachment);
@@ -900,18 +1081,36 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               certAttached = true;
             }
 
-            const rawSub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
+            const sub = interpolateEmailTokens(subject, recipient, settings, fallbackFormUrl);
             const formRefId = recipient.formId || (audienceMode === 'specific_form' ? activeForm?.id : undefined);
-            const sub = formRefId ? appendFormReferenceToSubject(rawSub, formRefId) : rawSub;
             const body = interpolateEmailTokens(bodyText, recipient, settings, fallbackFormUrl);
             const resolvedCta = interpolateEmailTokens(ctaUrl, recipient, settings, fallbackFormUrl);
+            const attNames = attachments.map((a) => a.name);
             const html = buildRecipientEmailHtml({
               recipient,
               resolvedSubject: sub,
               resolvedBody: body,
               resolvedCtaUrl: resolvedCta,
-              attachmentNames: attachments.map((a) => a.name),
+              attachmentNames: attNames,
+              forDelivery: true,
             });
+            const plainText = buildRecipientPlainText({
+              recipient,
+              resolvedSubject: sub,
+              resolvedBody: body,
+              resolvedCtaUrl: resolvedCta,
+              attachmentNames: attNames,
+            });
+
+            const estimatedPayloadBytes =
+              html.length +
+              plainText.length +
+              attachments.reduce((acc, att) => acc + att.content.length + att.name.length + 64, 0);
+            if (estimatedPayloadBytes > 4_100_000) {
+              throw new Error(
+                'Combined attachments exceed the 4.5 MB cloud transfer limit. Remove or compress the extra flyer PDF, or send certificates and flyers separately.'
+              );
+            }
 
             const res = await sendBrevoSingleEmail({
               to: { email: recipient.email, name: recipient.name },
@@ -919,13 +1118,20 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               replyTo: replyToObj,
               subject: sub,
               htmlContent: html,
-              textContent: body,
+              textContent: plainText,
+              formReferenceId: formRefId,
               attachments: attachments.length > 0 ? attachments : undefined,
               tags: sanitizeBrevoTags(['deptos', preset, recipient.formCategory || 'event']),
+              onRetry: (attempt) => {
+                setDispatchStatusNote(
+                  `Transient delay for ${recipient.email} — auto-retrying (attempt ${attempt}/2)…`
+                );
+              },
             });
 
             if (res.ok) {
               sentCount += 1;
+              if (res.retried) retriedCount += 1;
               setSentIds((prev) => {
                 const copy = new Set(prev);
                 copy.add(recipient.id);
@@ -954,14 +1160,19 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             nextFailed[recipient.id] = err instanceof Error ? err.message : 'Failed to prepare email';
           }
           setProgressProcessed((prev) => prev + 1);
+          if (rIdx < targets.length - 1 && !pauseRequestedRef.current) {
+            await new Promise((resolve) => setTimeout(resolve, 350));
+          }
         }
       }
 
       setFailedMap(nextFailed);
+      setDispatchStatusNote('');
       setLastSummary({
         sent: sentCount,
         failed: failedCount,
-        mode: needsUniquePerRecipientAttachment ? 'Personalized Attachments' : 'High-Speed Batch',
+        retried: retriedCount,
+        mode: needsUniquePerRecipientAttachment ? 'Paced Attachments' : 'Paced Batch (8/chunk)',
       });
 
       if (sentCount > 0) {
@@ -988,7 +1199,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             senderEmail: senderObj.email || replyToEmail || 'portal@uetmardan.edu.pk',
             recipientName: sentCount === 1 ? targets[0]?.name : `${sentCount} Participants`,
             recipientEmail: recipientSummary,
-            subject: logForm ? appendFormReferenceToSubject(subject.trim(), logForm.id) : subject.trim(),
+            subject: subject.trim(),
             bodyText: bodyText.trim(),
             recipientCount: sentCount,
             replies: [],
@@ -1000,7 +1211,10 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       }
 
       if (sentCount > 0 && failedCount === 0) {
-        onToast(`Sent ${sentCount} email${sentCount === 1 ? '' : 's'} successfully.`, 'success');
+        onToast(
+          `Sent ${sentCount} email${sentCount === 1 ? '' : 's'} successfully${retriedCount > 0 ? ` (${retriedCount} auto-recovered via retry)` : ''}.`,
+          'success'
+        );
       } else if (sentCount > 0) {
         onToast(`Sent ${sentCount}, ${failedCount} failed. Review errors below and retry.`, 'warning');
       } else if (failedCount > 0) {
@@ -1051,6 +1265,37 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         }
       }
 
+      const resolvedBody = interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl);
+      const resolvedCtaUrl = interpolateEmailTokens(ctaUrl, previewRecipient, settings, fallbackFormUrl);
+      const attNames = attachments.map((a) => a.name);
+      const deliveryHtml = buildRecipientEmailHtml({
+        recipient: previewRecipient,
+        resolvedSubject: previewSubject,
+        resolvedBody,
+        resolvedCtaUrl,
+        attachmentNames: attNames,
+        forDelivery: true,
+      });
+      const deliveryPlainText = buildRecipientPlainText({
+        recipient: previewRecipient,
+        resolvedSubject: previewSubject,
+        resolvedBody,
+        resolvedCtaUrl,
+        attachmentNames: attNames,
+      });
+
+      const estimatedTestBytes =
+        deliveryHtml.length +
+        deliveryPlainText.length +
+        attachments.reduce((acc, att) => acc + att.content.length + att.name.length + 64, 0);
+      if (estimatedTestBytes > 4_100_000) {
+        onToast(
+          'Combined test attachments exceed the 4.5 MB cloud transfer limit. Use a smaller flyer file or send certificates separately.',
+          'error'
+        );
+        return;
+      }
+
       const res = await sendBrevoSingleEmail({
         to: { email: cleanTarget, name: 'Test Recipient' },
         sender: {
@@ -1060,9 +1305,10 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         replyTo: isValidEmailAddress(replyToEmail)
           ? { email: replyToEmail.trim(), name: senderName.trim() || settings.departmentName }
           : undefined,
-        subject: `[TEST] ${previewSubject}`,
-        htmlContent: previewHtml,
-        textContent: interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl),
+        subject: `Test Preview — ${previewSubject}`,
+        htmlContent: deliveryHtml,
+        textContent: deliveryPlainText,
+        formReferenceId: previewRecipient.formId || activeForm?.id,
         attachments: attachments.length > 0 ? attachments : undefined,
         tags: sanitizeBrevoTags(['deptos', 'test-email', preset]),
       });
@@ -1097,6 +1343,17 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     }
     setCampaignSending(true);
     try {
+      const resolvedCampaignBody = interpolateEmailTokens(bodyText, previewRecipient, settings, fallbackFormUrl);
+      const resolvedCampaignCta = interpolateEmailTokens(ctaUrl, previewRecipient, settings, fallbackFormUrl);
+      const campaignDeliveryHtml = buildRecipientEmailHtml({
+        recipient: previewRecipient,
+        resolvedSubject: previewSubject,
+        resolvedBody: resolvedCampaignBody,
+        resolvedCtaUrl: resolvedCampaignCta,
+        attachmentNames: [],
+        forDelivery: true,
+      });
+
       const res = await createBrevoCampaign({
         name:
           campaignName.trim() ||
@@ -1106,7 +1363,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           name: senderName.trim() || settings.departmentName,
           email: senderEmail.trim() || brevoStatus.defaultSenderEmail || undefined,
         },
-        htmlContent: previewHtml,
+        htmlContent: campaignDeliveryHtml,
         recipients: selectedRecipients.map((r) => ({ email: r.email, name: r.name })),
         scheduledAt: !sendNow && campaignScheduledAt.trim() ? campaignScheduledAt.trim().replace('T', ' ') + ':00' : undefined,
         sendNow,
@@ -1128,7 +1385,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             senderEmail: senderEmail.trim() || brevoStatus.defaultSenderEmail || replyToEmail || '',
             recipientName: `${selectedRecipients.length} Campaign Recipients`,
             recipientEmail: `${selectedRecipients.length} recipients`,
-            subject: activeForm ? appendFormReferenceToSubject(subject.trim(), activeForm.id) : subject.trim(),
+            subject: subject.trim(),
             bodyText: bodyText.trim(),
             recipientCount: selectedRecipients.length,
             replies: [],
@@ -1331,14 +1588,14 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
         </div>
 
-        {/* Mode Switcher: Broadcast Composer vs Per-Form Email History & Student Queries Inbox */}
+        {/* Mode Switcher: Broadcast Composer | Form Emails & Queries | Live Delivery Tracker */}
         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 gap-1">
             <button
               type="button"
               data-testid="email-hub-tab-compose"
               onClick={() => setHubView('compose')}
-              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                 hubView === 'compose'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1351,7 +1608,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               type="button"
               data-testid="email-hub-tab-inbox"
               onClick={() => setHubView('inbox')}
-              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                 hubView === 'inbox'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1360,16 +1617,31 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               <Inbox className="w-3.5 h-3.5" />
               Form Emails &amp; Queries
               {openQueryCount > 0 && (
-                <span className="ml-0.5 px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-bold leading-none">
-                  {openQueryCount}
+                <span className="ml-0.5 text-[11px] font-bold tabular-nums text-amber-700">
+                  ({openQueryCount})
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              data-testid="email-hub-tab-tracker"
+              onClick={() => setHubView('tracker')}
+              className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                hubView === 'tracker'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Delivery Tracker
             </button>
           </div>
           <span className="text-[11px] text-slate-500">
             {hubView === 'inbox'
               ? 'View emails & student queries organized by specific form and reply directly.'
-              : 'Outgoing emails automatically include an online query link and log to the selected form.'}
+              : hubView === 'tracker'
+              ? 'Verify delivered, opened, deferred, bounced, and blocked/spam server outcomes.'
+              : 'Paced delivery with matching plain-text & clean subject hygiene for stronger inbox placement.'}
           </span>
         </div>
       </section>
@@ -1388,6 +1660,16 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           mailConnected={Boolean(brevoStatus?.configured)}
           onUpsertThread={upsertFormEmailThread}
           onDeleteThread={deleteFormEmailThread}
+          onToast={onToast}
+        />
+      ) : hubView === 'tracker' ? (
+        <EmailDeliveryTrackerPanel
+          onLocateRecipientInComposer={(email) => {
+            setHubView('compose');
+            setAudienceMode('all_participants');
+            setAudienceSearch(email);
+            onToast(`Filtered recipient list to ${email} for quick resend.`, 'info');
+          }}
           onToast={onToast}
         />
       ) : (
@@ -1590,6 +1872,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 const checked = !excludedIds.has(recipient.id);
                 const isSent = sentIds.has(recipient.id);
                 const failReason = failedMap[recipient.id];
+                const typoHint = suspectedTypoByRecipientId.get(recipient.id);
                 const isPreviewed = previewRecipient.id === recipient.id;
                 return (
                   <div
@@ -1622,6 +1905,10 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                           <span className="text-[10px] font-semibold text-red-600 shrink-0" title={failReason}>
                             Failed
                           </span>
+                        ) : typoHint ? (
+                          <span className="text-[10px] font-semibold text-amber-700 shrink-0" title={typoHint.reason}>
+                            Typo?
+                          </span>
                         ) : (
                           <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
                             {recipient.regNo || recipient.status}
@@ -1631,6 +1918,11 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                       <div className="text-[11px] text-slate-500 truncate">
                         {recipient.email} · {recipient.formTitle}
                       </div>
+                      {typoHint && !failReason && (
+                        <div className="text-[10px] text-amber-700 mt-0.5">
+                          Did they mean {typoHint.suggestedEmail}?
+                        </div>
+                      )}
                       {failReason && (
                         <div className="text-[10px] text-red-600 mt-0.5 line-clamp-2">
                           {failReason}
@@ -2119,12 +2411,18 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               </div>
 
               {/* Responsive Rendered Email Viewport */}
-              <div className="bg-slate-100/90 p-3 sm:p-4 flex justify-center overflow-x-auto">
+              <div
+                className={
+                  previewViewport === 'mobile'
+                    ? 'bg-slate-100 py-5 px-3 flex justify-center overflow-x-auto'
+                    : 'bg-[#F1F5F9] p-0 flex justify-center overflow-hidden'
+                }
+              >
                 <div
                   className={
                     previewViewport === 'mobile'
-                      ? 'w-[375px] max-w-full rounded-[24px] border-[6px] border-slate-800 bg-white shadow-lg overflow-hidden'
-                      : 'w-full rounded-lg border border-slate-200/80 bg-white overflow-hidden'
+                      ? 'w-[375px] max-w-full rounded-[26px] border-[6px] border-slate-800 bg-[#F1F5F9] shadow-lg overflow-hidden'
+                      : 'w-full bg-[#F1F5F9] overflow-hidden'
                   }
                 >
                     <iframe
@@ -2132,26 +2430,107 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                       data-testid="brevo-email-preview-iframe"
                       sandbox=""
                       srcDoc={previewHtml}
-                      className="w-full h-[640px] block bg-slate-100"
+                      className="w-full h-[660px] block border-0 bg-[#F1F5F9]"
                     />
                 </div>
               </div>
             </div>
           )}
 
+          {/* Pre-Send Deliverability & Domain Alignment Readiness Check */}
+          <div
+            data-testid="deliverability-readiness-card"
+            className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                {deliverabilityAudit.warningCount > 0 ? (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <span className="text-xs font-bold text-slate-900">
+                  Pre-Send Deliverability Check
+                </span>
+                <span className="text-[11px] text-slate-500 truncate">
+                  {deliverabilityAudit.warningCount > 0
+                    ? `${deliverabilityAudit.warningCount} warning${deliverabilityAudit.warningCount === 1 ? '' : 's'} · ${deliverabilityAudit.passCount} passed`
+                    : deliverabilityAudit.advisoryCount > 0
+                    ? `Ready to send · ${deliverabilityAudit.passCount} passed · ${deliverabilityAudit.advisoryCount} advisory`
+                    : `All ${deliverabilityAudit.passCount} inbox checks passed`}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="deliverability-toggle-btn"
+                onClick={() => setShowReadinessDetails((v) => !v)}
+                className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                {showReadinessDetails ? 'Hide' : 'Details'}
+                {showReadinessDetails ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {showReadinessDetails && (
+              <div className="divide-y divide-slate-200/80 border-t border-slate-200/80 pt-1">
+                {deliverabilityAudit.checks.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid={`deliverability-check-${item.id}`}
+                    className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      {item.severity === 'pass' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : item.severity === 'warning' ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <Info className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-800">{item.label}</span>
+                        <span className="text-slate-400 mx-1.5" aria-hidden="true">·</span>
+                        <span className="text-slate-600">{item.detail}</span>
+                      </div>
+                    </div>
+                    {item.fixAction && item.fixLabel && (
+                      <button
+                        type="button"
+                        data-testid={`deliverability-fix-${item.fixAction}`}
+                        onClick={() => handleDeliverabilityFix(item.fixAction!)}
+                        className="min-h-[28px] px-2.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 whitespace-nowrap shrink-0 self-start sm:self-center"
+                      >
+                        {item.fixLabel}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Live Send Progress Bar */}
           {(isSending || lastSummary) && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-800">
                   {isSending
                     ? `Sending emails… ${progressProcessed} / ${progressTotal}`
-                    : `Completed (${lastSummary?.mode}): ${lastSummary?.sent} sent, ${lastSummary?.failed} failed`}
+                    : `Completed (${lastSummary?.mode}): ${lastSummary?.sent} sent, ${lastSummary?.failed} failed${
+                        lastSummary?.retried ? ` · ${lastSummary.retried} recovered via auto-retry` : ''
+                      }`}
                 </span>
-                <span className="font-mono-tabular font-bold text-[var(--brand-primary)]">
+                <span className="font-mono-tabular font-bold text-[var(--brand-primary)] shrink-0">
                   {isSending ? `${progressPct}%` : 'Done'}
                 </span>
               </div>
+              {isSending && dispatchStatusNote && (
+                <div className="text-[11px] text-slate-600">{dispatchStatusNote}</div>
+              )}
               <div className="h-2 w-full rounded-full bg-slate-200 overflow-hidden">
                 <div
                   className="h-full bg-[var(--brand-primary)] transition-all duration-200"

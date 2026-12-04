@@ -114,9 +114,11 @@ export function matchInboundEmailToForm(params: {
     if (exact) return exact;
   }
 
-  // 2. [REF:<formId>] tag anywhere in subject or body
+  // 2. [REF:<formId>] tag OR clean footer "Reference: <formId>" anywhere in subject or body
   const combined = `${subject || ''}\n${bodyText || ''}`;
-  const refMatch = combined.match(/\[REF:([a-zA-Z0-9_-]{1,128})\]/i);
+  const refMatch =
+    combined.match(/\[REF:([a-zA-Z0-9_-]{1,128})\]/i) ||
+    combined.match(/(?:^|\n|\s)(?:Form\s+Ref|Reference):\s*([a-zA-Z0-9_-]{1,128})(?:\b|$)/i);
   if (refMatch?.[1]) {
     const byTag = forms.find((f) => f.id.toLowerCase() === refMatch[1].toLowerCase());
     if (byTag) return byTag;

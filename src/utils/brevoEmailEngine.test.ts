@@ -445,38 +445,56 @@ test('email logo never emits localhost or cookie-gated preview URLs and prepares
     fakeDataUri
   );
 
-  // Server-side prepareEmailHtmlForDelivery rewrites auth-gated/default logo URLs to mirrored CDN URL
-  const cdnUrl = 'https://img.mailinblue.com/999999/images/rnb/original/uet-logo.png';
+  assert.equal(
+    DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
+    'https://deptos-uetm.vercel.app/assets/aistudio/small_logo_3a03b7a5.png'
+  );
+
+  // Default University Logo ALWAYS resolves to fast public Vercel HTTPS CDN URL (never cid:, avoiding Brevo SMTP MIME stripping)
+  const cdnUrl = 'https://deptos-uetm.vercel.app/assets/aistudio/small_logo_3a03b7a5.png';
   const privateHtml =
-    '<img class="email-logo" src="https://ais-dev-abc.run.app/assets/aistudio/small_logo_3a03b7a5.png" width="48" height="48" />';
-  const rewritten = prepareEmailHtmlForDelivery({
+    '<img class="email-logo" src="https://ais-dev-abc.run.app/assets/aistudio/small_logo_3a03b7a5.png" width="46" height="46" />';
+  const smtpDefaultLogo = prepareEmailHtmlForDelivery({
     htmlContent: privateHtml,
     hostedDefaultLogoUrl: cdnUrl,
     allowInlineCidAttachment: true,
   });
-  assert.equal(rewritten.htmlContent.includes(cdnUrl), true);
-  assert.equal(rewritten.htmlContent.includes('ais-dev-abc.run.app'), false);
-  assert.equal(rewritten.inlineAttachments.length, 0);
+  assert.equal(smtpDefaultLogo.htmlContent.includes(cdnUrl), true);
+  assert.equal(smtpDefaultLogo.htmlContent.includes('cid:'), false);
+  assert.equal(smtpDefaultLogo.htmlContent.includes('ais-dev-abc.run.app'), false);
+  assert.equal(smtpDefaultLogo.inlineAttachments.length, 0);
 
-  // Server-side prepareEmailHtmlForDelivery converts custom uploaded data URI to inline CID for transactional sends
-  const customHtml = `<img class="email-logo" src="${fakeDataUri}" width="48" height="48" />`;
+  // Legacy throttled uetmardan.edu.pk logo URL upgrades cleanly to fast Vercel Edge CDN URL
+  const legacyHtml =
+    '<img class="email-logo" src="https://www.uetmardan.edu.pk/uetm/assets/site_img/site/small_logo.png" width="46" height="46" />';
+  const legacyUpgraded = prepareEmailHtmlForDelivery({
+    htmlContent: legacyHtml,
+    hostedDefaultLogoUrl: cdnUrl,
+    allowInlineCidAttachment: true,
+  });
+  assert.equal(legacyUpgraded.htmlContent.includes(cdnUrl), true);
+  assert.equal(legacyUpgraded.htmlContent.includes('www.uetmardan.edu.pk'), false);
+
+  // Custom uploaded department base64 data URI converts to RFC-compliant inline CID on SMTP
+  const customHtml = `<img class="email-logo" src="${fakeDataUri}" width="46" height="46" />`;
   const cidPrepared = prepareEmailHtmlForDelivery({
     htmlContent: customHtml,
     hostedDefaultLogoUrl: cdnUrl,
     allowInlineCidAttachment: true,
   });
-  assert.equal(cidPrepared.htmlContent.includes('src="cid:university-logo.png"'), true);
+  assert.equal(cidPrepared.htmlContent.includes('src="cid:dept-logo-png@uetmardan.edu.pk"'), true);
   assert.equal(cidPrepared.inlineAttachments.length, 1);
-  assert.equal(cidPrepared.inlineAttachments[0].name, 'university-logo.png');
+  assert.equal(cidPrepared.inlineAttachments[0].name, 'dept-logo-png@uetmardan.edu.pk');
 
-  // Campaign mode (no attachments) falls back custom data URI cleanly to hosted CDN URL
-  const campaignPrepared = prepareEmailHtmlForDelivery({
+  // REST API / Campaign mode (allowInlineCidAttachment: false) NEVER emits cid: and rewrites to Vercel HTTPS CDN URL
+  const restPrepared = prepareEmailHtmlForDelivery({
     htmlContent: customHtml,
     hostedDefaultLogoUrl: cdnUrl,
     allowInlineCidAttachment: false,
   });
-  assert.equal(campaignPrepared.htmlContent.includes(cdnUrl), true);
-  assert.equal(campaignPrepared.inlineAttachments.length, 0);
+  assert.equal(restPrepared.htmlContent.includes(cdnUrl), true);
+  assert.equal(restPrepared.htmlContent.includes('cid:'), false);
+  assert.equal(restPrepared.inlineAttachments.length, 0);
 });
 
 test('department logo takes priority for Department Portals, defaults to University Logo when unset/generic or in University Central Portal', () => {

@@ -1,6 +1,13 @@
 import type { DeptForm, DeptSettings, FormRecord } from '../types';
 import type { BrevoAttachmentInput } from '../utils/brevoEmailEngine';
 import {
+  isRetryableDeliveryError,
+  normalizeDeliveryEvent,
+  summarizeDeliveryEvents,
+  type DeliveryEventRecord,
+  type DeliveryEventSummary,
+} from '../utils/emailDeliverability';
+import {
   createDefaultCertificateConfig,
   generateCertificateBundle,
   hasUploadedCertificateTemplate,
@@ -19,6 +26,7 @@ export interface BrevoStatusResponse {
   configured: boolean;
   connected: boolean;
   transportMode?: 'api_and_smtp' | 'api' | 'smtp' | 'none';
+  primaryTransport?: 'smtp' | 'api' | 'none';
   smtpConfigured?: boolean;
   apiConfigured?: boolean;
   accountEmail?: string;
@@ -40,10 +48,25 @@ export interface BrevoBatchRecipientResult {
   email: string;
   ok: boolean;
   messageId?: string;
+  retried?: boolean;
+  error?: string;
+}
+
+export interface DeliveryEventsResponse {
+  ok: boolean;
+  supported: boolean;
+  days: number;
+  events: DeliveryEventRecord[];
+  summary: DeliveryEventSummary;
+  message?: string;
   error?: string;
 }
 
 let cachedStatus: { fetchedAt: number; data: BrevoStatusResponse } | null = null;
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatusResponse> {
   if (!forceRefresh && cachedStatus && Date.now() - cachedStatus.fetchedAt < 30_000) {
@@ -56,6 +79,7 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
       configured: Boolean(data?.configured),
       connected: Boolean(data?.connected),
       transportMode: data?.transportMode,
+      primaryTransport: data?.primaryTransport,
       smtpConfigured: Boolean(data?.smtpConfigured),
       apiConfigured: Boolean(data?.apiConfigured),
       accountEmail: data?.accountEmail,
@@ -94,6 +118,64 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
   }
 }
 
+export async function fetchBrevoDeliveryEvents(params?: {
+  days?: number;
+  limit?: number;
+  email?: string;
+  event?: string;
+}): Promise<DeliveryEventsResponse> {
+  const days = params?.days ?? 14;
+  const limit = params?.limit ?? 150;
+  const qs = new URLSearchParams();
+  qs.set('days', String(days));
+  qs.set('limit', String(limit));
+  if (params?.email?.trim()) qs.set('email', params.email.trim().toLowerCase());
+  if (params?.event?.trim()) qs.set('event', params.event.trim());
+
+  try {
+    const res = await fetch(`/api/brevo/delivery-events?${qs.toString()}`);
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      supported?: boolean;
+      days?: number;
+      events?: Array<Record<string, unknown>>;
+      message?: string;
+      error?: string;
+    };
+    const rawEvents = Array.isArray(data.events) ? data.events : [];
+    const normalized = rawEvents.map((ev, idx) => normalizeDeliveryEvent(ev, idx));
+    const summary = summarizeDeliveryEvents(normalized);
+    if (!res.ok || data.ok === false) {
+      return {
+        ok: false,
+        supported: data.supported ?? true,
+        days: data.days ?? days,
+        events: normalized,
+        summary,
+        error: data.error || `Could not load delivery events (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      ok: true,
+      supported: data.supported ?? true,
+      days: data.days ?? days,
+      events: normalized,
+      summary,
+      message: data.message,
+    };
+  } catch (err) {
+    const emptyEvents: DeliveryEventRecord[] = [];
+    return {
+      ok: false,
+      supported: true,
+      days,
+      events: emptyEvents,
+      summary: summarizeDeliveryEvents(emptyEvents),
+      error: err instanceof Error ? err.message : 'Network error loading delivery tracker.',
+    };
+  }
+}
+
 export async function sendBrevoSingleEmail(params: {
   to: { email: string; name?: string };
   sender?: { name?: string; email?: string };
@@ -103,28 +185,63 @@ export async function sendBrevoSingleEmail(params: {
   textContent?: string;
   attachments?: BrevoAttachmentInput[];
   tags?: string[];
-}): Promise<{ ok: boolean; messageId?: string; senderWarning?: string; error?: string }> {
-  try {
-    const res = await fetch('/api/brevo/send-single', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      messageId?: string;
-      senderWarning?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.ok) {
-      return { ok: false, error: data.error || `HTTP ${res.status}` };
+  formReferenceId?: string;
+  maxRetries?: number;
+  onRetry?: (attempt: number, reason: string) => void;
+}): Promise<{ ok: boolean; messageId?: string; retried?: boolean; senderWarning?: string; error?: string }> {
+  const { maxRetries = 2, onRetry, ...bodyParams } = params;
+  let attempt = 0;
+
+  while (true) {
+    try {
+      const res = await fetch('/api/brevo/send-single', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyParams),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        messageId?: string;
+        retried?: boolean;
+        senderWarning?: string;
+        error?: string;
+      };
+      if (res.status === 413) {
+        return {
+          ok: false,
+          error:
+            'Combined email attachment size exceeds the 4.5 MB server limit. Use a smaller flyer/PDF (under 2 MB) or send certificates separately.',
+        };
+      }
+      if (res.ok && data.ok) {
+        return {
+          ok: true,
+          messageId: data.messageId,
+          retried: Boolean(data.retried || attempt > 0),
+          senderWarning: data.senderWarning,
+        };
+      }
+      const errMsg = data.error || `HTTP ${res.status}`;
+      const canRetry =
+        attempt < maxRetries &&
+        (isRetryableDeliveryError(errMsg) || (isRetryableDeliveryError(res.status) && !errMsg.toLowerCase().includes('not yet activated')));
+      if (canRetry) {
+        attempt += 1;
+        onRetry?.(attempt, errMsg);
+        await waitMs(700 * attempt);
+        continue;
+      }
+      return { ok: false, error: errMsg };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Network error sending email.';
+      if (attempt < maxRetries && isRetryableDeliveryError(errMsg)) {
+        attempt += 1;
+        onRetry?.(attempt, errMsg);
+        await waitMs(700 * attempt);
+        continue;
+      }
+      return { ok: false, error: errMsg };
     }
-    return { ok: true, messageId: data.messageId, senderWarning: data.senderWarning };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Network error sending email.',
-    };
   }
 }
 
@@ -133,17 +250,23 @@ export async function sendBrevoBatchEmails(params: {
   replyTo?: { name?: string; email?: string };
   defaultSubject: string;
   defaultHtmlContent: string;
+  defaultTextContent?: string;
+  formReferenceId?: string;
   versions: Array<{
     email: string;
     name?: string;
     subject: string;
     htmlContent: string;
+    textContent?: string;
   }>;
   attachments?: BrevoAttachmentInput[];
   tags?: string[];
+  maxRetries?: number;
+  onRetry?: (attempt: number, reason: string) => void;
 }): Promise<{
   ok: boolean;
   partial?: boolean;
+  retried?: boolean;
   sentCount: number;
   failedCount: number;
   messageIds?: string[];
@@ -151,47 +274,81 @@ export async function sendBrevoBatchEmails(params: {
   senderWarning?: string;
   error?: string;
 }> {
-  try {
-    const res = await fetch('/api/brevo/send-batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      partial?: boolean;
-      sentCount?: number;
-      failedCount?: number;
-      messageIds?: string[];
-      results?: BrevoBatchRecipientResult[];
-      senderWarning?: string;
-      error?: string;
-    };
-    if (!res.ok || !data.ok) {
+  const { maxRetries = 2, onRetry, ...bodyParams } = params;
+  let attempt = 0;
+
+  while (true) {
+    try {
+      const res = await fetch('/api/brevo/send-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyParams),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        partial?: boolean;
+        sentCount?: number;
+        failedCount?: number;
+        messageIds?: string[];
+        results?: BrevoBatchRecipientResult[];
+        senderWarning?: string;
+        error?: string;
+      };
+      if (res.status === 413) {
+        return {
+          ok: false,
+          sentCount: 0,
+          failedCount: params.versions.length,
+          error:
+            'Batch email payload exceeds the 4.5 MB server limit. Use a smaller attachment (under 2 MB) or smaller batch.',
+        };
+      }
+      if (res.ok && data.ok) {
+        return {
+          ok: true,
+          partial: Boolean(data.partial),
+          retried: attempt > 0,
+          sentCount: data.sentCount ?? params.versions.length,
+          failedCount: data.failedCount ?? 0,
+          messageIds: data.messageIds,
+          results: Array.isArray(data.results) ? data.results : undefined,
+          senderWarning: data.senderWarning,
+        };
+      }
+      const errMsg = data.error || `HTTP ${res.status}`;
+      const hasPartialSuccess = (data.sentCount ?? 0) > 0;
+      const canRetry =
+        !hasPartialSuccess &&
+        attempt < maxRetries &&
+        (isRetryableDeliveryError(errMsg) || (isRetryableDeliveryError(res.status) && !errMsg.toLowerCase().includes('not yet activated')));
+      if (canRetry) {
+        attempt += 1;
+        onRetry?.(attempt, errMsg);
+        await waitMs(800 * attempt);
+        continue;
+      }
       return {
         ok: false,
         sentCount: data.sentCount ?? 0,
         failedCount: data.failedCount ?? params.versions.length,
         results: Array.isArray(data.results) ? data.results : undefined,
-        error: data.error || `HTTP ${res.status}`,
+        error: errMsg,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Network error sending email batch.';
+      if (attempt < maxRetries && isRetryableDeliveryError(errMsg)) {
+        attempt += 1;
+        onRetry?.(attempt, errMsg);
+        await waitMs(800 * attempt);
+        continue;
+      }
+      return {
+        ok: false,
+        sentCount: 0,
+        failedCount: params.versions.length,
+        error: errMsg,
       };
     }
-    return {
-      ok: true,
-      partial: Boolean(data.partial),
-      sentCount: data.sentCount ?? params.versions.length,
-      failedCount: data.failedCount ?? 0,
-      messageIds: data.messageIds,
-      results: Array.isArray(data.results) ? data.results : undefined,
-      senderWarning: data.senderWarning,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      sentCount: 0,
-      failedCount: params.versions.length,
-      error: err instanceof Error ? err.message : 'Network error sending email batch.',
-    };
   }
 }
 

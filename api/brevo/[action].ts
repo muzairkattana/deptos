@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import nodemailer from 'nodemailer';
 
 interface VercelRequest extends IncomingMessage {
@@ -15,9 +17,13 @@ interface VercelResponse extends ServerResponse {
 const BREVO_API_BASE = 'https://api.brevo.com/v3';
 const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 const DEFAULT_BREVO_SMTP_PORT = 587;
+const DEFAULT_BREVO_SMTP_USER = 'c6b2ac001@smtp-brevo.com';
+const DEFAULT_UNIVERSITY_SENDER_EMAIL = '23mdbcs468@uetmardan.edu.pk';
 const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
-const DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL =
+const LEGACY_UETM_SITE_LOGO_URL =
   'https://www.uetmardan.edu.pk/uetm/assets/site_img/site/small_logo.png';
+const DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL =
+  'https://deptos-uetm.vercel.app/assets/aistudio/small_logo_3a03b7a5.png';
 const FIRESTORE_PROJECT_ID = 'gen-lang-client-0683712399';
 const STRICT_EMAIL_RE = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
 const SAFE_RASTER_DATA_URI_RE =
@@ -64,40 +70,67 @@ interface ResolvedMailConfig {
   senderEmail: string;
   senderName: string;
   mode: 'api_and_smtp' | 'api' | 'smtp' | 'none';
+  primaryTransport: 'smtp' | 'api' | 'none';
   misplacedSmtpKeyWarning?: string;
 }
 
 let cachedCatalog: BrevoSenderCatalog | null = null;
-let cachedHostedLogoUrl: string | null = null;
-let hostedLogoAttemptedAt = 0;
+let cachedDefaultLogoBase64: string | null = null;
+let defaultLogoLoadAttemptedAt = 0;
+let smtpUnactivatedCooldownUntil = 0;
+
+function isSmtpAccountUnactivatedError(errMessage?: string): boolean {
+  const msg = String(errMessage || '').toLowerCase();
+  return (
+    msg.includes('not yet activated') ||
+    msg.includes('502 5.7.0') ||
+    msg.includes('smtp account is not') ||
+    msg.includes('request activation')
+  );
+}
+
+function formatFriendlySmtpError(errMessage?: string): string {
+  const raw = String(errMessage || '').trim();
+  if (isSmtpAccountUnactivatedError(raw)) {
+    return 'Your SMTP Relay account is not activated by the mail provider yet (502 5.7.0). Activate Transactional/SMTP on that account, or add an already-activated BREVO_API_KEY in Vercel Environment Variables for instant automatic delivery.';
+  }
+  return raw || 'SMTP delivery failed.';
+}
 
 function resolveMailConfig(): ResolvedMailConfig {
   const rawApiKey = String(process.env.BREVO_API_KEY || '').trim();
   const rawSmtpKey = String(process.env.BREVO_SMTP_KEY || '').trim();
-  const smtpUser = String(process.env.BREVO_SMTP_USER || '').trim();
+  const rawSmtpUser = String(process.env.BREVO_SMTP_USER || '').trim();
   const smtpHost = String(process.env.BREVO_SMTP_HOST || '').trim() || DEFAULT_BREVO_SMTP_HOST;
   const parsedPort = Number.parseInt(String(process.env.BREVO_SMTP_PORT || '').trim(), 10);
   const smtpPort =
     Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535
       ? parsedPort
       : DEFAULT_BREVO_SMTP_PORT;
-  const senderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim().toLowerCase();
+  const rawSenderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim().toLowerCase();
   const senderName = String(process.env.BREVO_SENDER_NAME || '').trim();
 
   const apiKeyIsSmtp = /^xsmtpsib-/i.test(rawApiKey);
   const restApiKey = apiKeyIsSmtp ? '' : rawApiKey;
   const smtpKey = rawSmtpKey || (apiKeyIsSmtp ? rawApiKey : '');
+  const smtpUser = rawSmtpUser || (smtpKey ? DEFAULT_BREVO_SMTP_USER : '');
+  const senderEmail = rawSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL;
 
   const hasRestApiKey = Boolean(restApiKey);
   const hasSmtpConfig = Boolean(smtpUser && smtpKey && smtpHost);
   const mode: ResolvedMailConfig['mode'] =
     hasRestApiKey && hasSmtpConfig
       ? 'api_and_smtp'
-      : hasRestApiKey
-        ? 'api'
-        : hasSmtpConfig
-          ? 'smtp'
+      : hasSmtpConfig
+        ? 'smtp'
+        : hasRestApiKey
+          ? 'api'
           : 'none';
+  const primaryTransport: ResolvedMailConfig['primaryTransport'] = hasSmtpConfig
+    ? 'smtp'
+    : hasRestApiKey
+      ? 'api'
+      : 'none';
 
   return {
     hasRestApiKey,
@@ -110,10 +143,8 @@ function resolveMailConfig(): ResolvedMailConfig {
     senderEmail,
     senderName,
     mode,
-    misplacedSmtpKeyWarning:
-      apiKeyIsSmtp && !hasSmtpConfig
-        ? 'An SMTP relay key was detected without an SMTP login username. Set BREVO_SMTP_USER and BREVO_SMTP_KEY in Vercel Environment Variables.'
-        : undefined,
+    primaryTransport,
+    misplacedSmtpKeyWarning: undefined,
   };
 }
 
@@ -169,6 +200,53 @@ function sanitizePlainText(raw: string, maxLen = 6000): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, maxLen);
+}
+
+function derivePlainTextFromHtmlServer(html: string, maxLen = 90_000): string {
+  return String(html || '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<a\b[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, url: string, label: string) => {
+      const cleanLabel = label.replace(/<[^>]+>/g, '').trim();
+      if (!cleanLabel || cleanLabel === url) return url;
+      return `${cleanLabel} (${url})`;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&middot;/gi, '·')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#8226;/gi, '-')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isRetryableSmtpError(errMsg: string): boolean {
+  const lower = String(errMsg || '').toLowerCase();
+  if (!lower || isSmtpAccountUnactivatedError(lower)) return false;
+  if (lower.includes('535') || lower.includes('550') || lower.includes('552') || lower.includes('554')) {
+    return false;
+  }
+  return (
+    lower.includes('etimedout') ||
+    lower.includes('econnreset') ||
+    lower.includes('econnection') ||
+    lower.includes('esocket') ||
+    lower.includes('timeout') ||
+    lower.includes('rate limit') ||
+    lower.includes('try again later') ||
+    /\b4(21|50|51|52)\b/.test(lower)
+  );
 }
 
 function sanitizePublicEmailUrl(rawUrl?: string): string {
@@ -381,6 +459,7 @@ function prepareEmailHtmlForDelivery(params: {
   htmlContent: string;
   hostedDefaultLogoUrl?: string;
   allowInlineCidAttachment?: boolean;
+  defaultLogoBase64?: string;
 }): {
   htmlContent: string;
   inlineAttachments: BrevoAttachmentInput[];
@@ -399,11 +478,22 @@ function prepareEmailHtmlForDelivery(params: {
       const src = rawSrc.trim();
       const isEmailLogoTag = /\bclass=["'][^"']*\bemail-logo\b[^"']*["']/i.test(fullMatch);
 
+      // Default University Logo: ALWAYS serve via fast public Vercel HTTPS CDN URL
+      // so Gmail, Outlook, Yahoo, and Apple Mail render it reliably with zero MIME/CID stripping.
       if (
         src === DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL ||
+        src === LEGACY_UETM_SITE_LOGO_URL ||
         src === DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH ||
         src.endsWith('/assets/aistudio/small_logo_3a03b7a5.png')
       ) {
+        if (
+          /^https?:\/\//i.test(src) &&
+          !isPrivateOrAuthGatedOrigin(src) &&
+          src !== LEGACY_UETM_SITE_LOGO_URL &&
+          !params.hostedDefaultLogoUrl
+        ) {
+          return `${prefix}${escapeEmailHtml(src)}${suffix}`;
+        }
         return `${prefix}${escapedTarget}${suffix}`;
       }
 
@@ -418,7 +508,7 @@ function prepareEmailHtmlForDelivery(params: {
             const rawExt = match[1].toLowerCase();
             const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
             const b64 = match[2].replace(/\s+/g, '');
-            const cidName = `university-logo.${ext}`;
+            const cidName = `dept-logo-${ext}@uetmardan.edu.pk`;
             if (b64 && estimateBase64DecodedBytes(b64) <= 500_000) {
               if (!inlineAttachments.some((a) => a.name === cidName)) {
                 inlineAttachments.push({ name: cidName, content: b64 });
@@ -467,16 +557,32 @@ async function callBrevoApiWithRetry<T = unknown>(
   apiKey: string,
   endpointPath: string,
   options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {},
-  maxRetries = 1
+  maxRetries = 2
 ): Promise<{ ok: boolean; status: number; data: T }> {
   let attempt = 0;
-  let last = await callBrevoApi<T>(apiKey, endpointPath, options);
-  while (!last.ok && attempt < maxRetries && (last.status === 429 || last.status >= 500)) {
-    attempt += 1;
-    await new Promise((r) => setTimeout(r, 450 * attempt));
-    last = await callBrevoApi<T>(apiKey, endpointPath, options);
+  while (true) {
+    try {
+      const res = await callBrevoApi<T>(apiKey, endpointPath, options);
+      const retryableStatus = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (res.ok || !retryableStatus || attempt >= maxRetries) {
+        return res;
+      }
+      attempt += 1;
+      await new Promise((r) => setTimeout(r, 500 * attempt + Math.min(400, attempt * 200)));
+    } catch (err) {
+      if (attempt >= maxRetries) {
+        return {
+          ok: false,
+          status: 503,
+          data: {
+            message: err instanceof Error ? err.message : 'Temporary network error reaching mail server.',
+          } as T,
+        };
+      }
+      attempt += 1;
+      await new Promise((r) => setTimeout(r, 500 * attempt + Math.min(400, attempt * 200)));
+    }
   }
-  return last;
 }
 
 async function getVerifiedCatalog(apiKey: string, forceRefresh = false): Promise<BrevoSenderCatalog> {
@@ -532,35 +638,75 @@ async function getVerifiedCatalog(apiKey: string, forceRefresh = false): Promise
   return catalog;
 }
 
-async function resolveHostedEmailLogoUrl(cfg: ResolvedMailConfig): Promise<string> {
-  if (!cfg.hasRestApiKey) return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
-  if (cachedHostedLogoUrl) return cachedHostedLogoUrl;
-  const now = Date.now();
-  if (now - hostedLogoAttemptedAt < 10 * 60 * 1000) {
-    return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
-  }
-  hostedLogoAttemptedAt = now;
-  try {
-    const uploadRes = await callBrevoApi<{ url?: string }>(
-      cfg.restApiKey,
-      '/emailCampaigns/images',
-      {
-        method: 'POST',
-        body: {
-          imageUrl: DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
-          name: 'uet-mardan-university-logo.png',
-        },
-      }
-    );
-    const hosted = typeof uploadRes.data?.url === 'string' ? uploadRes.data.url.trim() : '';
-    if (uploadRes.ok && /^https:\/\//i.test(hosted)) {
-      cachedHostedLogoUrl = hosted;
-      return hosted;
+function resolvePublicVercelLogoUrlFromReq(req?: VercelRequest): string {
+  const rawHost = String(
+    req?.headers?.['x-forwarded-host'] || req?.headers?.host || ''
+  )
+    .split(',')[0]
+    .trim();
+  const proto = String(req?.headers?.['x-forwarded-proto'] || 'https')
+    .split(',')[0]
+    .trim();
+  if (rawHost) {
+    const candidate = `${proto === 'http' ? 'http' : 'https'}://${rawHost}${DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH}`;
+    if (!isPrivateOrAuthGatedOrigin(candidate)) {
+      return candidate;
     }
-  } catch {
-    // Fall back to public HTTPS University logo URL
   }
   return DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL;
+}
+
+async function loadBundledUniversityLogoBase64(publicLogoUrl: string): Promise<string> {
+  if (cachedDefaultLogoBase64) return cachedDefaultLogoBase64;
+  const candidatePaths = [
+    path.join(process.cwd(), 'public', 'assets', 'aistudio', 'small_logo_3a03b7a5.png'),
+    path.join(process.cwd(), 'dist', 'assets', 'aistudio', 'small_logo_3a03b7a5.png'),
+  ];
+  for (const p of candidatePaths) {
+    try {
+      if (fs.existsSync(p)) {
+        const buf = fs.readFileSync(p);
+        if (buf.length > 100 && buf.length <= 500_000) {
+          cachedDefaultLogoBase64 = buf.toString('base64');
+          return cachedDefaultLogoBase64;
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  const now = Date.now();
+  if (now - defaultLogoLoadAttemptedAt < 5 * 60 * 1000) return '';
+  defaultLogoLoadAttemptedAt = now;
+  try {
+    const resp = await fetch(publicLogoUrl);
+    if (resp.ok) {
+      const ab = await resp.arrayBuffer();
+      if (ab.byteLength > 100 && ab.byteLength <= 500_000) {
+        cachedDefaultLogoBase64 = Buffer.from(ab).toString('base64');
+        return cachedDefaultLogoBase64;
+      }
+    }
+  } catch {
+    // Non-blocking: HTML will still retain the public Vercel HTTPS logo URL
+  }
+  return '';
+}
+
+async function resolveHostedEmailLogoUrl(
+  _cfg: ResolvedMailConfig,
+  req?: VercelRequest
+): Promise<string> {
+  // Always use the portal's fast Vercel Edge CDN HTTPS PNG (HTTP 200, image/png, 32 KB, global CDN)
+  return resolvePublicVercelLogoUrlFromReq(req);
+}
+
+function guessInlineMimeType(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.includes('jpg') || lower.includes('jpeg')) return 'image/jpeg';
+  if (lower.includes('webp')) return 'image/webp';
+  if (lower.includes('gif')) return 'image/gif';
+  return 'image/png';
 }
 
 async function sendViaSmtp(
@@ -575,60 +721,85 @@ async function sendViaSmtp(
     attachments?: BrevoAttachmentInput[];
     inlineAttachments?: BrevoAttachmentInput[];
     tags?: string[];
+    formReferenceId?: string;
   }
-): Promise<{ ok: true; messageId: string } | { ok: false; error: string }> {
-  try {
-    const transporter = createSmtpTransporter(cfg);
-    const mailAttachments: Array<{
-      filename: string;
-      content: Buffer;
-      cid?: string;
-    }> = [];
-    for (const att of params.attachments || []) {
+): Promise<{ ok: true; messageId: string; retried?: boolean } | { ok: false; error: string }> {
+  const mailAttachments: Array<{
+    filename: string;
+    content: Buffer;
+    cid?: string;
+    contentDisposition?: 'inline' | 'attachment';
+    contentType?: string;
+  }> = [];
+  for (const att of params.attachments || []) {
+    mailAttachments.push({
+      filename: att.name,
+      content: Buffer.from(att.content, 'base64'),
+      contentDisposition: 'attachment',
+    });
+  }
+  for (const inlineAtt of params.inlineAttachments || []) {
+    if (!mailAttachments.some((a) => a.cid === inlineAtt.name)) {
+      const mime = guessInlineMimeType(inlineAtt.name);
+      const safeExt = mime.split('/')[1] === 'jpeg' ? 'jpg' : mime.split('/')[1] || 'png';
       mailAttachments.push({
-        filename: att.name,
-        content: Buffer.from(att.content, 'base64'),
+        filename: `department-logo.${safeExt}`,
+        content: Buffer.from(inlineAtt.content, 'base64'),
+        cid: inlineAtt.name,
+        contentDisposition: 'inline',
+        contentType: mime,
       });
     }
-    for (const inlineAtt of params.inlineAttachments || []) {
-      if (!mailAttachments.some((a) => a.filename === inlineAtt.name)) {
-        mailAttachments.push({
-          filename: inlineAtt.name,
-          content: Buffer.from(inlineAtt.content, 'base64'),
-          cid: inlineAtt.name,
-        });
+  }
+
+  const headers: Record<string, string> = {};
+  if (params.tags && params.tags.length > 0) {
+    headers['X-Mailin-Tag'] = params.tags.join(',');
+  }
+  const cleanFormRef = sanitizeEmailHeaderText(params.formReferenceId || '', 128);
+  if (cleanFormRef && /^[a-zA-Z0-9_-]{1,128}$/.test(cleanFormRef)) {
+    headers['X-Form-Reference'] = cleanFormRef;
+  }
+
+  const resolvedText =
+    (typeof params.textContent === 'string' && params.textContent.trim()) ||
+    derivePlainTextFromHtmlServer(params.htmlContent);
+
+  const mailOptions = {
+    from: params.sender.name
+      ? `"${params.sender.name.replace(/"/g, '')}" <${params.sender.email}>`
+      : params.sender.email,
+    to: params.to.name
+      ? `"${params.to.name.replace(/"/g, '')}" <${params.to.email}>`
+      : params.to.email,
+    replyTo: params.replyTo
+      ? params.replyTo.name
+        ? `"${params.replyTo.name.replace(/"/g, '')}" <${params.replyTo.email}>`
+        : params.replyTo.email
+      : undefined,
+    subject: params.subject,
+    html: params.htmlContent,
+    text: resolvedText,
+    attachments: mailAttachments.length > 0 ? mailAttachments : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
+  };
+
+  let attempt = 0;
+  const maxRetries = 2;
+  while (true) {
+    try {
+      const transporter = createSmtpTransporter(cfg);
+      const info = await transporter.sendMail(mailOptions);
+      return { ok: true, messageId: String(info.messageId || ''), retried: attempt > 0 };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'SMTP delivery failed.';
+      if (attempt < maxRetries && isRetryableSmtpError(errMsg)) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 500 * attempt));
+        continue;
       }
+      return { ok: false, error: errMsg };
     }
-
-    const headers: Record<string, string> = {};
-    if (params.tags && params.tags.length > 0) {
-      headers['X-Mailin-Tag'] = params.tags.join(',');
-    }
-
-    const info = await transporter.sendMail({
-      from: params.sender.name
-        ? `"${params.sender.name.replace(/"/g, '')}" <${params.sender.email}>`
-        : params.sender.email,
-      to: params.to.name
-        ? `"${params.to.name.replace(/"/g, '')}" <${params.to.email}>`
-        : params.to.email,
-      replyTo: params.replyTo
-        ? params.replyTo.name
-          ? `"${params.replyTo.name.replace(/"/g, '')}" <${params.replyTo.email}>`
-          : params.replyTo.email
-        : undefined,
-      subject: params.subject,
-      html: params.htmlContent,
-      text: params.textContent,
-      attachments: mailAttachments.length > 0 ? mailAttachments : undefined,
-      headers: Object.keys(headers).length > 0 ? headers : undefined,
-    });
-    return { ok: true, messageId: String(info.messageId || '') };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'SMTP delivery failed.',
-    };
   }
 }
 
@@ -825,7 +996,57 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      // Case A: REST API v3 key is configured (also optionally paired with SMTP Relay)
+      // Case A (PRIMARY): SMTP Relay mode (smtp-relay.brevo.com:587) takes top priority when configured
+      if (cfg.primaryTransport === 'smtp' && cfg.hasSmtpConfig) {
+        try {
+          const transporter = createSmtpTransporter(cfg);
+          await transporter.verify();
+          const defaultEmail = isValidEmailAddress(cfg.senderEmail)
+            ? cfg.senderEmail
+            : DEFAULT_UNIVERSITY_SENDER_EMAIL;
+          const defaultName = cfg.senderName || 'Department of Computer Science — UET Mardan';
+          return sendJson(res, 200, {
+            configured: true,
+            connected: true,
+            transportMode: cfg.mode,
+            primaryTransport: 'smtp',
+            smtpConfigured: true,
+            apiConfigured: cfg.hasRestApiKey,
+            accountEmail: defaultEmail,
+            companyName: defaultName,
+            planType: 'smtp-relay',
+            creditsRemaining: null,
+            senders: [{ id: 1, name: defaultName, email: defaultEmail, active: true }],
+            authenticatedDomains: [],
+            defaultSenderEmail: defaultEmail,
+            defaultSenderName: defaultName,
+            suggestedReplyTo: defaultEmail,
+            senderFallbackApplied: false,
+            senderWarning: '',
+          });
+        } catch (smtpErr) {
+          if (!cfg.hasRestApiKey) {
+            return sendJson(res, 200, {
+              configured: true,
+              connected: false,
+              transportMode: cfg.mode,
+              primaryTransport: 'smtp',
+              smtpConfigured: true,
+              apiConfigured: false,
+              senders: [],
+              defaultSenderEmail: cfg.senderEmail,
+              defaultSenderName: cfg.senderName,
+              suggestedReplyTo: cfg.senderEmail,
+              message:
+                smtpErr instanceof Error
+                  ? `SMTP connection failed: ${smtpErr.message}`
+                  : 'SMTP credentials could not be verified.',
+            });
+          }
+        }
+      }
+
+      // Case B: REST API v3 key (when SMTP Relay is not configured or as fallback)
       if (cfg.hasRestApiKey) {
         const forceRefresh = req.query?.refresh === '1';
         const [accountRes, catalog] = await Promise.all([
@@ -852,6 +1073,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             configured: true,
             connected: true,
             transportMode: cfg.mode,
+            primaryTransport: 'api',
+            smtpConfigured: cfg.hasSmtpConfig,
+            apiConfigured: true,
             accountEmail: accountRes.data?.email || '',
             companyName: accountRes.data?.companyName || '',
             planType: activePlan?.type || 'free',
@@ -864,69 +1088,112 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               resolvedDefault.sender?.name ||
               accountRes.data?.companyName ||
               '',
-            suggestedReplyTo: resolvedDefault.suggestedReplyTo?.email || '',
+            suggestedReplyTo: resolvedDefault.suggestedReplyTo?.email || cfg.senderEmail,
             senderFallbackApplied: resolvedDefault.fallbackApplied,
             senderWarning: resolvedDefault.warning || '',
           });
         }
-        // If REST API failed but SMTP is configured, fall through to SMTP verification!
-        if (!cfg.hasSmtpConfig) {
-          return sendJson(res, 200, {
-            configured: true,
-            connected: false,
-            transportMode: 'api',
-            senders: [],
-            defaultSenderEmail: '',
-            defaultSenderName: cfg.senderName,
-            message: accountRes.data?.message || 'Email service credentials could not be verified.',
-          });
-        }
+        return sendJson(res, 200, {
+          configured: true,
+          connected: false,
+          transportMode: cfg.mode,
+          primaryTransport: 'api',
+          smtpConfigured: cfg.hasSmtpConfig,
+          apiConfigured: true,
+          senders: [],
+          defaultSenderEmail: cfg.senderEmail,
+          defaultSenderName: cfg.senderName,
+          suggestedReplyTo: cfg.senderEmail,
+          message: accountRes.data?.message || 'Email service credentials could not be verified.',
+        });
+      }
+    }
+
+    // 1b. GET /api/brevo/delivery-events (Live transactional delivery log: delivered, bounced, blocked, spam, deferred)
+    if (action === 'delivery-events') {
+      if (req.method !== 'GET') {
+        return sendJson(res, 405, { error: 'Method not allowed.' });
+      }
+      if (!cfg.hasRestApiKey) {
+        return sendJson(res, 200, {
+          ok: true,
+          supported: false,
+          events: [],
+          message:
+            'Live delivery tracking requires a server transactional reporting key (BREVO_API_KEY) alongside SMTP credentials.',
+        });
       }
 
-      // Case B: SMTP Relay mode (smtp-relay.brevo.com:587)
-      if (cfg.hasSmtpConfig) {
-        try {
-          const transporter = createSmtpTransporter(cfg);
-          await transporter.verify();
-          const defaultEmail = isValidEmailAddress(cfg.senderEmail)
-            ? cfg.senderEmail
-            : isValidEmailAddress(cfg.smtpUser)
-              ? cfg.smtpUser
-              : '';
-          const defaultName = cfg.senderName || 'Department Portal';
-          return sendJson(res, 200, {
-            configured: true,
-            connected: true,
-            transportMode: 'smtp',
-            accountEmail: defaultEmail || cfg.smtpUser,
-            companyName: defaultName,
-            planType: 'smtp-relay',
-            creditsRemaining: null,
-            senders: defaultEmail
-              ? [{ id: 1, name: defaultName, email: defaultEmail, active: true }]
-              : [],
-            authenticatedDomains: [],
-            defaultSenderEmail: defaultEmail,
-            defaultSenderName: defaultName,
-            suggestedReplyTo: defaultEmail,
-            senderFallbackApplied: false,
-            senderWarning: '',
-          });
-        } catch (smtpErr) {
-          return sendJson(res, 200, {
-            configured: true,
-            connected: false,
-            transportMode: 'smtp',
-            senders: [],
-            defaultSenderEmail: cfg.senderEmail,
-            defaultSenderName: cfg.senderName,
-            message:
-              smtpErr instanceof Error
-                ? `SMTP connection failed: ${smtpErr.message}`
-                : 'SMTP credentials could not be verified.',
-          });
-        }
+      const rawDays = Number(Array.isArray(req.query?.days) ? req.query?.days[0] : req.query?.days);
+      const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(30, Math.floor(rawDays))) : 14;
+      const rawLimit = Number(Array.isArray(req.query?.limit) ? req.query?.limit[0] : req.query?.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.max(10, Math.min(300, Math.floor(rawLimit))) : 150;
+      const rawEmail = String(
+        Array.isArray(req.query?.email) ? req.query?.email[0] : req.query?.email || ''
+      )
+        .trim()
+        .toLowerCase();
+      const rawEvent = String(
+        Array.isArray(req.query?.event) ? req.query?.event[0] : req.query?.event || ''
+      ).trim();
+
+      const ALLOWED_EVENTS = new Set([
+        'delivered',
+        'opened',
+        'clicks',
+        'deferred',
+        'softBounces',
+        'hardBounces',
+        'invalid',
+        'blocked',
+        'spam',
+        'unsubscribed',
+        'requests',
+      ]);
+
+      const qs = new URLSearchParams();
+      qs.set('days', String(days));
+      qs.set('limit', String(limit));
+      qs.set('sort', 'desc');
+      if (rawEmail && isValidEmailAddress(rawEmail)) {
+        qs.set('email', rawEmail);
       }
+      if (rawEvent && ALLOWED_EVENTS.has(rawEvent)) {
+        qs.set('event', rawEvent);
+      }
+
+      const eventsRes = await callBrevoApiWithRetry<{
+        events?: Array<Record<string, unknown>>;
+        message?: string;
+      }>(cfg.restApiKey, `/smtp/statistics/events?${qs.toString()}`, { method: 'GET' }, 1);
+
+      if (!eventsRes.ok) {
+        return sendJson(res, sanitizeProxySafeHttpStatus(eventsRes.status), {
+          ok: false,
+          supported: true,
+          events: [],
+          error:
+            eventsRes.data?.message ||
+            `Could not retrieve live delivery events (HTTP ${eventsRes.status}).`,
+        });
+      }
+
+      const rawEvents = Array.isArray(eventsRes.data?.events) ? eventsRes.data.events : [];
+      return sendJson(res, 200, {
+        ok: true,
+        supported: true,
+        days,
+        events: rawEvents.map((ev) => ({
+          date: String(ev?.date || ''),
+          email: String(ev?.email || '').trim().toLowerCase(),
+          event: String(ev?.event || ''),
+          from: String(ev?.from || '').trim().toLowerCase(),
+          subject: String(ev?.subject || ''),
+          reason: String(ev?.reason || ''),
+          messageId: String(ev?.messageId || ''),
+          tag: String(ev?.tag || ''),
+        })),
+      });
     }
 
     if (req.method !== 'POST') {
@@ -1029,8 +1296,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // Helper: resolve sender across API or SMTP mode
+    const resolveSmtpSender = (requested?: { email?: string; name?: string }) => {
+      const smtpEmail = isValidEmailAddress(requested?.email || '')
+        ? String(requested?.email).trim().toLowerCase()
+        : isValidEmailAddress(cfg.senderEmail)
+          ? cfg.senderEmail
+          : DEFAULT_UNIVERSITY_SENDER_EMAIL;
+      const smtpName =
+        sanitizeEmailHeaderText(
+          requested?.name || cfg.senderName || 'Department of Computer Science — UET Mardan',
+          100
+        ) || 'Department Portal';
+      return {
+        sender: { name: smtpName, email: smtpEmail },
+        fallbackApplied: false,
+      } as ResolvedVerifiedSenderResult;
+    };
+
     const resolveEffectiveSender = async (requested?: { email?: string; name?: string }) => {
+      if (cfg.primaryTransport === 'smtp' && cfg.hasSmtpConfig) {
+        return resolveSmtpSender(requested);
+      }
       if (cfg.hasRestApiKey) {
         const catalog = await getVerifiedCatalog(cfg.restApiKey, false);
         return resolveVerifiedSender({
@@ -1044,20 +1330,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           accountName: catalog.accountName,
         });
       }
-      const smtpEmail = isValidEmailAddress(requested?.email || '')
-        ? String(requested?.email).trim().toLowerCase()
-        : isValidEmailAddress(cfg.senderEmail)
-          ? cfg.senderEmail
-          : isValidEmailAddress(cfg.smtpUser)
-            ? cfg.smtpUser
-            : '';
-      const smtpName =
-        sanitizeEmailHeaderText(requested?.name || cfg.senderName || 'Department Portal', 100) ||
-        'Department Portal';
-      return {
-        sender: smtpEmail ? { name: smtpName, email: smtpEmail } : null,
-        fallbackApplied: false,
-      } as ResolvedVerifiedSenderResult;
+      return resolveSmtpSender(requested);
     };
 
     // 2. POST /api/brevo/send-single
@@ -1070,6 +1343,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const textContent = body.textContent;
       const attachments = body.attachments;
       const tags = body.tags;
+      const formReferenceId = sanitizeEmailHeaderText(String(body.formReferenceId || ''), 128);
 
       const toEmail = String(to?.email || '').trim().toLowerCase();
       if (!isValidEmailAddress(toEmail)) {
@@ -1104,23 +1378,84 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
       const cleanTags = sanitizeBrevoTags(tags);
-      const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg);
-      const prepared = prepareEmailHtmlForDelivery({
-        htmlContent,
-        hostedDefaultLogoUrl: hostedLogoUrl,
-        allowInlineCidAttachment: true,
-      });
+      const publicVercelLogoUrl = resolvePublicVercelLogoUrlFromReq(req);
+      const safeTextContent =
+        typeof textContent === 'string' && textContent.trim()
+          ? textContent.slice(0, 100_000)
+          : derivePlainTextFromHtmlServer(htmlContent);
 
-      // Prefer REST API when configured; fall back seamlessly to SMTP Relay
-      if (cfg.hasRestApiKey) {
-        const finalAttachments = [
-          ...validatedAttachments,
-          ...prepared.inlineAttachments.filter(
-            (inlineAtt) => !validatedAttachments.some((a) => a.name === inlineAtt.name)
-          ),
-        ];
-        const payload: Record<string, unknown> = {
+      // PRIMARY ROUTE: SMTP Relay (skipped temporarily if 502 unactivated and REST API fallback is ready)
+      const shouldTrySmtpSingle =
+        cfg.primaryTransport === 'smtp' &&
+        cfg.hasSmtpConfig &&
+        (!cfg.hasRestApiKey || Date.now() >= smtpUnactivatedCooldownUntil);
+      if (shouldTrySmtpSingle) {
+        const preparedSmtp = prepareEmailHtmlForDelivery({
+          htmlContent,
+          hostedDefaultLogoUrl: publicVercelLogoUrl,
+          allowInlineCidAttachment: true,
+        });
+        const smtpRes = await sendViaSmtp(cfg, {
           sender: senderResolution.sender,
+          to: { email: toEmail, name: sanitizeEmailHeaderText(to?.name || '', 120) || undefined },
+          replyTo: effectiveReplyTo,
+          subject: cleanSubject,
+          htmlContent: preparedSmtp.htmlContent,
+          textContent: safeTextContent,
+          attachments: validatedAttachments,
+          inlineAttachments: preparedSmtp.inlineAttachments,
+          tags: cleanTags,
+          formReferenceId,
+        });
+        if (smtpRes.ok) {
+          smtpUnactivatedCooldownUntil = 0;
+          return sendJson(res, 200, {
+            ok: true,
+            transport: 'smtp',
+            messageId: smtpRes.messageId,
+            retried: Boolean(smtpRes.retried),
+            sender: senderResolution.sender,
+            replyTo: effectiveReplyTo,
+            senderWarning: senderResolution.warning || undefined,
+          });
+        }
+        if (isSmtpAccountUnactivatedError(smtpRes.error)) {
+          smtpUnactivatedCooldownUntil = Date.now() + 10 * 60 * 1000;
+        }
+        if (!cfg.hasRestApiKey) {
+          return sendJson(res, 502, { error: formatFriendlySmtpError(smtpRes.error) });
+        }
+      }
+
+      // FALLBACK / API-ONLY ROUTE: Brevo REST API v3 (NEVER emits cid:, uses fast Vercel HTTPS logo URL)
+      if (cfg.hasRestApiKey) {
+        const restSenderRes =
+          cfg.primaryTransport === 'smtp'
+            ? await (async () => {
+                const cat = await getVerifiedCatalog(cfg.restApiKey, false);
+                return resolveVerifiedSender({
+                  requestedEmail: sender?.email,
+                  requestedName: sender?.name,
+                  envSenderEmail: cfg.senderEmail,
+                  envSenderName: cfg.senderName,
+                  verifiedSenders: cat.senders,
+                  authenticatedDomains: cat.authenticatedDomains,
+                  accountEmail: cat.accountEmail,
+                  accountName: cat.accountName,
+                });
+              })()
+            : senderResolution;
+        const effectiveRestSender = restSenderRes.sender || senderResolution.sender;
+        const effectiveRestReplyTo = resolveEffectiveReplyTo(replyTo, restSenderRes);
+        const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg, req);
+        const preparedRest = prepareEmailHtmlForDelivery({
+          htmlContent,
+          hostedDefaultLogoUrl: hostedLogoUrl,
+          allowInlineCidAttachment: false,
+        });
+
+        const payload: Record<string, unknown> = {
+          sender: effectiveRestSender,
           to: [
             {
               email: toEmail,
@@ -1128,60 +1463,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             },
           ],
           subject: cleanSubject,
-          htmlContent: prepared.htmlContent,
+          htmlContent: preparedRest.htmlContent,
+          textContent: safeTextContent || derivePlainTextFromHtmlServer(preparedRest.htmlContent),
         };
-        if (typeof textContent === 'string' && textContent.trim()) {
-          payload.textContent = textContent.slice(0, 100_000);
-        }
-        if (effectiveReplyTo) payload.replyTo = effectiveReplyTo;
-        if (finalAttachments.length > 0) payload.attachment = finalAttachments;
+        if (effectiveRestReplyTo) payload.replyTo = effectiveRestReplyTo;
+        if (validatedAttachments.length > 0) payload.attachment = validatedAttachments;
         if (cleanTags.length > 0) payload.tags = cleanTags;
+        if (formReferenceId && /^[a-zA-Z0-9_-]{1,128}$/.test(formReferenceId)) {
+          payload.headers = { 'X-Form-Reference': formReferenceId };
+        }
 
         const upstream = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
           cfg.restApiKey,
           '/smtp/email',
           { method: 'POST', body: payload },
-          1
+          2
         );
         if (upstream.ok) {
           return sendJson(res, 200, {
             ok: true,
             transport: 'api',
             messageId: upstream.data?.messageId || '',
-            sender: senderResolution.sender,
-            replyTo: effectiveReplyTo,
-            senderWarning: senderResolution.warning || undefined,
+            sender: effectiveRestSender,
+            replyTo: effectiveRestReplyTo,
+            senderWarning: restSenderRes.warning || undefined,
           });
         }
-        if (!cfg.hasSmtpConfig) {
-          return sendJson(res, sanitizeProxySafeHttpStatus(upstream.status), {
-            error: upstream.data?.message || `Email delivery was rejected (HTTP ${upstream.status}).`,
-          });
-        }
+        return sendJson(res, sanitizeProxySafeHttpStatus(upstream.status), {
+          error: upstream.data?.message || `Email delivery was rejected (HTTP ${upstream.status}).`,
+        });
       }
 
-      const smtpRes = await sendViaSmtp(cfg, {
-        sender: senderResolution.sender,
-        to: { email: toEmail, name: sanitizeEmailHeaderText(to?.name || '', 120) || undefined },
-        replyTo: effectiveReplyTo,
-        subject: cleanSubject,
-        htmlContent: prepared.htmlContent,
-        textContent: typeof textContent === 'string' ? textContent.slice(0, 100_000) : undefined,
-        attachments: validatedAttachments,
-        inlineAttachments: prepared.inlineAttachments,
-        tags: cleanTags,
-      });
-      if (!smtpRes.ok) {
-        return sendJson(res, 502, { error: smtpRes.error });
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        transport: 'smtp',
-        messageId: smtpRes.messageId,
-        sender: senderResolution.sender,
-        replyTo: effectiveReplyTo,
-        senderWarning: senderResolution.warning || undefined,
-      });
+      return sendJson(res, 502, { error: 'No active mail transport available.' });
     }
 
     // 3. POST /api/brevo/send-batch
@@ -1190,6 +1503,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const replyTo = body.replyTo as { email?: string; name?: string } | undefined;
       const defaultSubject = String(body.defaultSubject || '');
       const defaultHtmlContent = String(body.defaultHtmlContent || '');
+      const defaultTextContent = String(body.defaultTextContent || '');
+      const formReferenceId = sanitizeEmailHeaderText(String(body.formReferenceId || ''), 128);
       const versions = body.versions;
       const attachments = body.attachments;
       const tags = body.tags;
@@ -1212,6 +1527,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         email: string;
         ok: boolean;
         messageId?: string;
+        retried?: boolean;
         error?: string;
       }
 
@@ -1221,6 +1537,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         name?: string;
         subject: string;
         htmlContent: string;
+        textContent: string;
       }> = [];
 
       for (const rawV of versions as Array<Record<string, unknown>>) {
@@ -1243,11 +1560,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           });
           continue;
         }
+        const rawText = String(rawV?.textContent || defaultTextContent || '').trim();
         cleanVersions.push({
           email,
           name: sanitizeEmailHeaderText(String(rawV?.name || ''), 120) || undefined,
           subject,
           htmlContent,
+          textContent: (rawText || derivePlainTextFromHtmlServer(htmlContent)).slice(0, 100_000),
         });
       }
 
@@ -1272,55 +1591,150 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const effectiveReplyTo = resolveEffectiveReplyTo(replyTo, senderResolution);
       const cleanTags = sanitizeBrevoTags(tags);
-      const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg);
+      const publicVercelLogoUrl = resolvePublicVercelLogoUrlFromReq(req);
 
-      const preparedVersions = cleanVersions.map((entry) => {
+      // PRIMARY ROUTE: SMTP Relay batch dispatch (automatically fails over to REST API v3 on 502 unactivated)
+      const shouldTrySmtpBatch =
+        cfg.primaryTransport === 'smtp' &&
+        cfg.hasSmtpConfig &&
+        (!cfg.hasRestApiKey || Date.now() >= smtpUnactivatedCooldownUntil);
+      if (shouldTrySmtpBatch) {
+        const smtpResults = await runWithConcurrency(cleanVersions, 2, async (entry, idx) => {
+          if (idx > 0) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          const prepared = prepareEmailHtmlForDelivery({
+            htmlContent: entry.htmlContent,
+            hostedDefaultLogoUrl: publicVercelLogoUrl,
+            allowInlineCidAttachment: true,
+          });
+          const smtpRes = await sendViaSmtp(cfg, {
+            sender: senderResolution.sender!,
+            to: { email: entry.email, name: entry.name },
+            replyTo: effectiveReplyTo,
+            subject: entry.subject,
+            htmlContent: prepared.htmlContent,
+            textContent: entry.textContent,
+            attachments: validatedAttachments,
+            inlineAttachments: prepared.inlineAttachments,
+            tags: cleanTags,
+            formReferenceId,
+          });
+          if (smtpRes.ok) {
+            return {
+              email: entry.email,
+              ok: true,
+              messageId: smtpRes.messageId,
+              retried: Boolean(smtpRes.retried),
+            };
+          }
+          if (isSmtpAccountUnactivatedError(smtpRes.error)) {
+            smtpUnactivatedCooldownUntil = Date.now() + 10 * 60 * 1000;
+          }
+          return { email: entry.email, ok: false, error: formatFriendlySmtpError(smtpRes.error) };
+        });
+
+        const allSmtp = [...smtpResults, ...skippedResults];
+        const sentSmtp = allSmtp.filter((r) => r.ok);
+        const failedSmtp = allSmtp.filter((r) => !r.ok);
+        if (sentSmtp.length > 0 || !cfg.hasRestApiKey) {
+          if (sentSmtp.length === 0) {
+            return sendJson(res, 400, {
+              ok: false,
+              sentCount: 0,
+              failedCount: failedSmtp.length,
+              results: allSmtp,
+              error: failedSmtp[0]?.error || 'Batch SMTP delivery failed.',
+            });
+          }
+          smtpUnactivatedCooldownUntil = 0;
+          return sendJson(res, 200, {
+            ok: true,
+            transport: 'smtp',
+            partial: failedSmtp.length > 0,
+            sentCount: sentSmtp.length,
+            failedCount: failedSmtp.length,
+            messageIds: sentSmtp.map((r) => r.messageId || '').filter(Boolean),
+            results: allSmtp,
+            sender: senderResolution.sender,
+            senderWarning: senderResolution.warning || undefined,
+          });
+        }
+      }
+
+      // REST API v3 Batch Route (re-resolves verified REST sender when failing over from SMTP!)
+      const restBatchSenderRes =
+        cfg.primaryTransport === 'smtp' && cfg.hasRestApiKey
+          ? await (async () => {
+              const cat = await getVerifiedCatalog(cfg.restApiKey, false);
+              return resolveVerifiedSender({
+                requestedEmail: sender?.email,
+                requestedName: sender?.name,
+                envSenderEmail: cfg.senderEmail,
+                envSenderName: cfg.senderName,
+                verifiedSenders: cat.senders,
+                authenticatedDomains: cat.authenticatedDomains,
+                accountEmail: cat.accountEmail,
+                accountName: cat.accountName,
+              });
+            })()
+          : senderResolution;
+      const effectiveBatchSender = restBatchSenderRes.sender || senderResolution.sender;
+      const effectiveBatchReplyTo = resolveEffectiveReplyTo(replyTo, restBatchSenderRes);
+
+      const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg, req);
+      const preparedRestVersions = cleanVersions.map((entry) => {
         const prepared = prepareEmailHtmlForDelivery({
           htmlContent: entry.htmlContent,
           hostedDefaultLogoUrl: hostedLogoUrl,
-          allowInlineCidAttachment: true,
+          allowInlineCidAttachment: false,
         });
         return {
           ...entry,
           htmlContent: prepared.htmlContent,
-          inlineAttachments: prepared.inlineAttachments,
+          textContent: entry.textContent || derivePlainTextFromHtmlServer(prepared.htmlContent),
         };
       });
-      const hasInlineLogoAttachment = preparedVersions.some(
-        (v) => v.inlineAttachments.length > 0
-      );
 
-      // Fast batch via REST API when no attachments/inline CID
+      const batchHeaders =
+        formReferenceId && /^[a-zA-Z0-9_-]{1,128}$/.test(formReferenceId)
+          ? { 'X-Form-Reference': formReferenceId }
+          : undefined;
+
       const useBatchMessageVersions =
         cfg.hasRestApiKey &&
         validatedAttachments.length === 0 &&
-        !hasInlineLogoAttachment &&
-        preparedVersions.length > 1;
+        preparedRestVersions.length > 1;
 
       if (useBatchMessageVersions) {
         const preparedDefaultHtml = prepareEmailHtmlForDelivery({
-          htmlContent: String(defaultHtmlContent || preparedVersions[0].htmlContent),
+          htmlContent: String(defaultHtmlContent || preparedRestVersions[0].htmlContent),
           hostedDefaultLogoUrl: hostedLogoUrl,
           allowInlineCidAttachment: false,
         }).htmlContent;
+        const preparedDefaultText =
+          (defaultTextContent.trim() || preparedRestVersions[0].textContent || derivePlainTextFromHtmlServer(preparedDefaultHtml)).slice(0, 100_000);
         const payload: Record<string, unknown> = {
-          sender: senderResolution.sender,
-          subject: sanitizeEmailHeaderText(defaultSubject || preparedVersions[0].subject, 220),
+          sender: effectiveBatchSender,
+          subject: sanitizeEmailHeaderText(defaultSubject || preparedRestVersions[0].subject, 220),
           htmlContent: preparedDefaultHtml,
-          messageVersions: preparedVersions.map((entry) => ({
+          textContent: preparedDefaultText,
+          messageVersions: preparedRestVersions.map((entry) => ({
             to: [{ email: entry.email, name: entry.name }],
             subject: entry.subject,
             htmlContent: entry.htmlContent,
+            textContent: entry.textContent,
           })),
         };
-        if (effectiveReplyTo) payload.replyTo = effectiveReplyTo;
+        if (effectiveBatchReplyTo) payload.replyTo = effectiveBatchReplyTo;
         if (cleanTags.length > 0) payload.tags = cleanTags;
+        if (batchHeaders) payload.headers = batchHeaders;
 
         const upstream = await callBrevoApiWithRetry<{ messageIds?: string[]; message?: string }>(
           cfg.restApiKey,
           '/smtp/email',
           { method: 'POST', body: payload },
-          1
+          2
         );
         if (upstream.ok) {
           const messageIds = upstream.data?.messageIds || [];
@@ -1328,78 +1742,59 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ok: true,
             transport: 'api',
             partial: skippedResults.length > 0,
-            sentCount: preparedVersions.length,
+            sentCount: preparedRestVersions.length,
             failedCount: skippedResults.length,
             messageIds,
             results: [
-              ...preparedVersions.map((entry, idx) => ({
+              ...preparedRestVersions.map((entry, idx) => ({
                 email: entry.email,
                 ok: true,
                 messageId: messageIds[idx] || '',
               })),
               ...skippedResults,
             ],
-            sender: senderResolution.sender,
-            senderWarning: senderResolution.warning || undefined,
+            sender: effectiveBatchSender,
+            senderWarning: restBatchSenderRes.warning || undefined,
           });
         }
       }
 
-      const individualResults = await runWithConcurrency(preparedVersions, 3, async (entry) => {
-        if (cfg.hasRestApiKey) {
-          const mergedAttachments = [
-            ...validatedAttachments,
-            ...entry.inlineAttachments.filter(
-              (inlineAtt) => !validatedAttachments.some((a) => a.name === inlineAtt.name)
-            ),
-          ];
-          const singlePayload: Record<string, unknown> = {
-            sender: senderResolution.sender,
-            to: [{ email: entry.email, name: entry.name }],
-            subject: entry.subject,
-            htmlContent: entry.htmlContent,
-          };
-          if (effectiveReplyTo) singlePayload.replyTo = effectiveReplyTo;
-          if (mergedAttachments.length > 0) singlePayload.attachment = mergedAttachments;
-          if (cleanTags.length > 0) singlePayload.tags = cleanTags;
-
-          const singleRes = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
-            cfg.restApiKey,
-            '/smtp/email',
-            { method: 'POST', body: singlePayload },
-            1
-          );
-          if (singleRes.ok) {
-            return {
-              email: entry.email,
-              ok: true,
-              messageId: singleRes.data?.messageId || '',
-            };
-          }
-          if (!cfg.hasSmtpConfig) {
-            return {
-              email: entry.email,
-              ok: false,
-              error:
-                singleRes.data?.message || `Email delivery was rejected (HTTP ${singleRes.status}).`,
-            };
-          }
+      // Paced per-recipient fallback (isolates bad addresses & prevents burst rate limits)
+      const individualResults = await runWithConcurrency(preparedRestVersions, 2, async (entry, idx) => {
+        if (idx > 0) {
+          await new Promise((r) => setTimeout(r, 120));
         }
-
-        const smtpRes = await sendViaSmtp(cfg, {
-          sender: senderResolution.sender!,
-          to: { email: entry.email, name: entry.name },
-          replyTo: effectiveReplyTo,
+        const singlePayload: Record<string, unknown> = {
+          sender: effectiveBatchSender,
+          to: [{ email: entry.email, name: entry.name }],
           subject: entry.subject,
           htmlContent: entry.htmlContent,
-          attachments: validatedAttachments,
-          inlineAttachments: entry.inlineAttachments,
-          tags: cleanTags,
-        });
-        if (smtpRes.ok) {
-          return { email: entry.email, ok: true, messageId: smtpRes.messageId };
+          textContent: entry.textContent,
+        };
+        if (effectiveBatchReplyTo) singlePayload.replyTo = effectiveBatchReplyTo;
+        if (validatedAttachments.length > 0) singlePayload.attachment = validatedAttachments;
+        if (cleanTags.length > 0) singlePayload.tags = cleanTags;
+        if (batchHeaders) singlePayload.headers = batchHeaders;
+
+        const singleRes = await callBrevoApiWithRetry<{ messageId?: string; message?: string }>(
+          cfg.restApiKey,
+          '/smtp/email',
+          { method: 'POST', body: singlePayload },
+          2
+        );
+        if (singleRes.ok) {
+          return {
+            email: entry.email,
+            ok: true,
+            messageId: singleRes.data?.messageId || '',
+          };
         }
-        return { email: entry.email, ok: false, error: smtpRes.error };
+        return {
+          email: entry.email,
+          ok: false,
+          error:
+            singleRes.data?.message || `Email delivery was rejected (HTTP ${singleRes.status}).`,
+        };
       });
 
       const allResults = [...individualResults, ...skippedResults];
@@ -1416,14 +1811,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       return sendJson(res, 200, {
         ok: true,
-        transport: cfg.hasRestApiKey ? 'api' : 'smtp',
+        transport: 'api',
         partial: failedResults.length > 0,
         sentCount: sentResults.length,
         failedCount: failedResults.length,
         messageIds: sentResults.map((r) => r.messageId || '').filter(Boolean),
         results: allResults,
-        sender: senderResolution.sender,
-        senderWarning: senderResolution.warning || undefined,
+        sender: effectiveBatchSender,
+        senderWarning: restBatchSenderRes.warning || undefined,
       });
     }
 
@@ -1451,9 +1846,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      // If only SMTP Relay is configured (no REST key), immediate campaigns can still send via SMTP!
-      if (!cfg.hasRestApiKey) {
-        if (typeof scheduledAt === 'string' && scheduledAt.trim()) {
+      const hasSchedule = typeof scheduledAt === 'string' && scheduledAt.trim().length > 0;
+      const publicVercelLogoUrl = resolvePublicVercelLogoUrlFromReq(req);
+
+      // Immediate campaigns prefer SMTP Relay when configured, failing over to REST API v3 if SMTP is unactivated (502)
+      const shouldTrySmtpCampaign =
+        !cfg.hasRestApiKey ||
+        (cfg.primaryTransport === 'smtp' &&
+          sendNow &&
+          !hasSchedule &&
+          Date.now() >= smtpUnactivatedCooldownUntil);
+      if (shouldTrySmtpCampaign) {
+        if (hasSchedule && !cfg.hasRestApiKey) {
           return sendJson(res, 400, {
             error:
               'Future scheduled campaigns require a Brevo v3 key (BREVO_API_KEY). To send immediately via SMTP Relay, leave the schedule blank and click Send Now.',
@@ -1471,36 +1875,46 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         const prepared = prepareEmailHtmlForDelivery({
           htmlContent,
-          hostedDefaultLogoUrl: DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL,
+          hostedDefaultLogoUrl: publicVercelLogoUrl,
           allowInlineCidAttachment: true,
         });
-        const results = await runWithConcurrency(cleanRecipients, 3, async (r) =>
-          sendViaSmtp(cfg, {
+        const results = await runWithConcurrency(cleanRecipients, 2, async (r, idx) => {
+          if (idx > 0) await new Promise((resolve) => setTimeout(resolve, 120));
+          return sendViaSmtp(cfg, {
             sender: senderResolution.sender!,
             to: {
               email: String(r.email).trim().toLowerCase(),
               name: sanitizeEmailHeaderText(r.name || '', 120) || undefined,
             },
+            replyTo: { email: senderResolution.sender!.email, name: senderResolution.sender!.name },
             subject: cleanSubject,
             htmlContent: prepared.htmlContent,
+            textContent: derivePlainTextFromHtmlServer(prepared.htmlContent),
             inlineAttachments: prepared.inlineAttachments,
-          })
-        );
+          });
+        });
         const sent = results.filter((r) => r.ok).length;
-        if (sent === 0) {
-          const firstErr = results.find((r) => !r.ok);
-          return sendJson(res, 502, {
-            error: firstErr && !firstErr.ok ? firstErr.error : 'SMTP campaign dispatch failed.',
+        if (sent > 0) {
+          smtpUnactivatedCooldownUntil = 0;
+          return sendJson(res, 200, {
+            ok: true,
+            transport: 'smtp',
+            campaignId: Date.now(),
+            dispatchedNow: true,
+            scheduledAt: null,
+            sender: senderResolution.sender,
           });
         }
-        return sendJson(res, 200, {
-          ok: true,
-          transport: 'smtp',
-          campaignId: Date.now(),
-          dispatchedNow: true,
-          scheduledAt: null,
-          sender: senderResolution.sender,
-        });
+        const firstErr = results.find((r) => !r.ok);
+        const rawErrMsg = firstErr && !firstErr.ok ? firstErr.error : 'SMTP campaign dispatch failed.';
+        if (isSmtpAccountUnactivatedError(rawErrMsg)) {
+          smtpUnactivatedCooldownUntil = Date.now() + 10 * 60 * 1000;
+        }
+        if (!cfg.hasRestApiKey) {
+          return sendJson(res, 502, {
+            error: formatFriendlySmtpError(rawErrMsg),
+          });
+        }
       }
 
       let targetListIds: number[] = Array.isArray(listIds)
@@ -1600,8 +2014,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         targetListIds = [newListId];
       }
 
-      const effectiveReplyTo = resolveEffectiveReplyTo(undefined, senderResolution);
-      const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg);
+      const restCampaignSenderRes =
+        cfg.primaryTransport === 'smtp' && cfg.hasRestApiKey
+          ? await (async () => {
+              const cat = await getVerifiedCatalog(cfg.restApiKey, false);
+              return resolveVerifiedSender({
+                requestedEmail: sender?.email,
+                requestedName: sender?.name,
+                envSenderEmail: cfg.senderEmail,
+                envSenderName: cfg.senderName,
+                verifiedSenders: cat.senders,
+                authenticatedDomains: cat.authenticatedDomains,
+                accountEmail: cat.accountEmail,
+                accountName: cat.accountName,
+              });
+            })()
+          : senderResolution;
+      const effectiveCampaignSender = restCampaignSenderRes.sender || senderResolution.sender;
+      const effectiveReplyTo = resolveEffectiveReplyTo(undefined, restCampaignSenderRes);
+      const hostedLogoUrl = await resolveHostedEmailLogoUrl(cfg, req);
       const preparedCampaign = prepareEmailHtmlForDelivery({
         htmlContent,
         hostedDefaultLogoUrl: hostedLogoUrl,
@@ -1611,7 +2042,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const campaignPayload: Record<string, unknown> = {
         name: cleanName,
         subject: cleanSubject,
-        sender: senderResolution.sender,
+        sender: effectiveCampaignSender,
         type: 'classic',
         htmlContent: preparedCampaign.htmlContent,
         recipients: { listIds: targetListIds },
@@ -1663,8 +2094,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         listIds: targetListIds,
         scheduledAt: campaignPayload.scheduledAt || null,
         dispatchedNow,
-        sender: senderResolution.sender,
-        senderWarning: senderResolution.warning || undefined,
+        sender: effectiveCampaignSender,
+        senderWarning: restCampaignSenderRes.warning || undefined,
       });
     }
 

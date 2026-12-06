@@ -58,6 +58,11 @@ import {
 } from '../services/attendanceExport';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
 import { projectMinimalAttendanceStudent } from '../utils/staffRoles';
+import {
+  computeDepartmentAnalytics,
+  groupRecordsByDepartment,
+} from '../utils/departmentAnalytics';
+import { DepartmentBreakdownPanel } from './DepartmentBreakdownPanel';
 
 export interface AttendanceMarkedEvent {
   recordId: string;
@@ -81,6 +86,8 @@ interface AttendanceViewProps {
   onUpdateRecord: (updated: FormRecord) => void;
   onBulkUpdateRecords: (updatedRecords: FormRecord[]) => void;
   onAttendanceMarked?: (event: AttendanceMarkedEvent) => void;
+  initialDepartmentFilter?: string | null;
+  onConsumeInitialDepartmentFilter?: () => void;
   onToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -120,6 +127,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onUpdateRecord,
   onBulkUpdateRecords,
   onAttendanceMarked,
+  initialDepartmentFilter,
+  onConsumeInitialDepartmentFilter,
   onToast,
 }) => {
   const orderedForms = useMemo(() => sortFormsForAttendance(forms), [forms]);
@@ -151,9 +160,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     return { qr, manual };
   }, [formRecords]);
 
-  // Search, filter, sort & mobile panel state
+  const departmentSummary = useMemo(
+    () => computeDepartmentAnalytics(formRecords, activeForm),
+    [formRecords, activeForm]
+  );
+
+  // Search, filter, sort, department highlight & mobile panel state
   const [searchQuery, setSearchQuery] = useState('');
   const [attendanceFilter, setAttendanceFilter] = useState<AttendanceFilter>('all');
+  const [selectedDepartmentKey, setSelectedDepartmentKey] = useState<string | null>(null);
+  const [groupByDepartment, setGroupByDepartment] = useState<boolean>(false);
   const [sortMode, setSortMode] = useState<RosterSortMode>('default');
   const [mobileSection, setMobileSection] = useState<MobileSectionTab>('scanner');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -211,11 +227,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onAttendanceMarked,
   };
 
-  // Clear reset confirmation and cooldown map when switching forms
+  // Clear reset confirmation, department filter, and cooldown map when switching forms
   useEffect(() => {
     setConfirmResetOpen(false);
+    setSelectedDepartmentKey(null);
     scanCooldownMapRef.current.clear();
   }, [activeFormId]);
+
+  // Apply initial department filter if navigated from Dashboard analytics
+  useEffect(() => {
+    if (!initialDepartmentFilter) return;
+    setSelectedDepartmentKey(initialDepartmentFilter);
+    setMobileSection('roster');
+    onConsumeInitialDepartmentFilter?.();
+  }, [initialDepartmentFilter, onConsumeInitialDepartmentFilter]);
 
   const stopCameraStream = useCallback(() => {
     if (rafRef.current !== null) {
@@ -516,12 +541,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     if (!activeForm || formRecords.length === 0) return;
     unlockAttendanceAudio();
     const nowIso = new Date().toISOString();
-    const toUpdate = formRecords
+    const scopeRecords = selectedDepartmentKey
+      ? formRecords.filter(
+          (r) => departmentSummary.recordDepartmentMap[r.id]?.key === selectedDepartmentKey
+        )
+      : formRecords;
+    const toUpdate = scopeRecords
       .filter((r) => getRecordAttendance(r).status !== 'Present')
       .map((r) => applyRecordAttendance(r, 'Present', 'manual', nowIso));
 
     if (toUpdate.length === 0) {
-      onToast('All participants in this form are already marked Present.', 'info');
+      onToast(
+        selectedDepartmentKey
+          ? 'All participants in the selected department are already marked Present.'
+          : 'All participants in this form are already marked Present.',
+        'info'
+      );
       return;
     }
     onBulkUpdateRecords(toUpdate);
@@ -585,8 +620,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   };
 
   const filteredRecords = useMemo(() => {
+    const deptScopedRecords = selectedDepartmentKey
+      ? formRecords.filter(
+          (rec) => departmentSummary.recordDepartmentMap[rec.id]?.key === selectedDepartmentKey
+        )
+      : formRecords;
+
     const list = restrictedMode
-      ? formRecords.filter((rec) => {
+      ? deptScopedRecords.filter((rec) => {
           const att = getRecordAttendance(rec);
           if (attendanceFilter === 'present' && att.status !== 'Present') return false;
           if (attendanceFilter === 'absent' && att.status !== 'Absent') return false;
@@ -598,18 +639,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             settings.departmentName,
             settings.refPrefix
           );
+          const deptInfo = departmentSummary.recordDepartmentMap[rec.id];
           return [
             minimal.name,
             minimal.regNo,
             minimal.semester,
             minimal.department,
+            deptInfo?.name || '',
+            deptInfo?.shortCode || '',
             minimal.verificationCode,
           ]
             .join(' ')
             .toLowerCase()
             .includes(q);
         })
-      : filterAttendanceRecords(formRecords, activeForm, {
+      : filterAttendanceRecords(deptScopedRecords, activeForm, {
           search: searchQuery,
           filter: attendanceFilter,
           refPrefix: settings.refPrefix,
@@ -648,7 +692,31 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     return list;
-  }, [formRecords, activeForm, searchQuery, attendanceFilter, sortMode, settings.refPrefix]);
+  }, [
+    formRecords,
+    selectedDepartmentKey,
+    departmentSummary.recordDepartmentMap,
+    activeForm,
+    searchQuery,
+    attendanceFilter,
+    sortMode,
+    restrictedMode,
+    settings.departmentName,
+    settings.refPrefix,
+  ]);
+
+  const groupedFilteredRecords = useMemo(
+    () => (groupByDepartment ? groupRecordsByDepartment(filteredRecords, activeForm) : []),
+    [groupByDepartment, filteredRecords, activeForm]
+  );
+
+  const selectedDeptMetric = useMemo(
+    () =>
+      selectedDepartmentKey
+        ? departmentSummary.departments.find((d) => d.key === selectedDepartmentKey) || null
+        : null,
+    [selectedDepartmentKey, departmentSummary.departments]
+  );
 
   const countByFormId = useMemo(() => {
     const map = new Map<string, { total: number; present: number }>();
@@ -838,7 +906,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       <section aria-label="Live attendance summary" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
         <div
           data-testid="attendance-stat-total"
-          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-[var(--brand-primary)] p-3.5 sm:p-4 shadow-2xs"
+          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
@@ -856,7 +924,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
         <div
           data-testid="attendance-stat-present"
-          className="rounded-2xl bg-white border border-emerald-200/90 border-l-[3px] border-l-emerald-500 p-3.5 sm:p-4 shadow-2xs"
+          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">
@@ -876,16 +944,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
         <div
           data-testid="attendance-stat-absent"
-          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-amber-500 p-3.5 sm:p-4 shadow-2xs"
+          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+            <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wide">
               Absent
             </span>
             <UserMinus className="w-4 h-4 text-amber-600 shrink-0" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-slate-900 leading-none">
+            <span
+              className={`font-display font-mono-tabular text-2xl sm:text-[28px] font-bold leading-none ${
+                stats.absent > 0 ? 'text-amber-700' : 'text-slate-400'
+              }`}
+            >
               {stats.absent}
             </span>
             <span className="text-xs text-slate-500">Remaining</span>
@@ -894,7 +966,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
         <div
           data-testid="attendance-stat-rate"
-          className="rounded-2xl bg-white border border-slate-200/90 border-l-[3px] border-l-emerald-600 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between"
+          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
@@ -905,11 +977,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </span>
           </div>
           <div className="mt-2.5 space-y-1">
-            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div className="w-full h-2 rounded-sm bg-slate-100 overflow-hidden flex">
               <div
-                className="h-full rounded-full bg-emerald-600 transition-all duration-500 ease-out"
+                className="h-full bg-emerald-600 transition-all duration-500 ease-out"
                 style={{ width: `${stats.rate}%` }}
               />
+              {stats.absent > 0 && stats.total > 0 && (
+                <div
+                  className="h-full bg-amber-400/85 transition-all duration-500 ease-out"
+                  style={{ width: `${Math.max(0, 100 - stats.rate)}%` }}
+                />
+              )}
             </div>
             <p className="text-[11px] font-mono-tabular text-slate-500">
               {stats.present} of {stats.total} checked in
@@ -917,6 +995,26 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Unified Department-Wise Attendance Highlights & Breakdown (All Departments on One Page) */}
+      {activeForm && formRecords.length > 0 && (
+        <DepartmentBreakdownPanel
+          variant="attendance"
+          summary={departmentSummary}
+          scopeLabel={activeForm.title}
+          selectedDepartmentKey={selectedDepartmentKey}
+          onSelectDepartment={(key) => {
+            setSelectedDepartmentKey(key);
+            if (key) setMobileSection('roster');
+          }}
+          groupByDepartment={groupByDepartment}
+          onToggleGroupByDepartment={() => {
+            setGroupByDepartment((prev) => !prev);
+            setMobileSection('roster');
+          }}
+          onToast={onToast}
+        />
+      )}
 
       {/* Mobile & Tablet Quick Section Switcher (keeps Camera Scanner default while letting users jump straight to Roster with 1 tap) */}
       <div
@@ -1342,11 +1440,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <button
                         type="button"
                         onClick={handleMarkAllPresent}
-                        disabled={stats.absent === 0}
+                        disabled={
+                          selectedDeptMetric
+                            ? selectedDeptMetric.absent === 0
+                            : stats.absent === 0
+                        }
                         className="min-h-[42px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl sm:rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>Mark All Present</span>
+                        <span>
+                          {selectedDeptMetric
+                            ? `Mark ${selectedDeptMetric.shortCode} Present`
+                            : 'Mark All Present'}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -1491,141 +1597,216 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 onClick={() => {
                   setSearchQuery('');
                   setAttendanceFilter('all');
+                  setSelectedDepartmentKey(null);
                 }}
                 className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Clear filters
               </button>
             </div>
-          ) : (
-            <ul className="divide-y divide-slate-100" data-testid="attendance-participant-list">
-              {filteredRecords.map((rec, index) => {
-                const att = getRecordAttendance(rec);
-                const isPresent = att.status === 'Present';
-                const minimal = projectMinimalAttendanceStudent(
-                  rec,
-                  activeForm,
-                  settings.departmentName,
-                  settings.refPrefix
-                );
-                const name = restrictedMode ? minimal.name : extractParticipantName(rec, activeForm);
-                const regNo = restrictedMode
-                  ? minimal.regNo
-                  : extractParticipantRegNo(rec, activeForm);
-                const email = restrictedMode ? '' : extractRecordEmail(rec);
-                const phone = restrictedMode ? '' : extractRecordPhone(rec, activeForm);
-                const code = getRecordVerificationCode(rec, settings.refPrefix);
-                const isHighlighted = recentlyUpdatedRecordId === rec.id;
+          ) : (() => {
+            const renderAttendanceRow = (rec: FormRecord, index: number) => {
+              const att = getRecordAttendance(rec);
+              const isPresent = att.status === 'Present';
+              const minimal = projectMinimalAttendanceStudent(
+                rec,
+                activeForm,
+                settings.departmentName,
+                settings.refPrefix
+              );
+              const deptInfo = departmentSummary.recordDepartmentMap[rec.id];
+              const name = restrictedMode ? minimal.name : extractParticipantName(rec, activeForm);
+              const regNo = restrictedMode
+                ? minimal.regNo
+                : extractParticipantRegNo(rec, activeForm);
+              const email = restrictedMode ? '' : extractRecordEmail(rec);
+              const phone = restrictedMode ? '' : extractRecordPhone(rec, activeForm);
+              const code = getRecordVerificationCode(rec, settings.refPrefix);
+              const isHighlighted = recentlyUpdatedRecordId === rec.id;
 
-                return (
-                  <li
-                    key={rec.id}
-                    data-testid={`attendance-row-${rec.id}`}
-                    className={`px-3.5 sm:px-4 py-3.5 border-l-[3px] transition-colors duration-300 ${
-                      isHighlighted
-                        ? 'bg-emerald-50/95 border-l-emerald-500'
-                        : isPresent
-                          ? 'bg-emerald-50/25 hover:bg-emerald-50/50 border-l-emerald-500'
-                          : 'bg-white hover:bg-slate-50/80 border-l-transparent'
-                    }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <span className="mt-0.5 w-6 h-6 rounded-lg bg-slate-100 text-slate-500 font-mono-tabular text-[11px] font-bold flex items-center justify-center shrink-0">
-                          {index + 1}
-                        </span>
+              return (
+                <li
+                  key={rec.id}
+                  data-testid={`attendance-row-${rec.id}`}
+                  className={`px-3.5 sm:px-4 py-3.5 transition-colors duration-300 ${
+                    isHighlighted
+                      ? 'bg-emerald-50/95'
+                      : isPresent
+                        ? 'bg-emerald-50/25 hover:bg-emerald-50/50'
+                        : 'bg-white hover:bg-slate-50/80'
+                  }`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span className="mt-0.5 w-6 h-6 rounded-lg bg-slate-100 text-slate-500 font-mono-tabular text-[11px] font-bold flex items-center justify-center shrink-0">
+                        {index + 1}
+                      </span>
 
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                            <p className="text-sm font-semibold text-slate-900 break-words leading-snug">
-                              {name}
-                            </p>
-                            <span className="text-xs font-mono-tabular text-slate-500 shrink-0">
-                              {regNo || code}
-                            </span>
-                          </div>
-
-                          {restrictedMode ? (
-                            <div
-                              data-testid="restricted-student-meta"
-                              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600"
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <p className="text-sm font-semibold text-slate-900 break-words leading-snug">
+                            {name}
+                          </p>
+                          <span className="text-xs font-mono-tabular text-slate-500 shrink-0">
+                            {regNo || code}
+                          </span>
+                          {deptInfo && !groupByDepartment && (
+                            <span
+                              data-testid={`attendance-row-dept-${rec.id}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 shrink-0"
                             >
-                              <span className="inline-flex items-center gap-1">
-                                <span className="text-slate-400">Semester:</span>
-                                <strong className="font-semibold text-slate-800">{minimal.semester}</strong>
-                              </span>
                               <span aria-hidden="true" className="text-slate-300">·</span>
-                              <span className="inline-flex items-center gap-1">
-                                <span className="text-slate-400">Dept:</span>
-                                <strong className="font-semibold text-slate-800">{minimal.department}</strong>
+                              <span className="font-mono-tabular text-[var(--brand-primary)]">
+                                {deptInfo.shortCode}
                               </span>
-                              {isPresent && (
-                                <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
-                                  · {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
-                                  {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                              {phone && (
-                                <span className="max-w-full sm:max-w-[180px] inline-flex">
-                                  <ParticipantFieldValue
-                                    field={{ id: 'whatsapp', label: 'WhatsApp', type: 'phone' }}
-                                    value={phone}
-                                  />
-                                </span>
-                              )}
-                              {email && (
-                                <span className="max-w-full sm:max-w-[235px] inline-flex">
-                                  <ParticipantFieldValue
-                                    field={{ id: 'email', label: 'Email', type: 'email' }}
-                                    value={email}
-                                  />
-                                </span>
-                              )}
-                              {isPresent && (
-                                <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
-                                  {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
-                                  {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
-                                </span>
-                              )}
-                            </div>
+                              <span className="text-slate-600 font-medium">{deptInfo.name}</span>
+                            </span>
                           )}
                         </div>
-                      </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleToggleManualAttendance(rec)}
-                        aria-label={
-                          isPresent ? `Mark ${name} Absent` : `Mark ${name} Present`
-                        }
-                        aria-pressed={isPresent}
-                        className={`w-full sm:w-auto min-h-[44px] sm:min-h-[40px] sm:min-w-[124px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.98] ${
-                          isPresent
-                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
-                            : 'bg-white border border-slate-300 text-slate-700 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/60'
-                        }`}
-                      >
-                        {isPresent ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span>Present</span>
-                          </>
+                        {restrictedMode ? (
+                          <div
+                            data-testid="restricted-student-meta"
+                            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <span className="text-slate-400">Semester:</span>
+                              <strong className="font-semibold text-slate-800">{minimal.semester}</strong>
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="text-slate-400">Dept:</span>
+                              <strong className="font-semibold text-slate-800">
+                                {deptInfo?.name || minimal.department}
+                              </strong>
+                            </span>
+                            {isPresent && (
+                              <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
+                                · {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
+                                {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
+                              </span>
+                            )}
+                          </div>
                         ) : (
-                          <>
-                            <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                            <span>Mark Present</span>
-                          </>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                            {phone && (
+                              <span className="max-w-full sm:max-w-[180px] inline-flex">
+                                <ParticipantFieldValue
+                                  field={{ id: 'whatsapp', label: 'WhatsApp', type: 'phone' }}
+                                  value={phone}
+                                />
+                              </span>
+                            )}
+                            {email && (
+                              <span className="max-w-full sm:max-w-[235px] inline-flex">
+                                <ParticipantFieldValue
+                                  field={{ id: 'email', label: 'Email', type: 'email' }}
+                                  value={email}
+                                />
+                              </span>
+                            )}
+                            {isPresent && (
+                              <span className="text-[11px] font-mono-tabular font-semibold text-emerald-700 shrink-0">
+                                {att.method === 'qr' ? 'QR Scanned' : 'Manual'}
+                                {att.checkedInAt ? ` · ${formatTimeShort(att.checkedInAt)}` : ''}
+                              </span>
+                            )}
+                          </div>
                         )}
-                      </button>
+                      </div>
                     </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleManualAttendance(rec)}
+                      aria-label={
+                        isPresent ? `Mark ${name} Absent` : `Mark ${name} Present`
+                      }
+                      aria-pressed={isPresent}
+                      className={`w-full sm:w-auto min-h-[44px] sm:min-h-[40px] sm:min-w-[124px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all duration-200 active:scale-[0.98] ${
+                        isPresent
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                          : 'bg-white border border-slate-300 text-slate-700 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50/60'
+                      }`}
+                    >
+                      {isPresent ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          <span>Present</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>Mark Present</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </li>
+              );
+            };
+
+            if (groupByDepartment && groupedFilteredRecords.length > 0) {
+              return (
+                <div
+                  data-testid="attendance-grouped-by-dept"
+                  className="divide-y divide-slate-200"
+                >
+                  {groupedFilteredRecords.map((group) => (
+                    <div key={group.department.key}>
+                      <div
+                        data-testid={`attendance-dept-section-${group.department.shortCode.toLowerCase()}`}
+                        className="px-3.5 sm:px-4 py-2.5 bg-slate-50/95 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`w-7 h-7 rounded-md border font-mono-tabular text-[10px] font-extrabold flex items-center justify-center shrink-0 ${group.department.colorTokens.codeBgClass}`}
+                          >
+                            {group.department.shortCode}
+                          </span>
+                          <h3 className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">
+                            {group.department.name}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular">
+                          <span className="font-semibold text-slate-700">
+                            Strength: {group.department.strength}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-semibold text-emerald-700">
+                            Present: {group.department.present}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span
+                            className={
+                              group.department.absent > 0
+                                ? 'font-semibold text-amber-700'
+                                : 'text-slate-400'
+                            }
+                          >
+                            Absent: {group.department.absent}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-bold text-slate-900">
+                            {group.department.attendanceRate}%
+                          </span>
+                        </div>
+                      </div>
+                      <ul className="divide-y divide-slate-100">
+                        {group.records.map((rec, idx) => renderAttendanceRow(rec, idx))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              );
+            }
+
+            return (
+              <ul className="divide-y divide-slate-100" data-testid="attendance-participant-list">
+                {filteredRecords.map((rec, index) => renderAttendanceRow(rec, index))}
+              </ul>
+            );
+          })()}
         </section>
       </div>
     </div>

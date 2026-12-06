@@ -379,6 +379,7 @@ export default function App() {
   const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('bulk-email');
   const [bulkEmailScope, setBulkEmailScope] = useState<BulkEmailInitialScope | null>(null);
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
+  const [attendanceInitialDeptFilter, setAttendanceInitialDeptFilter] = useState<string | null>(null);
   const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
 
   // Quick search, Export sheet & Universal File Importer
@@ -7297,6 +7298,24 @@ export default function App() {
                     setToolsSubTab('notes');
                     navigateTab('tools');
                   }}
+                  onOpenDepartmentRecords={(formId, departmentKey) => {
+                    if (formId) setSelectedFormId(formId);
+                    if (departmentKey) {
+                      setExternalRecordFilter({
+                        formId: formId || undefined,
+                        departmentKey,
+                        explanation: `Filtered by department from Dashboard`,
+                      });
+                    } else {
+                      setExternalRecordFilter(null);
+                    }
+                    navigateTab('records');
+                  }}
+                  onOpenDepartmentAttendance={(formId, departmentKey) => {
+                    if (formId) setSelectedFormId(formId);
+                    setAttendanceInitialDeptFilter(departmentKey || null);
+                    navigateTab('attendance');
+                  }}
                 />
               )}
 
@@ -7399,6 +7418,8 @@ export default function App() {
                     isStaffPortal ? () => {} : handleBulkUpdateRecords
                   }
                   onAttendanceMarked={handleAttendanceMarkedAudit}
+                  initialDepartmentFilter={attendanceInitialDeptFilter}
+                  onConsumeInitialDepartmentFilter={() => setAttendanceInitialDeptFilter(null)}
                   onToast={showToast}
                 />
               )}

@@ -665,6 +665,7 @@ export interface AppStateBackup {
 
 export interface ExternalRecordFilter {
   formId?: string;
+  departmentKey?: string | null;
   certificateFilter?: 'All' | CertificateDeliveryStatus;
   statusFilter?: 'All' | RecordStatus;
   search?: string;

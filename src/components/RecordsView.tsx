@@ -85,6 +85,13 @@ import {
   sanitizeDecimalInput,
   type DetectedSubmissionPayment,
 } from '../utils/paymentLedger';
+import { getRecordAttendance } from '../utils/attendanceEngine';
+import {
+  computeDepartmentAnalytics,
+  groupRecordsByDepartment,
+  resolveDepartmentFieldId,
+} from '../utils/departmentAnalytics';
+import { DepartmentBreakdownPanel } from './DepartmentBreakdownPanel';
 
 interface RecordsViewProps {
   forms: DeptForm[];
@@ -146,6 +153,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [search, setSearch] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
+  const [groupByDepartment, setGroupByDepartment] = useState(false);
   const [certFilter, setCertFilter] = useState<'All' | CertificateDeliveryStatus>('All');
   const [paymentFilter, setPaymentFilter] = useState<'All' | PaymentStatus>('All');
   const [duplicatesOnly, setDuplicatesOnly] = useState(false);
@@ -187,10 +196,13 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   const activeForm = forms.find((f) => f.id === selectedFormId) || forms[0] || null;
 
-  // Apply external filter triggered by AI Copilot commands
+  // Apply external filter triggered by AI Copilot or Dashboard department drill-down
   useEffect(() => {
     if (!externalFilter) return;
     if (externalFilter.formId) onSelectForm(externalFilter.formId);
+    if (externalFilter.departmentKey !== undefined) {
+      setDepartmentFilter(externalFilter.departmentKey || null);
+    }
     if (externalFilter.certificateFilter) setCertFilter(externalFilter.certificateFilter);
     if (externalFilter.statusFilter) setStatusFilter(externalFilter.statusFilter);
     if (typeof externalFilter.search === 'string') setSearch(externalFilter.search);
@@ -206,6 +218,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     setSearch('');
     setSemesterFilter('All');
     setStatusFilter('All');
+    setDepartmentFilter(null);
     setCertFilter('All');
     setDuplicatesOnly(false);
     setDetailRecordId(target.id);
@@ -216,6 +229,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     () => (activeForm ? records.filter((r) => r.formId === activeForm.id) : []),
     [activeForm, records]
   );
+
+  const departmentSummary = useMemo(
+    () => computeDepartmentAnalytics(formRecords, activeForm),
+    [formRecords, activeForm]
+  );
+
+  const hasExplicitDeptColumn = useMemo(
+    () => Boolean(resolveDepartmentFieldId(activeForm)),
+    [activeForm]
+  );
+
+  // Reset department filter when switching forms (unless currently carried in externalFilter)
+  useEffect(() => {
+    if (externalFilter?.departmentKey && externalFilter.formId === activeForm?.id) {
+      return;
+    }
+    setDepartmentFilter(null);
+  }, [activeForm?.id]);
 
   const duplicateGroups = useMemo(
     () => (settings.autoDuplicateCheck ? detectDuplicateRecords(formRecords) : []),
@@ -305,6 +336,12 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       sortDir,
     });
     return base.filter((rec) => {
+      if (
+        departmentFilter &&
+        departmentSummary.recordDepartmentMap[rec.id]?.key !== departmentFilter
+      ) {
+        return false;
+      }
       if (certFilter !== 'All' && getEffectiveCertStatus(rec) !== certFilter) {
         return false;
       }
@@ -321,6 +358,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     search,
     semesterFilter,
     statusFilter,
+    departmentFilter,
+    departmentSummary.recordDepartmentMap,
     certFilter,
     paymentFilter,
     duplicatesOnly,
@@ -337,9 +376,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     return visibleRecords.slice(start, start + pageSize);
   }, [visibleRecords, safePage, pageSize]);
 
+  const groupedPaginatedRecords = useMemo(
+    () => (groupByDepartment ? groupRecordsByDepartment(paginatedRecords, activeForm) : []),
+    [groupByDepartment, paginatedRecords, activeForm]
+  );
+
   useEffect(() => {
     setPage(1);
-  }, [activeForm?.id, search, semesterFilter, statusFilter, certFilter, paymentFilter, duplicatesOnly, pageSize]);
+  }, [
+    activeForm?.id,
+    search,
+    semesterFilter,
+    statusFilter,
+    departmentFilter,
+    certFilter,
+    paymentFilter,
+    duplicatesOnly,
+    pageSize,
+  ]);
 
   const handleSaveRecordPayment = (rec: FormRecord, nextPayment: RecordPaymentInfo) => {
     const who = activeForm ? extractParticipantName(rec, activeForm) : rec.id;
@@ -920,7 +974,28 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-nowrap items-center gap-2 w-full xl:w-auto shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-center gap-2 w-full xl:w-auto shrink-0">
+            {departmentSummary.departments.length > 1 && (
+              <select
+                aria-label="Filter by student department"
+                data-testid="records-department-filter"
+                value={departmentFilter ?? 'All'}
+                onChange={(e) =>
+                  setDepartmentFilter(e.target.value === 'All' ? null : e.target.value)
+                }
+                className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700"
+              >
+                <option value="All">
+                  All Depts ({departmentSummary.departments.length})
+                </option>
+                {departmentSummary.departments.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.name} ({d.strength})
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
               aria-label="Filter by semester"
               value={semesterFilter}
@@ -1380,6 +1455,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setDepartmentFilter(null);
                       setCertFilter('All');
                       setPaymentFilter('All');
                       setDuplicatesOnly(false);
@@ -1413,6 +1489,20 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         )}
         </div>
       </section>
+
+      {/* Department-Wise Student & Attendance Highlights (All Departments Unified on One Page) */}
+      {activeForm && formRecords.length > 0 && (
+        <DepartmentBreakdownPanel
+          variant="records"
+          summary={departmentSummary}
+          scopeLabel={activeForm.title}
+          selectedDepartmentKey={departmentFilter}
+          onSelectDepartment={(key) => setDepartmentFilter(key)}
+          groupByDepartment={groupByDepartment}
+          onToggleGroupByDepartment={() => setGroupByDepartment((prev) => !prev)}
+          onToast={(msg, tone) => onToast(msg, tone === 'error' ? 'error' : tone === 'success' ? 'success' : 'info')}
+        />
+      )}
 
       {/* Bulk Action Bar */}
       {selectedIds.length > 0 && (
@@ -1527,296 +1617,385 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             Add First Record
           </button>
         </div>
-      ) : viewMode === 'table' ? (
-        <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
-                  <th className="pl-4 pr-2 py-3 w-10">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all visible records"
-                      checked={selectedIds.length === visibleRecords.length && visibleRecords.length > 0}
-                      onChange={toggleSelectAll}
-                      className="w-4 h-4 accent-[var(--dept-accent)]"
-                    />
-                  </th>
-                  {activeForm.fields.slice(0, 1).map((f) => (
-                    <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
-                      {f.label}
-                    </th>
-                  ))}
-                  <th className="px-2.5 py-3 whitespace-nowrap">Payment &amp; Refund</th>
-                  {activeForm.fields.slice(1).map((f) => (
-                    <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
-                      {f.label}
-                    </th>
-                  ))}
-                  <th className="px-2.5 py-3 whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSortBy('status');
-                        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                      }}
-                      className="hover:text-slate-900"
-                    >
-                      Status
-                    </button>
-                  </th>
-                  <th className="px-2.5 py-3 whitespace-nowrap">Certificate</th>
-                  <th className="sticky right-0 bg-slate-50 pl-3 pr-4 py-3 text-right whitespace-nowrap border-l border-slate-200/80">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs text-slate-800">
-                {paginatedRecords.map((rec) => {
-                  const isDupe = duplicateIdSet.has(rec.id);
-                  const certStatus = getEffectiveCertStatus(rec);
+      ) : viewMode === 'table' ? (() => {
+        const tableColSpan =
+          activeForm.fields.length +
+          (hasExplicitDeptColumn ? 6 : 7); // checkbox + Payment + (Dept?) + Attendance + Status + Cert + Actions
+
+        const renderTableRow = (rec: FormRecord) => {
+          const isDupe = duplicateIdSet.has(rec.id);
+          const certStatus = getEffectiveCertStatus(rec);
+          const deptInfo = departmentSummary.recordDepartmentMap[rec.id];
+          const att = getRecordAttendance(rec);
+          return (
+            <tr
+              key={rec.id}
+              data-testid={`records-table-row-${rec.id}`}
+              className={`group hover:bg-slate-50/90 transition-colors ${
+                isDupe ? 'bg-amber-50/40' : 'bg-white'
+              }`}
+            >
+              <td className={`pl-4 pr-2 ${rowPadClass}`}>
+                <input
+                  type="checkbox"
+                  aria-label={`Select record ${rec.data.fullName || rec.id}`}
+                  checked={selectedIds.includes(rec.id)}
+                  onChange={() => toggleSelectId(rec.id)}
+                  className="w-4 h-4 accent-[var(--brand-primary)]"
+                />
+              </td>
+              {activeForm.fields.slice(0, 1).map((f) => {
+                const rawVal = rec.data[f.id] || '';
+                const val = rawVal || '—';
+                const isMono =
+                  f.id.toLowerCase().includes('reg') ||
+                  f.type === 'number' ||
+                  f.type === 'phone' ||
+                  f.id.toLowerCase().includes('id');
+                return (
+                  <td
+                    key={f.id}
+                    title={val}
+                    className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
+                      isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
+                    }`}
+                  >
+                    <ParticipantFieldValue field={f} value={rawVal} />
+                  </td>
+                );
+              })}
+              {!hasExplicitDeptColumn && (
+                <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                  {deptInfo ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="font-mono-tabular text-[11px] font-bold text-[var(--brand-primary)]">
+                        {deptInfo.shortCode}
+                      </span>
+                      <span className="text-slate-700 font-medium max-w-[140px] truncate" title={deptInfo.name}>
+                        {deptInfo.name}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
+                </td>
+              )}
+              <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                {(() => {
+                  const effPay = getEffectivePayment(rec);
+                  const det = detectedPaymentsById.get(rec.id);
+                  const payCur = det?.currency || activePaymentConfig.currency;
+                  const quickAmt =
+                    det && det.amount > 0 ? det.amount : suggestedFeeAmount;
+                  const hasDetectedUnconfirmed =
+                    effPay.status === 'Unpaid' && Boolean(det?.detected);
+
                   return (
-                    <tr
-                      key={rec.id}
-                      className={`group hover:bg-slate-50/90 transition-colors ${
-                        isDupe ? 'bg-amber-50/40' : 'bg-white'
-                      }`}
-                    >
-                      <td className={`pl-4 pr-2 ${rowPadClass}`}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Select record ${rec.data.fullName || rec.id}`}
-                          checked={selectedIds.includes(rec.id)}
-                          onChange={() => toggleSelectId(rec.id)}
-                          className="w-4 h-4 accent-[var(--brand-primary)]"
-                        />
-                      </td>
-                      {activeForm.fields.slice(0, 1).map((f) => {
-                        const rawVal = rec.data[f.id] || '';
-                        const val = rawVal || '—';
-                        const isMono =
-                          f.id.toLowerCase().includes('reg') ||
-                          f.type === 'number' ||
-                          f.type === 'phone' ||
-                          f.id.toLowerCase().includes('id');
-                        return (
-                          <td
-                            key={f.id}
-                            title={val}
-                            className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
-                              isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
-                            }`}
-                          >
-                            <ParticipantFieldValue field={f} value={rawVal} />
-                          </td>
-                        );
-                      })}
-                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
-                        {(() => {
-                          const effPay = getEffectivePayment(rec);
-                          const det = detectedPaymentsById.get(rec.id);
-                          const payCur = det?.currency || activePaymentConfig.currency;
-                          const quickAmt =
-                            det && det.amount > 0 ? det.amount : suggestedFeeAmount;
-                          const hasDetectedUnconfirmed =
-                            effPay.status === 'Unpaid' && Boolean(det?.detected);
-
-                          return (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={readOnly}
-                                onClick={() =>
-                                  setPaymentModalTarget({
-                                    recordId: rec.id,
-                                    mode: effPay.status === 'Paid' ? 'repay' : 'pay',
-                                  })
-                                }
-                                data-testid={`table-payment-badge-${rec.id}`}
-                                title="Click to edit payment method, receipt, or WhatsApp notice"
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold font-mono-tabular inline-flex items-center gap-1 transition-colors ${
-                                  effPay.status === 'Refunded'
-                                    ? 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
-                                    : effPay.status === 'Paid'
-                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                                      : hasDetectedUnconfirmed
-                                        ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
-                                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
-                                }`}
-                              >
-                                {effPay.status === 'Refunded'
-                                  ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
-                                  : effPay.status === 'Paid'
-                                    ? `Paid · ${formatMoney(effPay.amountPaid, payCur)}`
-                                    : hasDetectedUnconfirmed
-                                      ? det && det.amount > 0
-                                        ? `Detected · ${formatMoney(det.amount, payCur)}`
-                                        : 'Detected Proof'
-                                      : 'Unpaid'}
-                              </button>
-
-                              {!readOnly && effPay.status === 'Unpaid' && (
-                                <button
-                                  type="button"
-                                  data-testid={`table-pay-btn-${rec.id}`}
-                                  onClick={() => handleQuickPayRecord(rec)}
-                                  title={
-                                    quickAmt > 0
-                                      ? `1-Click Confirm Paid (${formatMoney(quickAmt, payCur)}${det?.method ? ` via ${det.method}` : ''})`
-                                      : 'Record payment'
-                                  }
-                                  className="min-h-[28px] px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
-                                >
-                                  <Check className="w-3 h-3 shrink-0" />
-                                  {hasDetectedUnconfirmed
-                                    ? 'Confirm'
-                                    : quickAmt > 0
-                                      ? `Pay ${quickAmt.toLocaleString('en-US')}`
-                                      : 'Pay'}
-                                </button>
-                              )}
-
-                              {!readOnly && effPay.status === 'Paid' && (
-                                <button
-                                  type="button"
-                                  data-testid={`table-repay-btn-${rec.id}`}
-                                  onClick={() => handleQuickRepayRecord(rec)}
-                                  title="1-Click Mark Repaid / Refunded"
-                                  className="min-h-[28px] px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
-                                >
-                                  <ArrowUpRight className="w-3 h-3 shrink-0" />
-                                  Repay
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </td>
-                      {activeForm.fields.slice(1).map((f) => {
-                        const rawVal = rec.data[f.id] || '';
-                        const val = rawVal || '—';
-                        const isMono =
-                          f.id.toLowerCase().includes('reg') ||
-                          f.type === 'number' ||
-                          f.type === 'phone' ||
-                          f.id.toLowerCase().includes('id');
-                        return (
-                          <td
-                            key={f.id}
-                            title={val}
-                            className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
-                              isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
-                            }`}
-                          >
-                            <ParticipantFieldValue field={f} value={rawVal} />
-                          </td>
-                        );
-                      })}
-                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
-                        <span
-                          className={`font-semibold ${
-                            rec.status === 'Verified'
-                              ? 'text-emerald-700'
-                              : rec.status === 'Flagged'
-                                ? 'text-red-600'
-                                : 'text-amber-700'
-                          }`}
-                        >
-                          {rec.status}
-                          {isDupe ? ' · Dup' : ''}
-                        </span>
-                      </td>
-                      <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
-                        <button
-                          type="button"
-                          onClick={() => setCertPreviewRecordId(rec.id)}
-                          className={`text-xs font-semibold hover:underline inline-flex items-center gap-1 transition-colors ${
-                            certStatus === 'Sent'
-                              ? 'text-emerald-700'
-                              : certStatus === 'Failed'
-                                ? 'text-red-600'
-                                : certStatus === 'Pending'
-                                  ? 'text-amber-700'
-                                  : 'text-slate-500'
-                          }`}
-                        >
-                          {certStatus}
-                        </button>
-                      </td>
-                      <td
-                        className={`sticky right-0 pl-3 pr-4 ${rowPadClass} text-right whitespace-nowrap border-l border-slate-100 ${
-                          isDupe ? 'bg-[#FFFBF2] group-hover:bg-slate-50' : 'bg-white group-hover:bg-slate-50'
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() =>
+                          setPaymentModalTarget({
+                            recordId: rec.id,
+                            mode: effPay.status === 'Paid' ? 'repay' : 'pay',
+                          })
+                        }
+                        data-testid={`table-payment-badge-${rec.id}`}
+                        title="Click to edit payment method, receipt, or WhatsApp notice"
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-semibold font-mono-tabular inline-flex items-center gap-1 transition-colors ${
+                          effPay.status === 'Refunded'
+                            ? 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                            : effPay.status === 'Paid'
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                              : hasDetectedUnconfirmed
+                                ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
                         }`}
                       >
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`generate-qr-btn-${rec.id}`}
-                            onClick={() => setQrModalRecordId(rec.id)}
-                            aria-label={`Generate QR Code for ${rec.data.fullName || rec.id}`}
-                            title="Generate Shareable Candidate QR Code"
-                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-sky-900 hover:text-white text-[11px] font-semibold transition-colors"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                            <span>QR</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCertPreviewRecordId(rec.id)}
-                            aria-label={`Certificate for ${rec.data.fullName || rec.id}`}
-                            title="Preview, Download PDF/PNG & Send Certificate"
-                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-slate-700 text-[11px] font-semibold transition-colors"
-                          >
-                            <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
-                            <span>Cert</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDetailRecordId(rec.id)}
-                            aria-label={`View details for ${rec.data.fullName || rec.id}`}
-                            title="Full details, PDF & Email"
-                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] font-semibold transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>View</span>
-                            {rec.attachments && rec.attachments.length > 0 && (
-                              <span className="font-mono-tabular opacity-85">({rec.attachments.length})</span>
-                            )}
-                          </button>
-                          {!readOnly && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => openEditDrawer(rec)}
-                                aria-label={`Edit ${rec.data.fullName || rec.id}`}
-                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTargetIds([rec.id])}
-                                aria-label={`Delete ${rec.data.fullName || rec.id}`}
-                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                        {effPay.status === 'Refunded'
+                          ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
+                          : effPay.status === 'Paid'
+                            ? `Paid · ${formatMoney(effPay.amountPaid, payCur)}`
+                            : hasDetectedUnconfirmed
+                              ? det && det.amount > 0
+                                ? `Detected · ${formatMoney(det.amount, payCur)}`
+                                : 'Detected Proof'
+                              : 'Unpaid'}
+                      </button>
+
+                      {!readOnly && effPay.status === 'Unpaid' && (
+                        <button
+                          type="button"
+                          data-testid={`table-pay-btn-${rec.id}`}
+                          onClick={() => handleQuickPayRecord(rec)}
+                          title={
+                            quickAmt > 0
+                              ? `1-Click Confirm Paid (${formatMoney(quickAmt, payCur)}${det?.method ? ` via ${det.method}` : ''})`
+                              : 'Record payment'
+                          }
+                          className="min-h-[28px] px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
+                        >
+                          <Check className="w-3 h-3 shrink-0" />
+                          {hasDetectedUnconfirmed
+                            ? 'Confirm'
+                            : quickAmt > 0
+                              ? `Pay ${quickAmt.toLocaleString('en-US')}`
+                              : 'Pay'}
+                        </button>
+                      )}
+
+                      {!readOnly && effPay.status === 'Paid' && (
+                        <button
+                          type="button"
+                          data-testid={`table-repay-btn-${rec.id}`}
+                          onClick={() => handleQuickRepayRecord(rec)}
+                          title="1-Click Mark Repaid / Refunded"
+                          className="min-h-[28px] px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
+                        >
+                          <ArrowUpRight className="w-3 h-3 shrink-0" />
+                          Repay
+                        </button>
+                      )}
+                    </div>
                   );
-                })}
-              </tbody>
-            </table>
+                })()}
+              </td>
+              {activeForm.fields.slice(1).map((f) => {
+                const rawVal = rec.data[f.id] || '';
+                const val = rawVal || '—';
+                const isMono =
+                  f.id.toLowerCase().includes('reg') ||
+                  f.type === 'number' ||
+                  f.type === 'phone' ||
+                  f.id.toLowerCase().includes('id');
+                return (
+                  <td
+                    key={f.id}
+                    title={val}
+                    className={`px-2.5 ${rowPadClass} max-w-[165px] truncate ${
+                      isMono ? 'font-mono-tabular text-slate-700' : 'font-medium text-slate-900'
+                    }`}
+                  >
+                    <ParticipantFieldValue field={f} value={rawVal} />
+                  </td>
+                );
+              })}
+              <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                <span
+                  className={`font-semibold ${
+                    att.status === 'Present' ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {att.status}
+                </span>
+              </td>
+              <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                <span
+                  className={`font-semibold ${
+                    rec.status === 'Verified'
+                      ? 'text-emerald-700'
+                      : rec.status === 'Flagged'
+                        ? 'text-red-600'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  {rec.status}
+                  {isDupe ? ' · Dup' : ''}
+                </span>
+              </td>
+              <td className={`px-2.5 ${rowPadClass} whitespace-nowrap`}>
+                <button
+                  type="button"
+                  onClick={() => setCertPreviewRecordId(rec.id)}
+                  className={`text-xs font-semibold hover:underline inline-flex items-center gap-1 transition-colors ${
+                    certStatus === 'Sent'
+                      ? 'text-emerald-700'
+                      : certStatus === 'Failed'
+                        ? 'text-red-600'
+                        : certStatus === 'Pending'
+                          ? 'text-amber-700'
+                          : 'text-slate-500'
+                  }`}
+                >
+                  {certStatus}
+                </button>
+              </td>
+              <td
+                className={`sticky right-0 pl-3 pr-4 ${rowPadClass} text-right whitespace-nowrap border-l border-slate-100 ${
+                  isDupe ? 'bg-[#FFFBF2] group-hover:bg-slate-50' : 'bg-white group-hover:bg-slate-50'
+                }`}
+              >
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid={`generate-qr-btn-${rec.id}`}
+                    onClick={() => setQrModalRecordId(rec.id)}
+                    aria-label={`Generate QR Code for ${rec.data.fullName || rec.id}`}
+                    title="Generate Shareable Candidate QR Code"
+                    className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50/80 hover:bg-[var(--brand-primary)] hover:border-[var(--brand-primary)] text-sky-900 hover:text-white text-[11px] font-semibold transition-colors"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCertPreviewRecordId(rec.id)}
+                    aria-label={`Certificate for ${rec.data.fullName || rec.id}`}
+                    title="Preview, Download PDF/PNG & Send Certificate"
+                    className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-slate-700 text-[11px] font-semibold transition-colors"
+                  >
+                    <Award className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                    <span>Cert</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailRecordId(rec.id)}
+                    aria-label={`View details for ${rec.data.fullName || rec.id}`}
+                    title="Full details, PDF & Email"
+                    className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] font-semibold transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>View</span>
+                    {rec.attachments && rec.attachments.length > 0 && (
+                      <span className="font-mono-tabular opacity-85">({rec.attachments.length})</span>
+                    )}
+                  </button>
+                  {!readOnly && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditDrawer(rec)}
+                        aria-label={`Edit ${rec.data.fullName || rec.id}`}
+                        className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTargetIds([rec.id])}
+                        aria-label={`Delete ${rec.data.fullName || rec.id}`}
+                        className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </td>
+            </tr>
+          );
+        };
+
+        return (
+          <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-600">
+                    <th className="pl-4 pr-2 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible records"
+                        checked={selectedIds.length === visibleRecords.length && visibleRecords.length > 0}
+                        onChange={toggleSelectAll}
+                        className="w-4 h-4 accent-[var(--dept-accent)]"
+                      />
+                    </th>
+                    {activeForm.fields.slice(0, 1).map((f) => (
+                      <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
+                        {f.label}
+                      </th>
+                    ))}
+                    {!hasExplicitDeptColumn && (
+                      <th className="px-2.5 py-3 whitespace-nowrap">Department</th>
+                    )}
+                    <th className="px-2.5 py-3 whitespace-nowrap">Payment &amp; Refund</th>
+                    {activeForm.fields.slice(1).map((f) => (
+                      <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
+                        {f.label}
+                      </th>
+                    ))}
+                    <th className="px-2.5 py-3 whitespace-nowrap">Attendance</th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortBy('status');
+                          setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                        }}
+                        className="hover:text-slate-900"
+                      >
+                        Status
+                      </button>
+                    </th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">Certificate</th>
+                    <th className="sticky right-0 bg-slate-50 pl-3 pr-4 py-3 text-right whitespace-nowrap border-l border-slate-200/80">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs text-slate-800">
+                  {groupByDepartment && groupedPaginatedRecords.length > 0
+                    ? groupedPaginatedRecords.map((group) => (
+                        <React.Fragment key={group.department.key}>
+                          <tr
+                            data-testid={`records-table-dept-group-${group.department.shortCode.toLowerCase()}`}
+                            className="bg-slate-50/95 border-y border-slate-200/90"
+                          >
+                            <td colSpan={tableColSpan} className="px-4 py-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`w-7 h-6 rounded-md border font-mono-tabular text-[10px] font-extrabold flex items-center justify-center shrink-0 ${group.department.colorTokens.codeBgClass}`}
+                                  >
+                                    {group.department.shortCode}
+                                  </span>
+                                  <span className="font-bold text-slate-900">
+                                    {group.department.name}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono-tabular">
+                                  <span className="font-semibold text-slate-700">
+                                    Strength: {group.department.strength}
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">·</span>
+                                  <span className="font-semibold text-emerald-700">
+                                    Present: {group.department.present}
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">·</span>
+                                  <span
+                                    className={
+                                      group.department.absent > 0
+                                        ? 'font-semibold text-amber-700'
+                                        : 'text-slate-400'
+                                    }
+                                  >
+                                    Absent: {group.department.absent}
+                                  </span>
+                                  <span aria-hidden="true" className="text-slate-300">·</span>
+                                  <span className="font-bold text-slate-900">
+                                    {group.department.attendanceRate}% Attendance
+                                  </span>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                          {group.records.map((rec) => renderTableRow(rec))}
+                        </React.Fragment>
+                      ))
+                    : paginatedRecords.map((rec) => renderTableRow(rec))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {paginatedRecords.map((rec) => {
+        );
+      })() : (() => {
+        const renderRecordCard = (rec: FormRecord) => {
             const primary = extractParticipantName(rec, activeForm);
             const isDupe = duplicateIdSet.has(rec.id);
+            const deptInfo = departmentSummary.recordDepartmentMap[rec.id];
+            const att = getRecordAttendance(rec);
 
             const regField = activeForm.fields.find((f) =>
               /\b(reg|registration|roll|student\s*id)\b/i.test(`${f.id} ${f.label}`)
@@ -1885,6 +2064,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                       </h3>
                       <p className="text-xs text-slate-500 font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         <span className="truncate max-w-full">{regValue || submittedShort}</span>
+                        {deptInfo && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="font-sans font-semibold text-[var(--brand-primary)]">
+                              {deptInfo.name}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span
+                          className={
+                            att.status === 'Present'
+                              ? 'text-emerald-700 font-semibold'
+                              : 'text-amber-700 font-semibold'
+                          }
+                        >
+                          {att.status}
+                        </span>
                         <span aria-hidden="true" className="text-slate-300">·</span>
                         <span
                           className={
@@ -2202,9 +2399,63 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 </div>
               </article>
             );
-          })}
-        </div>
-      )}
+        };
+
+        if (groupByDepartment && groupedPaginatedRecords.length > 0) {
+          return (
+            <div data-testid="records-cards-grouped-by-dept" className="space-y-5">
+              {groupedPaginatedRecords.map((group) => (
+                <section key={group.department.key} className="space-y-3">
+                  <div className="rounded-xl bg-white border border-slate-200/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-md border font-mono-tabular text-[10px] font-extrabold flex items-center justify-center shrink-0 ${group.department.colorTokens.codeBgClass}`}
+                      >
+                        {group.department.shortCode}
+                      </span>
+                      <h3 className="text-sm font-bold text-slate-900 truncate">
+                        {group.department.name}
+                      </h3>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-mono-tabular">
+                      <span className="font-semibold text-slate-700">
+                        Strength: {group.department.strength}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="font-semibold text-emerald-700">
+                        Present: {group.department.present}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span
+                        className={
+                          group.department.absent > 0
+                            ? 'font-semibold text-amber-700'
+                            : 'text-slate-400'
+                        }
+                      >
+                        Absent: {group.department.absent}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300">·</span>
+                      <span className="font-bold text-slate-900">
+                        {group.department.attendanceRate}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {group.records.map((rec) => renderRecordCard(rec))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          );
+        }
+
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {paginatedRecords.map((rec) => renderRecordCard(rec))}
+          </div>
+        );
+      })()}
 
       {/* Scalable Pagination Bar */}
       {activeForm && visibleRecords.length > 0 && (

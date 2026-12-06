@@ -29,6 +29,7 @@ import type {
 import { computeDepartmentStats } from '../utils/deptLogic';
 import { buildFormDeletionSummary } from '../utils/formDeletion';
 import { ConfirmDialog } from './ConfirmDialog';
+import { DashboardDepartmentAnalytics } from './DashboardDepartmentAnalytics';
 
 interface HomeViewProps {
   forms: DeptForm[];
@@ -51,6 +52,8 @@ interface HomeViewProps {
   onOpenCertificatesTool: () => void;
   onOpenContactsTool: () => void;
   onOpenNotesTool: () => void;
+  onOpenDepartmentRecords?: (formId: string | null, departmentKey: string | null) => void;
+  onOpenDepartmentAttendance?: (formId: string | null, departmentKey: string | null) => void;
 }
 
 const HomeViewInner: React.FC<HomeViewProps> = ({
@@ -74,6 +77,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   onOpenCertificatesTool,
   onOpenContactsTool,
   onOpenNotesTool,
+  onOpenDepartmentRecords,
+  onOpenDepartmentAttendance,
 }) => {
   const readOnly = role === 'Viewer';
   const [pendingDeleteFormId, setPendingDeleteFormId] = useState<string | null>(null);
@@ -312,6 +317,25 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           </div>
         </button>
       </section>
+
+      {/* Department-Wise Student Strength & Attendance Analytics */}
+      <DashboardDepartmentAnalytics
+        forms={forms}
+        records={records}
+        onOpenDepartmentRecords={
+          onOpenDepartmentRecords ??
+          ((formId) => {
+            if (formId) onSelectFormForRecords(formId);
+            else onNavigate('records');
+          })
+        }
+        onOpenDepartmentAttendance={
+          onOpenDepartmentAttendance ??
+          (() => {
+            onNavigate('attendance');
+          })
+        }
+      />
 
       {/* 2-Column Main Dashboard Body */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">

@@ -23,8 +23,10 @@ export const SystemLoadingScreen: React.FC<SystemLoadingScreenProps> = ({
   const universityName =
     settings?.universityName?.trim() ||
     'University of Engineering and Technology Mardan';
-  const departmentName =
-    settings?.departmentName?.trim() || 'Department of Computer Science';
+  const isNeutralBootOrAuth = mode === 'workspace' || mode === 'auth';
+  const departmentName = isNeutralBootOrAuth
+    ? 'University & Department Operations Suite'
+    : settings?.departmentName?.trim() || 'University Operations Portal';
   const shortName = computeUniversityShortName(
     universityName,
     settings?.universityShortName
@@ -41,7 +43,7 @@ export const SystemLoadingScreen: React.FC<SystemLoadingScreenProps> = ({
         ? 'Official Verification Portal'
         : mode === 'query'
           ? 'Student Query & Support Desk'
-          : `${shortName} Operations Suite`;
+          : `${shortName} Central Portal`;
 
   const creditContext =
     mode === 'public-form' || mode === 'query'

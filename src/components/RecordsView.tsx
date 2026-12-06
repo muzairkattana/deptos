@@ -983,7 +983,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 onChange={(e) =>
                   setDepartmentFilter(e.target.value === 'All' ? null : e.target.value)
                 }
-                className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700"
+                className="w-full sm:w-auto max-w-full sm:max-w-[220px] min-w-0 min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 truncate"
               >
                 <option value="All">
                   All Depts ({departmentSummary.departments.length})

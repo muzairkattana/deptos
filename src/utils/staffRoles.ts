@@ -15,6 +15,10 @@ import {
   getRecordAttendance,
 } from './attendanceEngine';
 import { extractParticipantName, getRecordVerificationCode } from './deptLogic';
+import {
+  extractRecordDepartment,
+  UNSPECIFIED_DEPARTMENT_KEY,
+} from './departmentAnalytics';
 
 export interface StaffRoleDefinition {
   id: StaffRoleId;
@@ -181,12 +185,11 @@ export function projectMinimalAttendanceStudent(
     form,
     /semester|sem\b|batch|session|term|class|year/i
   );
+  const resolvedDept = extractRecordDepartment(record, form);
   const department =
-    findFieldValueByKeywords(
-      record,
-      form,
-      /department|dept\b|program|degree|faculty|discipline|major/i
-    ) || defaultDepartment;
+    resolvedDept.key !== UNSPECIFIED_DEPARTMENT_KEY
+      ? resolvedDept.name
+      : defaultDepartment;
   const att = getRecordAttendance(record);
 
   return {

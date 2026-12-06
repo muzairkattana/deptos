@@ -514,7 +514,7 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  totalOnlineDevices > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  totalOnlineDevices > 0 ? 'bg-emerald-500' : 'bg-slate-400'
                 }`}
               />
               {totalOnlineDevices === 1
@@ -752,7 +752,7 @@ export const StaffAccessManager: React.FC<StaffAccessManagerProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
                           Logged-In Devices ({acctDevices.length})
                         </p>
                         {onRevokeAllDevices && acctDevices.length > 0 && (

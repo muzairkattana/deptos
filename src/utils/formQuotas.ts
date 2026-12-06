@@ -164,6 +164,13 @@ export function resolveQuotaFieldIds(
     const deptMatch = fields.find((f) => {
       const id = f.id.toLowerCase();
       const label = f.label.toLowerCase();
+      const combined = `${id} ${label}`;
+      if (/\b(cnic|nic|national\s*id|phone|mobile|whatsapp|email|roll|reg\.?\s*no|registration|student\s*id|father|guardian)\b/i.test(combined)) {
+        return false;
+      }
+      if (/\b(university|institution|campus|college)\b/i.test(combined) && !/\b(department|dept\.?)\b/i.test(combined)) {
+        return false;
+      }
       return (
         id === 'f_dept' ||
         id === 'f_department' ||

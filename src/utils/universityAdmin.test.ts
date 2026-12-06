@@ -18,7 +18,9 @@ import {
   isValidDepartmentEmail,
   makeWorkspaceScopedDocId,
   normalizeDepartmentEmail,
+  PRIMARY_DEPARTMENT_ID,
   PRIMARY_DEPT_WORKSPACE_ID,
+  removeDepartmentFromRegistry,
   UNIVERSITY_LEVEL_PORTAL_ID,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   verifyDepartmentPassword,
@@ -118,21 +120,52 @@ test('universityAdmin builds short codes, ref prefixes, and cross-department ana
   assert.ok(buildDepartmentRefPrefix('UETM', 'SE').startsWith('UETM-SE/'));
 
   const registry = createDefaultUniversityRegistry(DEFAULT_SETTINGS);
+  assert.equal(registry.departments.length, 0);
+
+  const now = '2026-06-01T10:00:00.000Z';
   const departments = [
-    { ...registry.departments[0], email: 'cs@uetm.edu.pk', passwordHash: 'abc', active: true },
     {
-      ...registry.departments[0],
+      id: PRIMARY_DEPARTMENT_ID,
+      workspaceId: PRIMARY_DEPT_WORKSPACE_ID,
+      departmentName: 'Department of Computer Science',
+      shortCode: 'CS',
+      refPrefix: 'UETM-CS/2026',
+      hodName: 'Dr. Ali',
+      coordinatorName: 'Engr. Sara',
+      email: 'cs@uetm.edu.pk',
+      passwordHash: 'abc',
+      passwordSalt: 'salt1',
+      credentialVersion: 1,
+      active: true,
+      logoDataUrl: '',
+      allowCustomDepartmentLogo: true,
+      isPrimary: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
       id: 'dept-se',
       workspaceId: 'ws-dept-se',
       departmentName: 'Department of Software Engineering',
+      shortCode: 'SE',
+      refPrefix: 'UETM-SE/2026',
+      hodName: 'Dr. Usman',
+      coordinatorName: 'Engr. Bilal',
       email: 'se@uetm.edu.pk',
       passwordHash: 'def',
+      passwordSalt: 'salt2',
+      credentialVersion: 1,
       active: false,
+      logoDataUrl: '',
+      allowCustomDepartmentLogo: true,
+      isPrimary: false,
+      createdAt: now,
+      updatedAt: now,
     },
   ];
   const analytics = computeUniversityAnalytics(departments, {
-    [registry.departments[0].workspaceId]: {
-      workspaceId: registry.departments[0].workspaceId,
+    [PRIMARY_DEPT_WORKSPACE_ID]: {
+      workspaceId: PRIMARY_DEPT_WORKSPACE_ID,
       formsCount: 4,
       activeFormsCount: 3,
       recordsCount: 120,
@@ -156,6 +189,26 @@ test('universityAdmin builds short codes, ref prefixes, and cross-department ana
   assert.equal(analytics.totalForms, 6);
   assert.equal(analytics.totalRecords, 165);
   assert.equal(analytics.totalVerifiedRecords, 125);
+
+  // Removing a legacy isPrimary=true department (including Computer Science) must succeed cleanly
+  const seededRegistry = { ...registry, departments };
+  const afterRemoveCs = removeDepartmentFromRegistry(
+    seededRegistry,
+    PRIMARY_DEPARTMENT_ID,
+    '2026-06-02T12:00:00.000Z'
+  );
+  assert.equal(afterRemoveCs.removed?.id, PRIMARY_DEPARTMENT_ID);
+  assert.equal(afterRemoveCs.nextRegistry.departments.length, 1);
+  assert.equal(afterRemoveCs.nextRegistry.departments[0].id, 'dept-se');
+
+  // Removing the final remaining department leaves an empty departments array
+  const afterRemoveAll = removeDepartmentFromRegistry(
+    afterRemoveCs.nextRegistry,
+    'dept-se',
+    '2026-06-02T12:05:00.000Z'
+  );
+  assert.equal(afterRemoveAll.removed?.id, 'dept-se');
+  assert.equal(afterRemoveAll.nextRegistry.departments.length, 0);
 });
 
 test('universityAdmin isolates forms, records, contacts, notes, and config IDs strictly per portal workspace', () => {

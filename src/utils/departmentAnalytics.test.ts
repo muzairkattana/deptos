@@ -85,13 +85,32 @@ test('normalizeDepartmentLabel merges common academic aliases and strips boilerp
   assert.deepEqual(normalizeDepartmentLabel('Department of Biomedical Engineering'), {
     key: 'biomedical engineering',
     name: 'Biomedical Engineering',
-    shortCode: 'BE',
+    shortCode: 'BME',
+  });
+  assert.deepEqual(normalizeDepartmentLabel('BS Computer Science (6th Semester)'), {
+    key: 'computer science',
+    name: 'Computer Science',
+    shortCode: 'CS',
   });
   assert.equal(normalizeDepartmentLabel('N/A'), null);
   assert.equal(normalizeDepartmentLabel('   '), null);
 });
 
-test('inferDepartmentFromRegNo recognizes prefix, middle-token, and compact university roll numbers', () => {
+test('normalizeDepartmentLabel strictly rejects CNIC numbers, phone numbers, emails, numeric IDs, and personal names', () => {
+  assert.equal(normalizeDepartmentLabel('16101-2345678-9'), null);
+  assert.equal(normalizeDepartmentLabel('1610123456789'), null);
+  assert.equal(normalizeDepartmentLabel('0343-3885835'), null);
+  assert.equal(normalizeDepartmentLabel('+92 343 3885835'), null);
+  assert.equal(normalizeDepartmentLabel('uzair.khan@uetm.edu.pk'), null);
+  assert.equal(normalizeDepartmentLabel('2026-042'), null);
+  assert.equal(normalizeDepartmentLabel('6th Semester'), null);
+  assert.equal(normalizeDepartmentLabel('Muhammad Uzair Khan'), null);
+  assert.equal(normalizeDepartmentLabel('Syed Bilal Shah'), null);
+  assert.equal(normalizeDepartmentLabel('Ayesha Bibi'), null);
+  assert.equal(normalizeDepartmentLabel('Dr. Ahmed Ali'), null);
+});
+
+test('inferDepartmentFromRegNo recognizes prefix, middle-token, and compact university roll numbers while rejecting CNICs', () => {
   assert.equal(inferDepartmentFromRegNo('CS-2026-042')?.name, 'Computer Science');
   assert.equal(inferDepartmentFromRegNo('SE-2026-011')?.name, 'Software Engineering');
   assert.equal(inferDepartmentFromRegNo('FA22-BEE-088')?.name, 'Electrical Engineering');
@@ -100,27 +119,48 @@ test('inferDepartmentFromRegNo recognizes prefix, middle-token, and compact univ
   assert.equal(inferDepartmentFromRegNo('22MDTEL019')?.name, 'Telecommunication Engineering');
   assert.equal(inferDepartmentFromRegNo('23MDCS041')?.name, 'Computer Science');
   assert.equal(inferDepartmentFromRegNo('99912345'), null);
+  assert.equal(inferDepartmentFromRegNo('16101-2345678-9'), null);
 });
 
-test('extractRecordDepartment prioritizes explicit form field, then data key, then Reg No fallback, then Unspecified', () => {
+test('extractRecordDepartment prioritizes explicit form field, rejects CNIC/name collisions, then falls back cleanly', () => {
   const formWithDept = makeForm();
   const r1 = makeRecord('r1', { fullName: 'Ayesha', regNo: 'EE-2026-01', department: 'BSCS' });
   const d1 = extractRecordDepartment(r1, formWithDept);
   assert.equal(d1.name, 'Computer Science');
   assert.equal(d1.source, 'field');
 
+  // If a student mistakenly enters their CNIC or full name in the department field, fall back to Reg No or Unspecified
+  const rCnicInDept = makeRecord('r-cnic', {
+    fullName: 'Muhammad Uzair',
+    regNo: '22MDCS041',
+    department: '16101-2345678-9',
+  });
+  const dCnic = extractRecordDepartment(rCnicInDept, formWithDept);
+  assert.equal(dCnic.name, 'Computer Science');
+  assert.equal(dCnic.source, 'reg-no');
+
+  const rNameInDept = makeRecord('r-name', {
+    fullName: 'Zainab Tariq',
+    regNo: '99881',
+    department: 'Zainab Tariq',
+  });
+  const dName = extractRecordDepartment(rNameInDept, formWithDept);
+  assert.equal(dName.key, UNSPECIFIED_DEPARTMENT_KEY);
+  assert.equal(dName.source, 'unspecified');
+
   const formNoDept = makeForm({
     fields: [
       { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+      { id: 'cnic', label: 'CNIC Number', type: 'text', required: true },
       { id: 'regNo', label: 'Registration No', type: 'text', required: true },
     ],
   });
-  const r2 = makeRecord('r2', { fullName: 'Hamza', regNo: '22MDSWE055' });
+  const r2 = makeRecord('r2', { fullName: 'Hamza', cnic: '16101-1234567-1', regNo: '22MDSWE055' });
   const d2 = extractRecordDepartment(r2, formNoDept);
   assert.equal(d2.name, 'Software Engineering');
   assert.equal(d2.source, 'reg-no');
 
-  const r3 = makeRecord('r3', { fullName: 'Guest Student', regNo: '90012' });
+  const r3 = makeRecord('r3', { fullName: 'Guest Student', cnic: '16101-1234567-1', regNo: '90012' });
   const d3 = extractRecordDepartment(r3, formNoDept);
   assert.equal(d3.key, UNSPECIFIED_DEPARTMENT_KEY);
   assert.equal(d3.source, 'unspecified');

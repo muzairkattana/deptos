@@ -99,6 +99,45 @@ test('projectMinimalAttendanceStudent returns ONLY Name, RegNo, Semester, Depart
   assert.equal(serialized.includes('waiver'), false);
 });
 
+test('projectMinimalAttendanceStudent rejects CNIC or numeric IDs inside department fields and falls back cleanly', () => {
+  // Case 1: CNIC in department field, but roll no carries CS code -> rejects CNIC and infers Computer Science
+  const cnicWithCsReg: FormRecord = {
+    ...SAMPLE_RECORD,
+    id: 'rec-cnic-dept-cs',
+    data: {
+      ...SAMPLE_RECORD.data,
+      f_dept: '16101-9876543-1',
+    },
+  };
+  const inferred = projectMinimalAttendanceStudent(
+    cnicWithCsReg,
+    SAMPLE_FORM,
+    'Fallback Department',
+    'CS'
+  );
+  assert.equal(inferred.department, 'Computer Science');
+  assert.equal(JSON.stringify(inferred).includes('16101-9876543-1'), false);
+
+  // Case 2: CNIC in department field and generic numeric regNo -> rejects CNIC and uses fallback department
+  const cnicGenericReg: FormRecord = {
+    ...SAMPLE_RECORD,
+    id: 'rec-cnic-dept-generic',
+    data: {
+      ...SAMPLE_RECORD.data,
+      f_reg: 'REG-2026-9901',
+      f_dept: '16101-9876543-1',
+    },
+  };
+  const minimal = projectMinimalAttendanceStudent(
+    cnicGenericReg,
+    SAMPLE_FORM,
+    'Fallback Department',
+    'CS'
+  );
+  assert.equal(minimal.department, 'Fallback Department');
+  assert.equal(JSON.stringify(minimal).includes('16101-9876543-1'), false);
+});
+
 test('sanitizeRecordForAttendanceRole strips email, phone, payment, notes, and attachments', () => {
   const stripped = sanitizeRecordForAttendanceRole(SAMPLE_RECORD, SAMPLE_FORM, 'CS Dept', 'CS');
   assert.equal(stripped.payment, undefined);

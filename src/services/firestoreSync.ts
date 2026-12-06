@@ -2745,7 +2745,6 @@ export function subscribeToUniversityRegistry(
       const departments = Array.isArray(s.departments)
         ? (s.departments as DepartmentPortalAccount[])
         : [];
-      if (departments.length === 0) return;
       onRegistry({
         universityBranding: {
           universityName: String(uniRaw.universityName || ''),

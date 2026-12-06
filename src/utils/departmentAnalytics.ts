@@ -281,10 +281,164 @@ const CANONICAL_DEPARTMENTS: CanonicalDepartmentDef[] = [
     regCodes: ['CHEM', 'CHM'],
   },
   {
+    key: 'chemical engineering',
+    name: 'Chemical Engineering',
+    shortCode: 'CHE',
+    aliases: [
+      'che',
+      'ch e',
+      'bche',
+      'bsche',
+      'chemical engineering',
+      'chemical eng',
+      'chemical engg',
+    ],
+    regCodes: ['CHE', 'BCHE', 'CHM'],
+  },
+  {
+    key: 'industrial engineering',
+    name: 'Industrial Engineering',
+    shortCode: 'IE',
+    aliases: [
+      'ie',
+      'bie',
+      'bsie',
+      'industrial engineering',
+      'industrial eng',
+      'industrial engg',
+      'industrial and manufacturing engineering',
+    ],
+    regCodes: ['IE', 'BIE', 'IME'],
+  },
+  {
+    key: 'mechatronics engineering',
+    name: 'Mechatronics Engineering',
+    shortCode: 'MTR',
+    aliases: [
+      'mtr',
+      'mte',
+      'mechatronics',
+      'mechatronics engineering',
+      'robotics and mechatronics',
+    ],
+    regCodes: ['MTR', 'MTE', 'BMTE'],
+  },
+  {
+    key: 'biomedical engineering',
+    name: 'Biomedical Engineering',
+    shortCode: 'BME',
+    aliases: [
+      'bme',
+      'bm',
+      'biomedical',
+      'biomedical engineering',
+      'bio medical engineering',
+    ],
+    regCodes: ['BMD', 'BMED'],
+  },
+  {
+    key: 'mining engineering',
+    name: 'Mining Engineering',
+    shortCode: 'MIN',
+    aliases: ['min', 'mining', 'mining engineering'],
+    regCodes: ['MIN', 'MNE'],
+  },
+  {
+    key: 'petroleum engineering',
+    name: 'Petroleum Engineering',
+    shortCode: 'PET',
+    aliases: ['pet', 'petroleum', 'petroleum engineering', 'petroleum and gas engineering'],
+    regCodes: ['PET', 'PGE'],
+  },
+  {
+    key: 'economics',
+    name: 'Economics',
+    shortCode: 'ECON',
+    aliases: ['econ', 'eco', 'bs economics', 'economics'],
+    regCodes: ['ECON', 'ECO'],
+  },
+  {
+    key: 'law',
+    name: 'Law',
+    shortCode: 'LAW',
+    aliases: ['law', 'llb', 'llm', 'shariah and law'],
+    regCodes: ['LAW', 'LLB'],
+  },
+  {
+    key: 'pharmacy',
+    name: 'Pharmacy',
+    shortCode: 'PHRM',
+    aliases: ['pharmacy', 'pharm d', 'pharm-d', 'pharmd', 'doctor of pharmacy'],
+    regCodes: ['PHRM', 'PHD'],
+  },
+  {
+    key: 'psychology',
+    name: 'Psychology',
+    shortCode: 'PSY',
+    aliases: ['psy', 'psych', 'psychology', 'applied psychology', 'clinical psychology'],
+    regCodes: ['PSY'],
+  },
+  {
+    key: 'biotechnology',
+    name: 'Biotechnology',
+    shortCode: 'BT',
+    aliases: ['bt', 'biotech', 'biotechnology', 'bio technology'],
+    regCodes: ['BT', 'BIO'],
+  },
+  {
+    key: 'microbiology',
+    name: 'Microbiology',
+    shortCode: 'MB',
+    aliases: ['mb', 'microbiology', 'micro biology'],
+    regCodes: ['MB', 'MCB'],
+  },
+  {
+    key: 'education',
+    name: 'Education',
+    shortCode: 'EDU',
+    aliases: ['edu', 'bed', 'b ed', 'education'],
+    regCodes: ['EDU', 'BED'],
+  },
+  {
+    key: 'statistics',
+    name: 'Statistics',
+    shortCode: 'STAT',
+    aliases: ['stat', 'stats', 'statistics'],
+    regCodes: ['STAT'],
+  },
+  {
+    key: 'islamic studies',
+    name: 'Islamic Studies',
+    shortCode: 'ISL',
+    aliases: ['isl', 'islamiat', 'islamic studies', 'islamic theology'],
+    regCodes: ['ISL'],
+  },
+  {
+    key: 'botany',
+    name: 'Botany',
+    shortCode: 'BOT',
+    aliases: ['bot', 'botany'],
+    regCodes: ['BOT'],
+  },
+  {
+    key: 'zoology',
+    name: 'Zoology',
+    shortCode: 'ZOO',
+    aliases: ['zoo', 'zoology'],
+    regCodes: ['ZOO'],
+  },
+  {
+    key: 'commerce',
+    name: 'Commerce',
+    shortCode: 'COM',
+    aliases: ['com', 'bcom', 'b com', 'commerce', 'accounting and finance', 'accounting & finance'],
+    regCodes: ['COM', 'ACF'],
+  },
+  {
     key: 'architecture',
     name: 'Architecture',
     shortCode: 'ARCH',
-    aliases: ['arch', 'b arch', 'architecture'],
+    aliases: ['arch', 'b arch', 'architecture', 'architectural engineering'],
     regCodes: ['ARCH', 'ARC'],
   },
 ];
@@ -298,7 +452,9 @@ for (const def of CANONICAL_DEPARTMENTS) {
     ALIAS_LOOKUP.set(alias.toLowerCase(), def);
   }
   for (const code of def.regCodes) {
-    REGCODE_LOOKUP.set(code.toUpperCase(), def);
+    if (!REGCODE_LOOKUP.has(code.toUpperCase())) {
+      REGCODE_LOOKUP.set(code.toUpperCase(), def);
+    }
   }
 }
 
@@ -399,7 +555,7 @@ function toCleanTitleCase(input: string): string {
     .split(/\s+/)
     .filter(Boolean)
     .map((word, idx) => {
-      if (/^[A-Z0-9]{2,5}$/.test(word)) return word;
+      if (/^[A-Z]{2,5}$/.test(word)) return word;
       const lower = word.toLowerCase();
       if (idx > 0 && minorWords.has(lower)) return lower;
       return lower.charAt(0).toUpperCase() + lower.slice(1);
@@ -410,7 +566,7 @@ function toCleanTitleCase(input: string): string {
 function buildShortCode(name: string): string {
   const stopWords = new Set(['of', 'and', 'in', 'for', 'the', 'department', 'dept', 'bs', 'ms', 'bsc']);
   const words = name
-    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .replace(/[^a-zA-Z\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w && !stopWords.has(w.toLowerCase()));
 
@@ -425,39 +581,199 @@ function buildShortCode(name: string): string {
     .toUpperCase();
 }
 
+const CNIC_PATTERN = /\b\d{5}[-\s]?\d{7}[-\s]?\d\b/;
+const LONG_DIGIT_RUN_PATTERN = /\b\d{6,}\b/;
+const PHONE_PATTERN = /(?:\+?\d{1,3}[-\s]?)?\(?\d{3,4}\)?[-\s]?\d{6,8}\b/;
+const EMAIL_OR_URL_PATTERN = /@|https?:\/\/|\bwww\./i;
+
+const NON_DEPARTMENT_VALUES = new Set([
+  'na',
+  'n/a',
+  'none',
+  'nil',
+  'null',
+  'unknown',
+  'other',
+  'others',
+  'yes',
+  'no',
+  'true',
+  'false',
+  'male',
+  'female',
+  'student',
+  'students',
+  'participant',
+  'faculty',
+  'staff',
+  'teacher',
+  'morning',
+  'evening',
+  'regular',
+  'self',
+  'self finance',
+  'open merit',
+  'paid',
+  'unpaid',
+  'pending',
+  'verified',
+  'flagged',
+  'present',
+  'absent',
+  'pass',
+  'fail',
+  'test',
+  'abc',
+  'xyz',
+  'first',
+  'second',
+  'third',
+  'fourth',
+  'fifth',
+  'sixth',
+  'seventh',
+  'eighth',
+  'semester',
+  'section',
+  'batch',
+  'freshman',
+  'sophomore',
+  'junior',
+  'senior',
+]);
+
 /**
- * Strips boilerplate prefixes like "Department of ..." or "Dept. of ..."
- * and resolves canonical aliases (e.g., "BSCS", "CS", "Dept of CS" -> "Computer Science").
+ * Academic / departmental keywords that confirm a free-text phrase is genuinely a department
+ * even if it is not yet in CANONICAL_DEPARTMENTS.
  */
-export function normalizeDepartmentLabel(rawValue: string): {
+const ACADEMIC_DEPARTMENT_HINT_REGEX =
+  /\b(engineering|engg\.?|science|sciences|technology|tech|computing|computer|software|electrical|electronics|telecom|telecommunication|telecommunications|artificial|intelligence|cyber|security|data|civil|mechanical|chemical|industrial|mechatronics|robotics|biomedical|mining|petroleum|aerospace|architecture|architectural|mathematics|math|physics|chemistry|biology|biotechnology|microbiology|botany|zoology|statistics|english|urdu|arabic|islamic|economics|commerce|business|management|administration|accounting|finance|marketing|law|pharmacy|medicine|medical|nursing|dental|agriculture|forestry|geology|geography|environmental|psychology|sociology|education|politics|political|international|relations|media|journalism|communication|arts|design|textile|metallurgy|materials|energy|power|systems|information|networks)\b/i;
+
+/**
+ * Common personal name prefixes, honorifics, patronymics, and surnames that indicate
+ * someone entered a person's name instead of a department (when no academic keyword is present).
+ */
+const PERSON_NAME_INDICATOR_REGEX =
+  /^(mr\.?|mrs\.?|ms\.?|miss|dr\.?|prof\.?|engr\.?|muhammad|mohammad|mohammed|muhammed|md\.?|syed|syeda|mian|malik|hafiz|qari|raja|sardar|chaudhry|ch\.?|sheikh|shaikh|s\/o|d\/o|w\/o)\b|\b(s\/o|d\/o|w\/o|son of|daughter of|wife of|bibi|begum)\b/i;
+
+const NON_DEPARTMENT_FIELD_REGEX =
+  /\b(cnic|nic|national\s*id|b[\s-]?form|passport|phone|mobile|whatsapp|cell|contact|email|e-mail|father|guardian|mother|roll|reg\.?\s*no|registration|student\s*id|emp\s*id|fee|amount|trx|transaction|receipt|tid|address|city|district|province|dob|birth|age|gender|sex|semester|section|batch|cgpa|gpa|cnic\s*no)\b/i;
+
+const PERSON_NAME_FIELD_REGEX =
+  /\b(full\s*name|student\s*name|participant\s*name|candidate\s*name|applicant\s*name|father\s*name|guardian\s*name|first\s*name|last\s*name)\b|^name$/i;
+
+function isNonDepartmentFieldSignature(id: string, label: string): boolean {
+  const combined = `${id} ${label}`.toLowerCase().trim();
+  const hasExplicitDeptWord =
+    /\b(department|dept\.?|discipline|program|programme|faculty|branch|major)\b/i.test(combined);
+  if (NON_DEPARTMENT_FIELD_REGEX.test(combined)) {
+    return true;
+  }
+  if (!hasExplicitDeptWord && PERSON_NAME_FIELD_REGEX.test(combined)) {
+    return true;
+  }
+  if (
+    /\b(university|institution|institute|campus|college)\b/i.test(combined) &&
+    !/\b(department|dept\.?)\b/i.test(combined)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Looks up whether any clean alphabetic substring/token inside a messy text value
+ * matches a canonical department (e.g., "BS Computer Science - 6th Semester" -> Computer Science).
+ */
+function matchCanonicalDepartmentText(text: string): CanonicalDepartmentDef | null {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[._/\\|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return null;
+
+  const compact = normalized.replace(/[\s-]+/g, '');
+  const exact = ALIAS_LOOKUP.get(normalized) || ALIAS_LOOKUP.get(compact);
+  if (exact) return exact;
+
+  // Check degree-prefix stripped form (e.g. "B.Sc. Software Engineering", "BS-AI", "MS CS")
+  const withoutDegree = normalized
+    .replace(/^(b\.?\s*s\.?\s*c?\.?|b\.?\s*e\.?|m\.?\s*s\.?\s*c?\.?|m\.?\s*e\.?|ph\.?\s*d\.?|bsc|bs|be|ms|msc|ba|ma|associate|diploma)\s*(in\s+|of\s+|-\s*)?/i, '')
+    .trim();
+  if (withoutDegree && withoutDegree !== normalized) {
+    const degCompact = withoutDegree.replace(/[\s-]+/g, '');
+    const match = ALIAS_LOOKUP.get(withoutDegree) || ALIAS_LOOKUP.get(degCompact);
+    if (match) return match;
+  }
+
+  // Match multi-word canonical department names contained cleanly inside a descriptive phrase
+  // (e.g., "Computer Science Morning", "Electrical Engineering Power")
+  const sortedDefs = [...CANONICAL_DEPARTMENTS].sort((a, b) => b.key.length - a.key.length);
+  for (const def of sortedDefs) {
+    if (def.key.length >= 6) {
+      const escaped = def.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(normalized)) {
+        return def;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a department label strictly from alphabetic department words.
+ * Rejects CNIC numbers, phone numbers, emails, URLs, pure/mixed numeric IDs,
+ * status words, and (for free-text inputs) personal-name patterns.
+ */
+export function normalizeDepartmentLabel(
+  rawValue: string,
+  options?: { allowUnrecognizedFreeText?: boolean }
+): {
   key: string;
   name: string;
   shortCode: string;
 } | null {
-  const cleaned = String(rawValue || '')
+  const original = String(rawValue || '')
     .trim()
     .replace(/\s+/g, ' ')
     .replace(/^[,.;:\-_/]+|[,.;:\-_/]+$/g, '');
 
-  if (!cleaned || /^(-+|n\/a|na|none|nil|null|unknown)$/i.test(cleaned)) {
+  if (!original) return null;
+
+  // 1. Immediately reject CNICs, phone numbers, emails, URLs, and long numeric strings
+  if (
+    CNIC_PATTERN.test(original) ||
+    LONG_DIGIT_RUN_PATTERN.test(original) ||
+    PHONE_PATTERN.test(original) ||
+    EMAIL_OR_URL_PATTERN.test(original)
+  ) {
     return null;
   }
 
-  const stripped = cleaned
-    .replace(/^(department|dept\.?|faculty|school|discipline)\s+(of\s+)?/i, '')
-    .replace(/\s+department$/i, '')
-    .replace(/\s*\([^)]*\)\s*/g, ' ')
+  // Strip parenthetical qualifiers like "(Morning)", "(Evening)", "(6th)", "(2024)"
+  // and trailing semester / batch / section qualifiers while keeping alphabetic department words.
+  let cleaned = original
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(\d{1,2}(st|nd|rd|th)?\s*(semester|sem\.?|year)|semester\s*\d+|sem\.?\s*\d+|section\s*[a-z0-9]+|batch\s*\d{2,4}|session\s*\d{2,4}([-/]\d{2,4})?|\b20\d{2}\b)\b/gi, ' ')
+    .replace(/^(department|dept\.?|faculty|school|discipline|program|programme)\s+(of\s+)?/i, '')
+    .replace(/\s+(department|dept\.?)$/i, '')
+    .replace(/\s*[-–—|:]+\s*$/g, '')
+    .replace(/^\s*[-–—|:]+\s*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  const lookupBase = (stripped || cleaned).toLowerCase().replace(/[._]/g, ' ').replace(/\s+/g, ' ').trim();
-  const compactLookup = lookupBase.replace(/[\s-]+/g, '');
+  if (!cleaned) return null;
 
+  const lowerCleaned = cleaned.toLowerCase();
+  if (NON_DEPARTMENT_VALUES.has(lowerCleaned) || NON_DEPARTMENT_VALUES.has(original.toLowerCase())) {
+    return null;
+  }
+
+  // 2. Check canonical academic department dictionary first (handles CS, BSCS, SWE, AI, EE, TE, etc.)
   const canonical =
-    ALIAS_LOOKUP.get(lookupBase) ||
-    ALIAS_LOOKUP.get(compactLookup) ||
-    ALIAS_LOOKUP.get(cleaned.toLowerCase());
-
+    matchCanonicalDepartmentText(cleaned) || matchCanonicalDepartmentText(original);
   if (canonical) {
     return {
       key: canonical.key,
@@ -466,7 +782,41 @@ export function normalizeDepartmentLabel(rawValue: string): {
     };
   }
 
-  const displayName = toCleanTitleCase(stripped || cleaned);
+  // 3. Enforce strictly alphabetic words for any custom / non-canonical department label:
+  //    - No digits allowed in department names (prevents roll numbers, CNICs, dates, fees, IDs)
+  //    - Only alphabetic words and clean connectors (&, /, -, .)
+  if (/\d/.test(cleaned)) {
+    return null;
+  }
+  if (!/^[A-Za-z][A-Za-z\s&/.\-']*$/.test(cleaned)) {
+    return null;
+  }
+
+  const alphaOnly = cleaned.replace(/[^A-Za-z]/g, '');
+  if (alphaOnly.length < 2 || cleaned.length > 72) {
+    return null;
+  }
+
+  // Single-letter or uninformative 2-letter non-canonical tokens are noise
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 1 && alphaOnly.length <= 2) {
+    return null;
+  }
+  if (words.length > 6) {
+    return null;
+  }
+
+  // 4. Reject obvious personal names unless an explicit academic/department keyword is present
+  //    or the value comes from a structured dropdown/radio option (allowUnrecognizedFreeText === true).
+  const hasAcademicHint = ACADEMIC_DEPARTMENT_HINT_REGEX.test(cleaned);
+  if (!hasAcademicHint && PERSON_NAME_INDICATOR_REGEX.test(cleaned)) {
+    return null;
+  }
+  if (options?.allowUnrecognizedFreeText === false && !hasAcademicHint) {
+    return null;
+  }
+
+  const displayName = toCleanTitleCase(cleaned);
   const key = displayName.toLowerCase();
   return {
     key,
@@ -480,6 +830,7 @@ export function normalizeDepartmentLabel(rawValue: string): {
  * - Prefix: CS-2026-042, SE-2025-104, EE-2026-011, AI-2026-005
  * - Middle token: 2026-CS-042, FA22-BCS-042, SP23-BSE-019, 22-EE-055
  * - Compact campus code: 22MDSWE104, 22MDCS041, 23MDAI008, 22MDTEL019
+ * Strictly rejects CNICs, phone numbers, emails, and purely numeric strings.
  */
 export function inferDepartmentFromRegNo(regNo: string): {
   key: string;
@@ -488,6 +839,16 @@ export function inferDepartmentFromRegNo(regNo: string): {
 } | null {
   const raw = String(regNo || '').trim().toUpperCase();
   if (!raw) return null;
+
+  // Never parse CNICs, phone numbers, emails, or purely numeric IDs as registration department codes
+  if (
+    CNIC_PATTERN.test(raw) ||
+    EMAIL_OR_URL_PATTERN.test(raw) ||
+    !/[A-Z]/.test(raw) ||
+    /^\d+[-\s\d]*$/.test(raw)
+  ) {
+    return null;
+  }
 
   // 1. Delimited tokens: split on -, /, _, or whitespace
   const tokens = raw.split(/[-/_\s]+/).filter(Boolean);
@@ -505,24 +866,15 @@ export function inferDepartmentFromRegNo(regNo: string): {
   }
 
   // 2. Compact campus roll formats like "22MDSWE104", "22MDCS041", "23MDAI009", "24PWCS012"
-  const compactMatch = raw.match(/^\d{2,4}[A-Z]{1,3}?([A-Z]{2,4})\d{2,4}$/);
-  if (compactMatch) {
-    const segment = compactMatch[1];
-    // Try longest matching known suffix inside the alpha run
-    const alphaRunMatch = raw.match(/^\d{2,4}([A-Z]{2,8})\d{2,4}$/);
-    if (alphaRunMatch) {
-      const letters = alphaRunMatch[1];
-      const sortedCodes = Array.from(REGCODE_LOOKUP.keys()).sort((a, b) => b.length - a.length);
-      for (const code of sortedCodes) {
-        if (letters === code || letters.endsWith(code)) {
-          const def = REGCODE_LOOKUP.get(code)!;
-          return { key: def.key, name: def.name, shortCode: def.shortCode };
-        }
+  const alphaRunMatch = raw.match(/^\d{2,4}([A-Z]{2,8})\d{2,4}$/);
+  if (alphaRunMatch) {
+    const letters = alphaRunMatch[1];
+    const sortedCodes = Array.from(REGCODE_LOOKUP.keys()).sort((a, b) => b.length - a.length);
+    for (const code of sortedCodes) {
+      if (letters === code || letters.endsWith(code)) {
+        const def = REGCODE_LOOKUP.get(code)!;
+        return { key: def.key, name: def.name, shortCode: def.shortCode };
       }
-    }
-    if (REGCODE_LOOKUP.has(segment)) {
-      const def = REGCODE_LOOKUP.get(segment)!;
-      return { key: def.key, name: def.name, shortCode: def.shortCode };
     }
   }
 
@@ -530,19 +882,24 @@ export function inferDepartmentFromRegNo(regNo: string): {
 }
 
 /**
- * Resolves the department field ID for a given form (aligned with formQuotas.ts).
+ * Resolves the department field ID for a given form, strictly ignoring CNIC, Name, Phone,
+ * Email, Roll/Reg No, and University fields.
  */
 export function resolveDepartmentFieldId(form?: DeptForm | null): string | null {
   if (!form) return null;
-  const quotaIds = resolveQuotaFieldIds(form);
-  if (quotaIds.departmentFieldId) return quotaIds.departmentFieldId;
-
   const fields = Array.isArray(form.fields) ? form.fields : [];
-  const fallback = fields.find((f) => {
-    const combined = `${f.id} ${f.label}`.toLowerCase();
-    if (/\b(university|institution|campus|college)\b/i.test(combined) && !/\b(department|dept)\b/i.test(combined)) {
-      return false;
+
+  const quotaIds = resolveQuotaFieldIds(form);
+  if (quotaIds.departmentFieldId) {
+    const quotaField = fields.find((f) => f.id === quotaIds.departmentFieldId);
+    if (quotaField && !isNonDepartmentFieldSignature(quotaField.id, quotaField.label)) {
+      return quotaField.id;
     }
+  }
+
+  const fallback = fields.find((f) => {
+    if (isNonDepartmentFieldSignature(f.id, f.label)) return false;
+    const combined = `${f.id} ${f.label}`.toLowerCase();
     return /\b(department|dept\.?|discipline|program|programme|degree|branch|major|faculty)\b/i.test(
       combined
     );
@@ -551,8 +908,75 @@ export function resolveDepartmentFieldId(form?: DeptForm | null): string | null 
   return fallback?.id ?? null;
 }
 
+function collectIdentityCollisionSet(
+  record: Pick<FormRecord, 'data'>,
+  form?: DeptForm | null
+): Set<string> {
+  const collisions = new Set<string>();
+  const data = record.data || {};
+  const add = (val?: string) => {
+    const clean = String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (clean.length >= 3) collisions.add(clean);
+  };
+
+  if (form?.fields) {
+    for (const f of form.fields) {
+      if (
+        PERSON_NAME_FIELD_REGEX.test(`${f.id} ${f.label}`) ||
+        /\b(cnic|nic|phone|mobile|whatsapp|email|father|guardian)\b/i.test(`${f.id} ${f.label}`)
+      ) {
+        add(data[f.id]);
+      }
+    }
+  }
+
+  for (const [k, v] of Object.entries(data)) {
+    if (k.startsWith('__') || typeof v !== 'string') continue;
+    if (
+      PERSON_NAME_FIELD_REGEX.test(k) ||
+      /\b(cnic|nic|phone|mobile|whatsapp|email|father|guardian)\b/i.test(k)
+    ) {
+      add(v);
+    }
+  }
+  return collisions;
+}
+
+function extractStrictStudentRegNo(
+  record: Pick<FormRecord, 'data'>,
+  form?: DeptForm | null
+): string {
+  const data = record.data || {};
+  if (form?.fields) {
+    const regField = form.fields.find((f) => {
+      const sig = `${f.id} ${f.label}`.toLowerCase();
+      if (/\b(cnic|nic|national\s*id|passport|b[\s-]?form)\b/i.test(sig)) return false;
+      return /\b(reg|registration|roll|student\s*id|cms|arid|ag\s*no)\b/i.test(sig);
+    });
+    if (regField && typeof data[regField.id] === 'string' && data[regField.id].trim()) {
+      return data[regField.id].trim();
+    }
+  }
+  const direct =
+    data.regNo ||
+    data.registrationNo ||
+    data.rollNo ||
+    data.RegNo ||
+    data.rollNumber ||
+    data.studentId ||
+    '';
+  if (direct && !CNIC_PATTERN.test(direct)) return direct.trim();
+
+  // Final safe fallback via attendance helper ONLY if it is not a CNIC
+  const fallback = extractParticipantRegNo(record, form);
+  if (fallback && !CNIC_PATTERN.test(fallback)) return fallback;
+  return '';
+}
+
 /**
  * Extracts and normalizes the student's academic department from a FormRecord.
+ * Guarantees that CNICs, phone numbers, emails, and student personal names are never
+ * mistaken for academic departments.
  */
 export function extractRecordDepartment(
   record: Pick<FormRecord, 'data'>,
@@ -564,26 +988,48 @@ export function extractRecordDepartment(
     cachedDepartmentFieldId !== undefined
       ? cachedDepartmentFieldId
       : resolveDepartmentFieldId(form);
+  const collisions = collectIdentityCollisionSet(record, form);
+
+  const isCollisionWithIdentity = (rawVal: string): boolean => {
+    const norm = rawVal.trim().toLowerCase().replace(/\s+/g, ' ');
+    return Boolean(norm && collisions.has(norm));
+  };
 
   // 1. Explicit department field on the form
   if (fieldId && typeof data[fieldId] === 'string' && data[fieldId].trim()) {
-    const normalized = normalizeDepartmentLabel(data[fieldId]);
-    if (normalized) {
-      return {
-        ...normalized,
-        accentColor: getDepartmentColorTokens(normalized.key).accentHex,
-        source: 'field',
-      };
+    const rawVal = data[fieldId].trim();
+    if (!isCollisionWithIdentity(rawVal)) {
+      const formField = form?.fields?.find((f) => f.id === fieldId);
+      const isStructuredChoice =
+        formField?.type === 'dropdown' || formField?.type === 'radio';
+      const normalized = normalizeDepartmentLabel(rawVal, {
+        allowUnrecognizedFreeText: isStructuredChoice ? true : undefined,
+      });
+      if (normalized) {
+        return {
+          ...normalized,
+          accentColor: getDepartmentColorTokens(normalized.key).accentHex,
+          source: 'field',
+        };
+      }
+      // If a student accidentally typed their roll number (e.g. "22MDCS041") inside the Department field
+      const fromDeptRoll = inferDepartmentFromRegNo(rawVal);
+      if (fromDeptRoll) {
+        return {
+          ...fromDeptRoll,
+          accentColor: getDepartmentColorTokens(fromDeptRoll.key).accentHex,
+          source: 'reg-no',
+        };
+      }
     }
   }
 
-  // 2. Direct scan of record.data keys (helpful for imported spreadsheets / Google Forms)
+  // 2. Direct scan of record.data keys (strictly excluding CNIC, Name, Phone, Email, University keys)
   for (const [k, v] of Object.entries(data)) {
     if (k.startsWith('__') || typeof v !== 'string' || !v.trim()) continue;
-    if (/\b(university|institution|campus|college)\b/i.test(k) && !/(department|dept)/i.test(k)) {
-      continue;
-    }
+    if (isNonDepartmentFieldSignature(k, k)) continue;
     if (/(department|dept|discipline|program|programme|degree|branch|major|faculty)/i.test(k)) {
+      if (isCollisionWithIdentity(v)) continue;
       const normalized = normalizeDepartmentLabel(v);
       if (normalized) {
         return {
@@ -596,7 +1042,7 @@ export function extractRecordDepartment(
   }
 
   // 3. Fallback: infer from Registration / Roll Number prefix (e.g., CS-2026-042, 22MDSWE104)
-  const regNo = extractParticipantRegNo(record, form);
+  const regNo = extractStrictStudentRegNo(record, form);
   if (regNo) {
     const inferred = inferDepartmentFromRegNo(regNo);
     if (inferred) {

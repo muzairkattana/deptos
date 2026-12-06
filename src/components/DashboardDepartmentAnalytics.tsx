@@ -102,14 +102,14 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:shrink-0 min-w-0">
           {forms.length > 0 && (
             <select
               aria-label="Filter dashboard analytics by form"
               data-testid="dashboard-analytics-form-select"
               value={selectedScopeFormId}
               onChange={(e) => setSelectedScopeFormId(e.target.value)}
-              className="min-h-[38px] max-w-[240px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-800 transition-colors"
+              className="w-full sm:w-auto max-w-full sm:max-w-[240px] min-w-0 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-800 truncate transition-colors"
             >
               <option value="ALL">All Forms ({records.length} Students)</option>
               {forms.map((f) => {
@@ -128,7 +128,7 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
               aria-label="Sort department analytics"
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value as DepartmentSortMode)}
-              className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-700 transition-colors"
+              className="flex-1 sm:flex-none min-w-0 max-w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-700 truncate transition-colors"
             >
               <option value="strength-desc">By Strength</option>
               <option value="attendance-desc">Highest Attendance</option>

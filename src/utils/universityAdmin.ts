@@ -290,33 +290,33 @@ export function createDefaultUniversityRegistry(baseSettings: DeptSettings): Uni
     updatedAt: now,
   };
 
-  const deptName = baseSettings.departmentName?.trim() || 'Department of Computer Science';
-  const shortCode = buildDepartmentShortCode(deptName);
-
-  const primaryDept: DepartmentPortalAccount = {
-    id: PRIMARY_DEPARTMENT_ID,
-    workspaceId: PRIMARY_DEPT_WORKSPACE_ID,
-    departmentName: deptName,
-    shortCode,
-    refPrefix: baseSettings.refPrefix?.trim() || buildDepartmentRefPrefix(universityBranding.universityShortName || 'UETM', shortCode),
-    hodName: baseSettings.hodName?.trim() || 'Head of Department',
-    coordinatorName: baseSettings.adminName?.trim() || 'Department Coordinator',
-    email: '',
-    passwordHash: '',
-    passwordSalt: '',
-    credentialVersion: 1,
-    active: true,
-    logoDataUrl: baseSettings.logoDataUrl || '',
-    allowCustomDepartmentLogo: true,
-    isPrimary: true,
-    createdAt: now,
-    updatedAt: now,
-  };
-
   return {
     universityBranding,
-    departments: [primaryDept],
+    departments: [],
     updatedAt: now,
+  };
+}
+
+/**
+ * Removes any department portal from the University Registry (including any legacy
+ * primary/default department) so University Super Admins retain full lifecycle control.
+ */
+export function removeDepartmentFromRegistry(
+  registry: UniversityRegistryState,
+  deptId: string,
+  nowIso: string = new Date().toISOString()
+): { nextRegistry: UniversityRegistryState; removed: DepartmentPortalAccount | null } {
+  const target = registry.departments.find((d) => d.id === deptId) || null;
+  if (!target) {
+    return { nextRegistry: registry, removed: null };
+  }
+  return {
+    removed: target,
+    nextRegistry: {
+      ...registry,
+      departments: registry.departments.filter((d) => d.id !== deptId),
+      updatedAt: nowIso,
+    },
   };
 }
 

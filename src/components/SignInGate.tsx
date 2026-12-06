@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
 import { StudioCreditBadge } from './StudioCreditBadge';
+import universityCampusHeroImg from '../assets/images/university_campus_hero_1796561964116.jpg';
 
 export type LoginPortalSection = 'university' | 'department' | 'staff';
 
@@ -37,7 +38,7 @@ interface SignInGateProps {
 }
 
 const LOGIN_LOGO_IMAGE = '/assets/aistudio/small_logo_3a03b7a5.png';
-const LOGIN_CAMPUS_IMAGE = '/assets/aistudio/CS_BLOCK__2___1__3dd9864a.png';
+const LOGIN_CAMPUS_IMAGE = universityCampusHeroImg;
 
 const SUITE_CAPABILITIES = [
   {
@@ -60,7 +61,6 @@ const SUITE_CAPABILITIES = [
 interface InstitutionalBrandLockupProps {
   logoSrc: string;
   appShortName: string;
-  departmentName: string;
   universityName: string;
   size?: 'compact' | 'desktop';
 }
@@ -68,14 +68,12 @@ interface InstitutionalBrandLockupProps {
 const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
   logoSrc,
   appShortName,
-  departmentName,
   universityName,
   size = 'desktop',
 }) => {
   const isDesktop = size === 'desktop';
   const cleanUniversityName =
     universityName?.trim() || 'University of Engineering and Technology Mardan';
-  const cleanDepartmentName = departmentName?.trim() || 'Department of Computer Science';
 
   return (
     <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
@@ -97,7 +95,7 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
         }`}
       />
 
-      {/* Editorial Institutional Wordmark Stack */}
+      {/* Editorial Institutional Wordmark Stack (Strictly University-Level — Zero Specific Department Mention) */}
       <div className="min-w-0 flex-1">
         <p
           className={`font-semibold uppercase tracking-[0.13em] text-sky-100/95 leading-[1.25] line-clamp-2 mb-1 drop-shadow-[0_1px_4px_rgba(2,6,23,0.7)] ${
@@ -123,7 +121,7 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
               isDesktop ? 'text-[12.5px]' : 'text-[11.5px] sm:text-[12px]'
             }`}
           >
-            {cleanDepartmentName}
+            University &amp; Department Operations Suite
           </p>
         </div>
       </div>
@@ -321,7 +319,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           {!heroImageFailed ? (
             <img
               src={LOGIN_CAMPUS_IMAGE}
-              alt={`${settings.departmentName} campus building`}
+              alt={`${settings.universityName || 'University'} campus`}
               loading="eager"
               decoding="async"
               fetchPriority="high"
@@ -361,7 +359,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             <InstitutionalBrandLockup
               logoSrc={logoSrc}
               appShortName={appShortName}
-              departmentName={settings.departmentName}
               universityName={settings.universityName}
               size="desktop"
             />
@@ -410,7 +407,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           {!heroImageFailed ? (
             <img
               src={LOGIN_CAMPUS_IMAGE}
-              alt={`${settings.departmentName} campus building`}
+              alt={`${settings.universityName || 'University'} campus`}
               referrerPolicy="no-referrer"
               onError={() => setHeroImageFailed(true)}
               className="absolute inset-0 w-full h-full object-cover object-[center_58%] select-none pointer-events-none"
@@ -441,7 +438,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             <InstitutionalBrandLockup
               logoSrc={logoSrc}
               appShortName={appShortName}
-              departmentName={settings.departmentName}
               universityName={settings.universityName}
               size="compact"
             />
@@ -726,7 +722,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         setDeptEmail(e.target.value);
                         if (localError) setLocalError(null);
                       }}
-                      placeholder="e.g., cs.dept@uetm.edu.pk"
+                      placeholder="department@uetm.edu.pk"
                       className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     {deptEmail.length > 0 && (

@@ -211,7 +211,6 @@ import type {
   UpdateDepartmentPortalInput,
 } from './components/UniversityAdminView';
 import {
-  PRIMARY_DEPARTMENT_ID,
   UNIVERSITY_LEVEL_PORTAL_ID,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   applyUniversityBrandingToDepartmentSettings,
@@ -229,6 +228,7 @@ import {
   makeWorkspaceScopedDocId,
   normalizeDepartmentEmail,
   readLocalUniversityRegistry,
+  removeDepartmentFromRegistry,
   saveLocalUniversityRegistry,
   verifyDepartmentPassword,
   type DepartmentWorkspaceStats,
@@ -252,6 +252,8 @@ import {
   normalizeStaffUsername,
   sanitizeRecordForAttendanceRole,
 } from './utils/staffRoles';
+import { resolveActivePortalRole } from './utils/portalGovernance';
+import type { SmartOperationAction } from './utils/smartOperations';
 
 const loadUniversityAdminView = () =>
   import('./components/UniversityAdminView').then((m) => ({ default: m.UniversityAdminView }));
@@ -412,7 +414,10 @@ export default function App() {
   const [departmentForcedLogoutNotice, setDepartmentForcedLogoutNotice] = useState<string | null>(
     null
   );
-  const [activeDepartmentId, setActiveDepartmentId] = useState<string>(PRIMARY_DEPARTMENT_ID);
+  const [activeDepartmentId, setActiveDepartmentId] = useState<string>(() => {
+    const initialRegistry = readLocalUniversityRegistry();
+    return initialRegistry?.departments[0]?.id || UNIVERSITY_LEVEL_PORTAL_ID;
+  });
   const [workspaceStatsMap, setWorkspaceStatsMap] = useState<
     Record<string, DepartmentWorkspaceStats>
   >({});
@@ -953,6 +958,7 @@ export default function App() {
             forms: demo.forms.map((f, idx) => ({
               ...f,
               id: f.id.replace('form-demo-', 'form-local-'),
+              workspaceId: previewWsId,
               isSample: false,
               googleFormUrl:
                 idx === 0
@@ -1011,7 +1017,10 @@ export default function App() {
         }
         const primary = await OrgDB.enterPrimaryWorkspace();
         if (active) {
-          setActiveDepartmentId(PRIMARY_DEPARTMENT_ID);
+          const matchedPrimaryDept = universityRegistryRef.current.departments.find(
+            (d) => d.workspaceId === PRIMARY_WORKSPACE_ID
+          );
+          setActiveDepartmentId(matchedPrimaryDept?.id || UNIVERSITY_LEVEL_PORTAL_ID);
           hydrateWorkspace(primary.session, primary.data);
         }
       } catch {
@@ -3686,14 +3695,9 @@ export default function App() {
   const handleDeleteDepartmentPortal = useCallback(
     async (deptId: string) => {
       const current = universityRegistryRef.current;
-      const target = current.departments.find((d) => d.id === deptId);
-      if (!target || target.isPrimary) return;
       const now = new Date().toISOString();
-      const nextRegistry: UniversityRegistryState = {
-        ...current,
-        departments: current.departments.filter((d) => d.id !== deptId),
-        updatedAt: now,
-      };
+      const { nextRegistry, removed: target } = removeDepartmentFromRegistry(current, deptId, now);
+      if (!target) return;
       void fetch(`/api/university/departments/${encodeURIComponent(deptId)}/revoke-sessions`, {
         method: 'POST',
         headers: { 'X-Requested-With': 'DeptOS-Admin' },
@@ -3702,12 +3706,12 @@ export default function App() {
         deletedEmails: target.email ? [target.email] : [],
       });
       if (activeDepartmentId === deptId) {
-        const primary = nextRegistry.departments.find((d) => d.isPrimary) || nextRegistry.departments[0];
-        if (primary) {
-          await loadAndEnterDepartmentWorkspace(primary, nextRegistry.universityBranding, {
-            preferredTab: 'university',
-          });
-        }
+        const nextPortal =
+          nextRegistry.departments[0] ||
+          createUniversityLevelPortalDescriptor(nextRegistry.universityBranding);
+        await loadAndEnterDepartmentWorkspace(nextPortal, nextRegistry.universityBranding, {
+          preferredTab: 'university',
+        });
       }
       showToast(`Removed ${target.departmentName} portal.`, 'info');
     },
@@ -4870,9 +4874,13 @@ export default function App() {
       hasVerifyPass: Boolean(verifyParams),
       hasQueryDesk: Boolean(queryParams),
     });
+    const bootSettings: DeptSettings =
+      bootMode === 'workspace' || bootMode === 'auth'
+        ? { ...settings, departmentName: '' }
+        : settings;
     return (
-      <BrandingProvider settings={settings} onUpdateSettings={() => {}}>
-        <SystemLoadingScreen mode={bootMode} settings={settings} />
+      <BrandingProvider settings={bootSettings} onUpdateSettings={() => {}}>
+        <SystemLoadingScreen mode={bootMode} settings={bootSettings} />
       </BrandingProvider>
     );
   }
@@ -6672,10 +6680,11 @@ export default function App() {
   }
 
   // === Wait for Firebase Auth check before revealing admin workspace ===
+  const neutralLoginSettings: DeptSettings = { ...settings, departmentName: '' };
   if (!firebaseAuthReady) {
     return (
-      <BrandingProvider settings={settings} onUpdateSettings={() => {}}>
-        <SystemLoadingScreen mode="auth" settings={settings} />
+      <BrandingProvider settings={neutralLoginSettings} onUpdateSettings={() => {}}>
+        <SystemLoadingScreen mode="auth" settings={neutralLoginSettings} />
       </BrandingProvider>
     );
   }
@@ -6688,9 +6697,9 @@ export default function App() {
 
   if (showLoginGate) {
     return (
-      <BrandingProvider settings={settings} onUpdateSettings={handleUpdateSettings}>
+      <BrandingProvider settings={neutralLoginSettings} onUpdateSettings={handleUpdateSettings}>
         <SignInGate
-          settings={settings}
+          settings={neutralLoginSettings}
           appShortName={appShortName}
           universityLogoUrl={universityLogoUrl}
           isSigningIn={isFirebaseSigningIn || isSigningIn}
@@ -6740,6 +6749,11 @@ export default function App() {
   const isStaffPortal = Boolean(staffSession);
   const isDepartmentPortal = !isStaffPortal && Boolean(departmentSession);
   const isUniversityAdmin = !isStaffPortal && !isDepartmentPortal;
+  const activePortalRole = resolveActivePortalRole({
+    isStaffPortal,
+    staffRole: staffSession?.role,
+    isDepartmentPortal,
+  });
   const activeWorkspaceUserDisplay = isDepartmentPortal && departmentSession
     ? {
         displayName: departmentSession.coordinatorName || departmentSession.departmentName,
@@ -7233,20 +7247,37 @@ export default function App() {
             {isUniversityAdmin && activeTab !== 'university' && (
               <div
                 data-testid="uni-active-dept-bar"
-                className="mb-5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+                className="mb-5 rounded-xl border border-slate-200 bg-white p-3 sm:px-4 sm:py-2.5 grid grid-cols-[minmax(0,1fr)_auto] sm:flex sm:items-center sm:justify-between gap-x-2.5 gap-y-2 overflow-hidden"
               >
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    University Admin
+                <div className="flex items-center gap-1.5 min-w-0 sm:shrink-0">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] truncate">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">University Admin</span>
                   </span>
                   <span className="text-slate-300 hidden sm:inline">·</span>
-                  <label htmlFor="uni-dept-switcher-select" className="text-xs font-medium text-slate-600 shrink-0">
+                  <label
+                    htmlFor="uni-dept-switcher-select"
+                    className="text-xs font-medium text-slate-600 shrink-0 hidden sm:inline"
+                  >
                     Active Portal:
                   </label>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="return-to-university-btn"
+                  onClick={() => navigateTab('university')}
+                  className="sm:order-3 min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-3 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap justify-self-end"
+                >
+                  <Building2 className="w-3.5 h-3.5 shrink-0" />
+                  University Portal
+                </button>
+
+                <div className="col-span-2 sm:order-2 w-full sm:flex-1 sm:max-w-[380px] sm:mr-auto min-w-0">
                   <select
                     id="uni-dept-switcher-select"
                     data-testid="uni-dept-switcher"
+                    aria-label="Active Portal"
                     value={activeDepartmentId}
                     onChange={(e) => {
                       const nextPortalId = e.target.value;
@@ -7261,7 +7292,7 @@ export default function App() {
                         );
                       }
                     }}
-                    className="min-h-[34px] max-w-[360px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                    className="block w-full max-w-full min-w-0 min-h-[38px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
                   >
                     <optgroup label="University Level (All-University)">
                       <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
@@ -7277,15 +7308,6 @@ export default function App() {
                     </optgroup>
                   </select>
                 </div>
-                <button
-                  type="button"
-                  data-testid="return-to-university-btn"
-                  onClick={() => navigateTab('university')}
-                  className="min-h-[34px] px-3 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
-                >
-                  <Building2 className="w-3.5 h-3.5" />
-                  University Portal
-                </button>
               </div>
             )}
 
@@ -7385,12 +7407,89 @@ export default function App() {
                     setAttendanceInitialDeptFilter(departmentKey || null);
                     navigateTab('attendance');
                   }}
+                  portalRoleLabel={activePortalRole.title}
+                  departments={isUniversityAdmin ? universityRegistry.departments : undefined}
+                  isUniversityAdmin={isUniversityAdmin}
+                  onOpenNeedsReview={() => {
+                    const targetRecord =
+                      records.find((r) => r.status === 'Flagged') ||
+                      records.find((r) => r.status === 'Pending');
+                    if (targetRecord) {
+                      setSelectedFormId(targetRecord.formId);
+                      setExternalRecordFilter({
+                        formId: targetRecord.formId,
+                        statusFilter: targetRecord.status,
+                        explanation: `Showing ${targetRecord.status.toLowerCase()} submissions needing review`,
+                      });
+                    } else {
+                      setExternalRecordFilter(null);
+                    }
+                    navigateTab('records');
+                  }}
+                  onExecuteSmartAction={(action: SmartOperationAction) => {
+                    if (action.target === 'records_duplicates') {
+                      if (action.formId) setSelectedFormId(action.formId);
+                      setExternalRecordFilter({
+                        formId: action.formId,
+                        duplicatesOnly: true,
+                        explanation: action.title,
+                      });
+                      navigateTab('records');
+                      return;
+                    }
+                    if (action.target === 'records_review') {
+                      const flaggedRec = records.find(
+                        (r) =>
+                          (!action.formId || r.formId === action.formId) &&
+                          r.status === 'Flagged'
+                      );
+                      const pendingRec = records.find(
+                        (r) =>
+                          (!action.formId || r.formId === action.formId) &&
+                          r.status === 'Pending'
+                      );
+                      const targetRec = flaggedRec || pendingRec;
+                      const targetFormId = targetRec?.formId || action.formId;
+                      if (targetFormId) setSelectedFormId(targetFormId);
+                      setExternalRecordFilter({
+                        formId: targetFormId,
+                        statusFilter: targetRec ? targetRec.status : 'Pending',
+                        explanation: action.title,
+                      });
+                      navigateTab('records');
+                      return;
+                    }
+                    if (action.target === 'form_builder') {
+                      if (action.formId) setSelectedFormId(action.formId);
+                      setFormsLaunchTab('editor');
+                      setFormsLaunchTrigger((n) => n + 1);
+                      navigateTab('forms');
+                      return;
+                    }
+                    if (action.target === 'certificates') {
+                      if (action.formId) setSelectedFormId(action.formId);
+                      else if (!selectedFormId && forms[0]) setSelectedFormId(forms[0].id);
+                      setFormsLaunchTab('certificates');
+                      setFormsLaunchTrigger((n) => n + 1);
+                      navigateTab('forms');
+                      return;
+                    }
+                    if (action.target === 'attendance') {
+                      if (action.formId) setSelectedFormId(action.formId);
+                      setAttendanceInitialDeptFilter(null);
+                      navigateTab('attendance');
+                      return;
+                    }
+                    if (action.target === 'university_portals') {
+                      navigateTab('university');
+                    }
+                  }}
                 />
               )}
 
               {activeTab === 'forms' && (!isStaffPortal || Boolean(activeStaffRoleDef?.canManageForms)) && (
                 <FormsView
-                  forms={forms}
+                  forms={isStaffPortal ? staffScopedForms : forms}
                   records={isStaffPortal ? [] : records}
                   selectedFormId={selectedFormId}
                   settings={settings}
@@ -7590,6 +7689,12 @@ export default function App() {
                   }
                   isDepartmentPortalManaged={
                     isDepartmentPortal && Boolean(settings.universityBrandingLocked)
+                  }
+                  activePortalRole={activePortalRole}
+                  portalContextName={
+                    isUniversityLevelPortalId(activeDepartmentId)
+                      ? 'University Central Portal'
+                      : settings.departmentName
                   }
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onUpdateSettings={handleUpdateSettings}

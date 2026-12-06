@@ -53,6 +53,7 @@ import {
 import { extractLogoBrandColor } from '../utils/brandingEngine';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PortalRoleMatrixCard } from './PortalRoleMatrixCard';
 
 export interface CreateDepartmentPortalInput {
   departmentName: string;
@@ -675,7 +676,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                       University Level — Central University Portal
                     </h2>
                     <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      {isUniversityCentralActive && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      )}
                       {isUniversityCentralActive ? 'Currently Open' : 'Isolated All-University Workspace'}
                     </span>
                   </div>
@@ -774,14 +777,36 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             </div>
 
             {filteredDepartments.length === 0 ? (
-              <div className="p-8 text-center">
+              <div className="p-8 text-center" data-testid="uni-departments-empty-state">
                 <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-sm font-semibold text-slate-800 mt-2">
-                  No department portals match your filter
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  Try clearing your search or create a new ready-to-use department portal.
-                </p>
+                {registry.departments.length === 0 ? (
+                  <>
+                    <p className="text-sm font-semibold text-slate-800 mt-2">
+                      No department portals created yet
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                      Create department portals as needed. Every department gets its own isolated forms, records, attendance, and login credentials, and can be edited or deleted anytime.
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="uni-create-first-dept-btn"
+                      onClick={openCreateModal}
+                      className="mt-4 min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Create First Department Portal
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-semibold text-slate-800 mt-2">
+                      No department portals match your filter
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Try clearing your search or create a new ready-to-use department portal.
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -950,16 +975,15 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                             )}
                           </button>
 
-                          {!dept.isPrimary && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(dept)}
-                              aria-label={`Delete ${dept.departmentName}`}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 text-xs font-semibold inline-flex items-center justify-center"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            data-testid={`uni-delete-dept-btn-${dept.shortCode.toLowerCase()}`}
+                            onClick={() => setDeleteTarget(dept)}
+                            aria-label={`Delete ${dept.departmentName}`}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 text-xs font-semibold inline-flex items-center justify-center"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -1191,7 +1215,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     {uniName || 'University Name'}
                   </p>
                   <p className="text-[11px] font-semibold mt-0.5" style={{ color: uniAccent }}>
-                    Department of Computer Science · Official Report
+                    {registry.departments[0]?.departmentName || 'University Central Administration'} · Official Report
                   </p>
                   <p className="text-[10px] text-slate-500 truncate mt-0.5">
                     {uniTagline || 'Academic Excellence'} · {uniAddress || 'Main Campus'}
@@ -1201,7 +1225,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
 
               <div className="space-y-2 text-[11px]">
                 <div className="flex items-center justify-between text-slate-500 font-mono">
-                  <span>Ref: {uniShort || 'UNIV'}-CS/2026/001</span>
+                  <span>
+                    Ref: {uniShort || 'UNIV'}-{registry.departments[0]?.shortCode || 'CENTRAL'}/{new Date().getFullYear()}/001
+                  </span>
                   <span>Date: {new Date().toLocaleDateString()}</span>
                 </div>
                 <div className="rounded-md border border-slate-100 bg-slate-50 p-3 space-y-1.5">
@@ -1291,6 +1317,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
               </div>
             )}
           </section>
+
+          {/* 3-Tier Role & Privacy Responsibility Matrix */}
+          <PortalRoleMatrixCard mode="matrix" />
 
           {/* 3-Tier Access Architecture & Share Portal Link */}
           <section className="rounded-xl bg-white border border-slate-200 p-5 space-y-4">

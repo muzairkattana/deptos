@@ -105,17 +105,23 @@ export function computeAttendanceStats(records: Array<Pick<FormRecord, 'data'>>)
   return { total, present, absent, rate };
 }
 
+const CNIC_VALUE_PATTERN = /^\d{5}[-\s]?\d{7}[-\s]?\d$/;
+
 export function extractParticipantRegNo(
   record: Pick<FormRecord, 'data'>,
   form?: Pick<DeptForm, 'fields'> | null
 ): string {
   if (form?.fields) {
-    const regField = form.fields.find((f) =>
-      /\b(reg|registration|roll|student\s*id|cnic|emp|employee\s*id)\b/i.test(`${f.id} ${f.label}`)
-    );
+    const regField = form.fields.find((f) => {
+      const sig = `${f.id} ${f.label}`;
+      if (/\b(cnic|nic|b[\s-]?form|national\s*id|identity\s*card)\b/i.test(sig)) {
+        return false;
+      }
+      return /\b(reg|registration|roll|student\s*id|emp|employee\s*id)\b/i.test(sig);
+    });
     if (regField) {
       const val = (record.data[regField.id] ?? '').trim();
-      if (val) return val;
+      if (val && !CNIC_VALUE_PATTERN.test(val)) return val;
     }
   }
   const direct =
@@ -124,7 +130,8 @@ export function extractParticipantRegNo(
     record.data.rollNo ||
     record.data.RegNo ||
     '';
-  return direct.trim();
+  const trimmed = direct.trim();
+  return CNIC_VALUE_PATTERN.test(trimmed) ? '' : trimmed;
 }
 
 export function isLinkedGoogleForm(form: Pick<DeptForm, 'googleFormId' | 'googleFormUrl' | 'googleSheetId' | 'googleSheetUrl'>): boolean {

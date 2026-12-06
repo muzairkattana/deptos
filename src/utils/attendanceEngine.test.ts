@@ -8,6 +8,7 @@ import {
   buildAttendanceCsv,
   computeAttendanceStats,
   evaluateAttendanceQrScan,
+  extractParticipantRegNo,
   filterAttendanceRecords,
   getRecordAttendance,
   sortFormsForAttendance,
@@ -203,4 +204,44 @@ test('buildAttendanceCsv outputs proper headers and attendance statuses', () => 
   assert.ok(csv.includes('Participant Name,Registration No,Email'));
   assert.ok(csv.includes('Zara Mansoor'));
   assert.ok(csv.includes('Present,QR Scan'));
+});
+
+test('extractParticipantRegNo ignores CNIC fields and 13-digit CNIC values to protect student privacy', () => {
+  const formWithCnic = {
+    ...DEMO_FORMS[0],
+    fields: [
+      { id: 'f_name', label: 'Full Name', type: 'text' as const, required: true },
+      { id: 'f_cnic', label: 'CNIC / National ID', type: 'text' as const, required: true },
+      { id: 'f_reg', label: 'Registration No', type: 'text' as const, required: false },
+    ],
+  };
+
+  const recordWithOnlyCnic = {
+    ...DEMO_RECORDS[0],
+    data: {
+      f_name: 'Bilal Ahmad',
+      f_cnic: '16101-1234567-1',
+    },
+  };
+  assert.equal(extractParticipantRegNo(recordWithOnlyCnic, formWithCnic), '');
+
+  const recordWithCnicInRegField = {
+    ...DEMO_RECORDS[0],
+    data: {
+      f_name: 'Bilal Ahmad',
+      f_cnic: '16101-1234567-1',
+      f_reg: '16101-1234567-1',
+    },
+  };
+  assert.equal(extractParticipantRegNo(recordWithCnicInRegField, formWithCnic), '');
+
+  const recordWithValidReg = {
+    ...DEMO_RECORDS[0],
+    data: {
+      f_name: 'Bilal Ahmad',
+      f_cnic: '16101-1234567-1',
+      f_reg: '23MDBCS462',
+    },
+  };
+  assert.equal(extractParticipantRegNo(recordWithValidReg, formWithCnic), '23MDBCS462');
 });

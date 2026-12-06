@@ -35,7 +35,7 @@ export function createDefaultSettings(params?: {
   const universityName =
     params?.universityName?.trim() || 'University of Engineering and Technology Mardan';
   const departmentName =
-    params?.departmentName?.trim() || 'Department of Computer Science';
+    params?.departmentName?.trim() || 'University Central Administration';
   const adminName = params?.adminName?.trim() || 'Administrator';
   const refCode =
     universityName
@@ -58,7 +58,7 @@ export function createDefaultSettings(params?: {
     hodTitle: `Head, ${departmentName}`,
     refPrefix: `${refCode}/${new Date().getFullYear()}`,
     universityLogoDataUrl: params?.universityLogoDataUrl || DEFAULT_UNIVERSITY_LOGO_PATH,
-    logoDataUrl: params?.logoDataUrl || DEFAULT_DEPARTMENT_LOGO_PATH,
+    logoDataUrl: params?.logoDataUrl || DEFAULT_UNIVERSITY_LOGO_PATH,
     officialStampDataUrl: '',
     authorizedSignatureDataUrl: '',
     autoMatchThemeToLogo: true,
@@ -354,6 +354,20 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       fields: [
         { id: 'fullName', label: 'Full Name', type: 'text', required: true, placeholder: 'e.g., Zara Mansoor' },
         { id: 'regNo', label: 'Registration No', type: 'text', required: true, placeholder: 'e.g., CS-2026-042' },
+        { id: 'cnic', label: 'CNIC Number', type: 'text', required: false, placeholder: '16101-1234567-1' },
+        {
+          id: 'department',
+          label: 'Department',
+          type: 'dropdown',
+          required: true,
+          options: [
+            'Computer Science',
+            'Software Engineering',
+            'Electrical Engineering',
+            'Artificial Intelligence',
+            'Civil Engineering',
+          ],
+        },
         {
           id: 'semester',
           label: 'Semester',
@@ -454,6 +468,8 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       data: {
         fullName: 'Zara Mansoor',
         regNo: 'CS-2026-042',
+        cnic: '16101-2345678-9',
+        department: 'Computer Science',
         semester: '6th',
         section: 'A',
         whatsapp: '+92 300 4112290',
@@ -470,7 +486,9 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       isSample: true,
       data: {
         fullName: 'Muhammad Abdul Rehman Bin Siddiqui',
-        regNo: 'CS-2026-087',
+        regNo: 'SE-2026-087',
+        cnic: '17301-8765432-1',
+        department: 'Software Engineering',
         semester: '6th',
         section: 'B',
         whatsapp: '+92 333 9821145',
@@ -487,7 +505,9 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       isSample: true,
       data: {
         fullName: 'Hina Khalid',
-        regNo: 'CS-2026-019',
+        regNo: 'EE-2026-019',
+        cnic: '16102-3456789-2',
+        department: 'Electrical Engineering',
         semester: '4th',
         section: 'A',
         whatsapp: '+92 321 7743120',
@@ -506,10 +526,31 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       data: {
         fullName: 'Zara Mansoor',
         regNo: 'CS-2026-042',
+        cnic: '16101-2345678-9',
+        department: 'Computer Science',
         semester: '6th',
         section: 'A',
         whatsapp: '+92 300 4112290',
         email: 'zara.mansoor@horizon-demo.edu',
+      },
+    },
+    {
+      id: 'rec-demo-105',
+      formId: 'form-demo-ai-summit',
+      submittedAt: '2026-11-24T09:10:00Z',
+      status: 'Verified',
+      syncState: 'Synced',
+      certificateStatus: 'Pending',
+      isSample: true,
+      data: {
+        fullName: 'Hamza Tariq',
+        regNo: 'SE-2026-045',
+        cnic: '16101-9988776-5',
+        department: 'Software Engineering',
+        semester: '4th',
+        section: 'A',
+        whatsapp: '+92 300 4112299',
+        email: 'hamza.tariq@horizon-demo.edu',
       },
     },
     {
@@ -522,7 +563,7 @@ export function createDemoWorkspaceData(): WorkspacePersistedData {
       isSample: true,
       data: {
         fullName: 'Danial Javed',
-        regNo: 'CS-2026-011',
+        regNo: 'AI-2026-011',
         semester: '8th',
         cgpa: '3.92',
         awardTrack: 'Open Source & Research',

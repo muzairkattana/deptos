@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import type {
+  DepartmentPortalAccount,
   DeptContact,
   DeptForm,
   DeptNote,
@@ -28,8 +29,13 @@ import type {
 } from '../types';
 import { computeDepartmentStats } from '../utils/deptLogic';
 import { buildFormDeletionSummary } from '../utils/formDeletion';
+import {
+  computeSmartOperationsActions,
+  type SmartOperationAction,
+} from '../utils/smartOperations';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DashboardDepartmentAnalytics } from './DashboardDepartmentAnalytics';
+import { SmartActionCenter } from './SmartActionCenter';
 
 interface HomeViewProps {
   forms: DeptForm[];
@@ -54,6 +60,11 @@ interface HomeViewProps {
   onOpenNotesTool: () => void;
   onOpenDepartmentRecords?: (formId: string | null, departmentKey: string | null) => void;
   onOpenDepartmentAttendance?: (formId: string | null, departmentKey: string | null) => void;
+  portalRoleLabel?: string;
+  departments?: DepartmentPortalAccount[];
+  isUniversityAdmin?: boolean;
+  onExecuteSmartAction?: (action: SmartOperationAction) => void;
+  onOpenNeedsReview?: () => void;
 }
 
 const HomeViewInner: React.FC<HomeViewProps> = ({
@@ -79,12 +90,28 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   onOpenNotesTool,
   onOpenDepartmentRecords,
   onOpenDepartmentAttendance,
+  portalRoleLabel,
+  departments,
+  isUniversityAdmin = false,
+  onExecuteSmartAction,
+  onOpenNeedsReview,
 }) => {
   const readOnly = role === 'Viewer';
   const [pendingDeleteFormId, setPendingDeleteFormId] = useState<string | null>(null);
   const stats = useMemo(
     () => computeDepartmentStats(forms, records, contacts, notes),
     [forms, records, contacts, notes]
+  );
+
+  const smartActions = useMemo(
+    () =>
+      computeSmartOperationsActions({
+        forms,
+        records,
+        departments,
+        isUniversityAdmin,
+      }),
+    [forms, records, departments, isUniversityAdmin]
   );
 
   const pinnedNotes = useMemo(() => notes.filter((n) => n.pinned).slice(0, 3), [notes]);
@@ -148,10 +175,18 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                 {settings.departmentName}
               </h1>
               <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {portalRoleLabel && (
+                  <>
+                    <span className="font-semibold text-[var(--brand-text-on-soft)]">
+                      {portalRoleLabel}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-400">·</span>
+                  </>
+                )}
                 <span>
                   Coordinator: <strong className="font-semibold text-slate-800">{settings.adminName}</strong>
                 </span>
-                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span aria-hidden="true" className="text-slate-400">·</span>
                 <span className="font-mono-tabular font-semibold text-slate-700">{settings.refPrefix}</span>
               </p>
             </div>
@@ -220,7 +255,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('records')}
+          onClick={() => (onOpenNeedsReview ? onOpenNeedsReview() : onNavigate('records'))}
           className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-amber-300 p-4 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
@@ -317,6 +352,31 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           </div>
         </button>
       </section>
+
+      {/* Live Priority Operations Queue */}
+      <SmartActionCenter
+        actions={smartActions}
+        hasWorkspaceActivity={forms.length > 0 || records.length > 0}
+        onExecuteAction={(action) => {
+          if (onExecuteSmartAction) {
+            onExecuteSmartAction(action);
+            return;
+          }
+          if (action.target === 'attendance') {
+            onNavigate('attendance');
+          } else if (action.target === 'certificates') {
+            onOpenCertificatesTool();
+          } else if (action.target === 'form_builder' && action.formId) {
+            onSelectFormForBuilder(action.formId);
+          } else if (action.target === 'university_portals') {
+            onNavigate('university');
+          } else if (action.formId) {
+            onSelectFormForRecords(action.formId);
+          } else {
+            onNavigate('records');
+          }
+        }}
+      />
 
       {/* Department-Wise Student Strength & Attendance Analytics */}
       <DashboardDepartmentAnalytics

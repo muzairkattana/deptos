@@ -40,6 +40,8 @@ import {
 } from '../utils/appLock';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { StaffAccessManager } from './StaffAccessManager';
+import { PortalRoleMatrixCard } from './PortalRoleMatrixCard';
+import type { PortalRoleResponsibility } from '../utils/portalGovernance';
 
 interface SettingsViewProps {
   settings: DeptSettings;
@@ -49,6 +51,8 @@ interface SettingsViewProps {
   isRefreshingDevices?: boolean;
   workspaceUser: { displayName: string | null; email: string | null } | null;
   isDepartmentPortalManaged?: boolean;
+  activePortalRole?: PortalRoleResponsibility;
+  portalContextName?: string;
   lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
   onSaveStaffAccounts?: (accounts: StaffAccount[]) => void;
@@ -81,6 +85,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isRefreshingDevices = false,
   workspaceUser,
   isDepartmentPortalManaged = false,
+  activePortalRole,
+  portalContextName,
   lastCloudSyncLabel = null,
   onUpdateSettings,
   onSaveStaffAccounts,
@@ -333,6 +339,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* Active Portal Role Scope & Privacy Boundaries */}
+      {activePortalRole && (
+        <PortalRoleMatrixCard
+          mode="active-scope"
+          activeRole={activePortalRole}
+          portalContextName={portalContextName}
+          brandingLocked={uniBrandingLocked}
+        />
+      )}
 
       {/* 1. Organization & Branding + Auto-Adaptive Logo-to-Theme Engine */}
       <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">

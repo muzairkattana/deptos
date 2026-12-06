@@ -8,23 +8,38 @@ import {
   Lock,
   Maximize2,
   RefreshCw,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  Users,
 } from 'lucide-react';
-import type { CertificateConfig, DeptForm, DeptSettings } from '../types';
+import type {
+  CertificateConfig,
+  DeptForm,
+  DeptSettings,
+  FormRecord,
+  SeminarClaimVerificationMode,
+} from '../types';
 import {
   createDefaultCertificateConfig,
   hasUploadedCertificateTemplate,
 } from '../utils/certificateEngine';
 import {
+  buildRosterHashesFromRecords,
+  buildRosterHashesFromText,
   computeQuickWindowCloseAt,
   formatClaimCountdown,
   generateSeminarPin,
   normalizeSeminarPin,
+  resolveClaimVerificationMode,
   SEMINAR_QUICK_WINDOW_PRESETS,
 } from '../utils/seminarCertificateClaim';
 
 interface SeminarClaimConfigPanelProps {
   form: DeptForm;
   settings: DeptSettings;
+  allForms?: DeptForm[];
+  allRecords?: FormRecord[];
   readOnly?: boolean;
   onUpdateForm: (updated: DeptForm) => void;
   onOpenCertificateStudio: () => void;
@@ -36,6 +51,8 @@ interface SeminarClaimConfigPanelProps {
 export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = ({
   form,
   settings,
+  allForms = [],
+  allRecords = [],
   readOnly = false,
   onUpdateForm,
   onOpenCertificateStudio,
@@ -44,6 +61,7 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
   onToast,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [rosterPasteDraft, setRosterPasteDraft] = useState('');
 
   useEffect(() => {
     if (!form.closeAt) return;
@@ -56,6 +74,14 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
   const instantEnabled = Boolean(certCfg.instantClaimMode);
   const templateReady = hasUploadedCertificateTemplate(certCfg, form.id);
   const countdown = formatClaimCountdown(form.closeAt, nowMs);
+  const verificationMode = resolveClaimVerificationMode(form);
+  const rosterHashes = Array.isArray(certCfg.rosterAllowedHashes)
+    ? certCfg.rosterAllowedHashes
+    : [];
+  const rosterCount = certCfg.rosterAllowedCount ?? rosterHashes.length;
+  const selectableSourceForms = allForms.filter((f) => f.id !== form.id);
+  const selectedSourceFormId =
+    certCfg.rosterSourceFormId || selectableSourceForms[0]?.id || '';
 
   const patchCertConfig = (patch: Partial<CertificateConfig>, formPatch?: Partial<DeptForm>) => {
     onUpdateForm({
@@ -74,10 +100,14 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
     patchCertConfig(
       {
         instantClaimMode: enabled,
+        claimVerificationMode: enabled ? verificationMode : certCfg.claimVerificationMode,
         enabled: enabled ? true : certCfg.enabled,
         autoSendOnSubmit: enabled ? true : certCfg.autoSendOnSubmit,
         autoDownloadPdf: enabled ? certCfg.autoDownloadPdf !== false : certCfg.autoDownloadPdf,
         autoDownloadPng: enabled ? certCfg.autoDownloadPng !== false : certCfg.autoDownloadPng,
+        emailAttachmentFormat: enabled
+          ? certCfg.emailAttachmentFormat || 'pdf'
+          : certCfg.emailAttachmentFormat,
         showCountdownOnPublicForm: enabled
           ? certCfg.showCountdownOnPublicForm !== false
           : certCfg.showCountdownOnPublicForm,
@@ -91,6 +121,86 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
         : 'Instant Certificate Claim Mode turned off.',
       'info'
     );
+  };
+
+  const handleSelectVerificationMode = (mode: SeminarClaimVerificationMode) => {
+    const existingPin = normalizeSeminarPin(certCfg.accessPin);
+    patchCertConfig({
+      claimVerificationMode: mode,
+      requireAccessPin: mode === 'pin',
+      accessPin: mode === 'pin' ? existingPin || generateSeminarPin(4) : certCfg.accessPin,
+    });
+    const label =
+      mode === 'open'
+        ? 'Open Claim (Duplicate Guard)'
+        : mode === 'pin'
+          ? 'Event PIN Verification'
+          : 'Roster Match Verification';
+    onToast(`Participant verification set to ${label}.`, 'info');
+  };
+
+  const handleSyncRosterFromForm = () => {
+    const sourceForm = selectableSourceForms.find((f) => f.id === selectedSourceFormId);
+    if (!sourceForm) {
+      onToast('Select an existing registration or attendance form to sync from.', 'warning');
+      return;
+    }
+    const result = buildRosterHashesFromRecords({
+      targetFormId: form.id,
+      sourceForm,
+      records: allRecords,
+      checkedInOnly: Boolean(certCfg.rosterCheckedInOnly),
+      existingHashes: rosterHashes,
+    });
+    if (result.matchedRecords === 0) {
+      onToast(
+        certCfg.rosterCheckedInOnly
+          ? `No checked-in attendees with an email or roll number were found in "${sourceForm.title}".`
+          : `No participant emails or roll numbers were found in "${sourceForm.title}".`,
+        'warning'
+      );
+      return;
+    }
+    patchCertConfig({
+      claimVerificationMode: 'roster',
+      requireAccessPin: false,
+      rosterSourceFormId: sourceForm.id,
+      rosterAllowedHashes: result.hashes,
+      rosterAllowedCount: result.totalCount,
+    });
+    onToast(
+      `Synced ${result.matchedRecords} attendee record(s) from "${sourceForm.title}" (${result.totalCount} total authorized identifiers).`,
+      'success'
+    );
+  };
+
+  const handleAddPastedRoster = () => {
+    if (!rosterPasteDraft.trim()) {
+      onToast('Paste at least one email address or roll number first.', 'warning');
+      return;
+    }
+    const result = buildRosterHashesFromText(form.id, rosterPasteDraft, rosterHashes);
+    patchCertConfig({
+      claimVerificationMode: 'roster',
+      requireAccessPin: false,
+      rosterAllowedHashes: result.hashes,
+      rosterAllowedCount: result.totalCount,
+    });
+    setRosterPasteDraft('');
+    onToast(
+      result.addedCount > 0
+        ? `Added ${result.addedCount} authorized roster identifier(s) (${result.totalCount} total).`
+        : 'All pasted entries are already in the authorized roster.',
+      'success'
+    );
+  };
+
+  const handleClearRoster = () => {
+    patchCertConfig({
+      rosterAllowedHashes: [],
+      rosterAllowedCount: 0,
+    });
+    onToast('Cleared authorized roster entries.', 'info');
   };
 
   const handleApplyQuickWindow = (minutes: number, label: string) => {
@@ -119,7 +229,7 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
               Instant QR Seminar Certificate Claim
             </h3>
             <p className="text-[11.5px] text-slate-600 mt-0.5 leading-relaxed">
-              Participants scan the QR code, enter their details, and automatically download their seminar certificate in PDF &amp; PNG plus receive it by email.
+              Participants scan the QR code, submit their details, and automatically download their seminar certificate in PDF &amp; PNG while receiving a personalized PDF + verification link by email.
             </p>
           </div>
         </div>
@@ -147,7 +257,7 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
               <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>
-                  Seminar certificate template is ready — auto-PDF, auto-PNG &amp; auto-email are armed.
+                  Seminar certificate template is ready — instant PDF &amp; PNG download plus PDF email with verification link are armed.
                 </span>
               </div>
               <button
@@ -203,7 +313,7 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
               />
             </label>
             <label className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 cursor-pointer">
-              <span className="text-xs font-semibold text-slate-800">Auto-Email Participant</span>
+              <span className="text-xs font-semibold text-slate-800">Auto-Email PDF + Link</span>
               <input
                 type="checkbox"
                 disabled={readOnly}
@@ -224,75 +334,224 @@ export const SeminarClaimConfigPanel: React.FC<SeminarClaimConfigPanelProps> = (
             </label>
           </div>
 
-          {/* Optional Seminar Hall PIN Protection */}
+          {/* Per-Form Anti-Abuse Verification Mode: Open | Event PIN | Roster Match */}
           <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-start gap-2">
-                <KeyRound className="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" />
+                <ShieldCheck className="w-4 h-4 text-[var(--brand-primary)] shrink-0 mt-0.5" />
                 <div>
                   <p className="text-xs font-bold text-slate-900">
-                    Optional Seminar Hall PIN Code
+                    Participant Verification Gate
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Announce or display this short code in the hall so non-attendees with a forwarded link cannot claim a certificate.
+                    Choose how this seminar form prevents unauthorized claims: open inside timed window, require a live Event PIN, or match strictly against an authorized Roster.
                   </p>
                 </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  data-testid="seminar-require-pin-toggle"
-                  disabled={readOnly}
-                  checked={Boolean(certCfg.requireAccessPin)}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    const existingPin = normalizeSeminarPin(certCfg.accessPin);
-                    patchCertConfig({
-                      requireAccessPin: checked,
-                      accessPin: existingPin || generateSeminarPin(4),
-                    });
-                  }}
-                  className="w-4 h-4 accent-[var(--brand-primary)]"
-                />
-                <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
-                  {certCfg.requireAccessPin ? 'PIN Required' : 'No PIN'}
-                </span>
-              </label>
+              <div
+                role="group"
+                aria-label="Participant verification mode"
+                className="grid grid-cols-3 sm:inline-flex p-0.5 rounded-xl bg-slate-100 border border-slate-200/80 shrink-0"
+              >
+                {(
+                  [
+                    { id: 'open', label: 'Open', icon: Users },
+                    { id: 'pin', label: 'Event PIN', icon: KeyRound },
+                    { id: 'roster', label: 'Roster', icon: UserCheck },
+                  ] as Array<{
+                    id: SeminarClaimVerificationMode;
+                    label: string;
+                    icon: React.ComponentType<{ className?: string }>;
+                  }>
+                ).map((modeItem) => {
+                  const Icon = modeItem.icon;
+                  const active = verificationMode === modeItem.id;
+                  return (
+                    <button
+                      key={modeItem.id}
+                      type="button"
+                      data-testid={`claim-mode-${modeItem.id}-btn`}
+                      disabled={readOnly}
+                      onClick={() => handleSelectVerificationMode(modeItem.id)}
+                      className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors disabled:opacity-40 ${
+                        active
+                          ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      {modeItem.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {certCfg.requireAccessPin && (
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                <label htmlFor="seminar-hall-pin-input" className="sr-only">
-                  Seminar Hall PIN
-                </label>
-                <input
-                  id="seminar-hall-pin-input"
-                  data-testid="seminar-hall-pin-input"
-                  type="text"
-                  maxLength={12}
-                  disabled={readOnly}
-                  value={certCfg.accessPin || ''}
-                  onChange={(e) =>
-                    patchCertConfig({ accessPin: normalizeSeminarPin(e.target.value) })
-                  }
-                  placeholder="e.g., 4829"
-                  className="w-40 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3 text-sm font-mono-tabular font-bold tracking-[0.2em] text-slate-900 uppercase"
-                />
-                <button
-                  type="button"
-                  data-testid="generate-seminar-pin-btn"
-                  disabled={readOnly}
-                  onClick={() => {
-                    const nextPin = generateSeminarPin(4);
-                    patchCertConfig({ accessPin: nextPin });
-                    onToast(`Generated Seminar Hall PIN: ${nextPin}`, 'info');
-                  }}
-                  className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Generate New PIN
-                </button>
+            {verificationMode === 'open' && (
+              <p className="text-[11.5px] text-slate-600 pt-2 border-t border-slate-100">
+                Anyone scanning the QR code during the active time window can claim once. Duplicate protection blocks repeat claims by Email, Roll No, or device.
+              </p>
+            )}
+
+            {verificationMode === 'pin' && (
+              <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
+                <p className="text-[11.5px] text-slate-600">
+                  Display this short PIN on the seminar projector or announce it on stage. Anyone without the code cannot submit or download a certificate.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor="seminar-hall-pin-input" className="sr-only">
+                    Seminar Hall PIN
+                  </label>
+                  <input
+                    id="seminar-hall-pin-input"
+                    data-testid="seminar-hall-pin-input"
+                    type="text"
+                    maxLength={12}
+                    disabled={readOnly}
+                    value={certCfg.accessPin || ''}
+                    onChange={(e) =>
+                      patchCertConfig({
+                        claimVerificationMode: 'pin',
+                        requireAccessPin: true,
+                        accessPin: normalizeSeminarPin(e.target.value),
+                      })
+                    }
+                    placeholder="e.g., 4829"
+                    className="w-40 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3 text-sm font-mono-tabular font-bold tracking-[0.2em] text-slate-900 uppercase"
+                  />
+                  <button
+                    type="button"
+                    data-testid="generate-seminar-pin-btn"
+                    disabled={readOnly}
+                    onClick={() => {
+                      const nextPin = generateSeminarPin(4);
+                      patchCertConfig({
+                        claimVerificationMode: 'pin',
+                        requireAccessPin: true,
+                        accessPin: nextPin,
+                      });
+                      onToast(`Generated Seminar Hall PIN: ${nextPin}`, 'info');
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Generate New PIN
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {verificationMode === 'roster' && (
+              <div
+                data-testid="seminar-roster-config"
+                className="space-y-3 pt-2.5 border-t border-slate-100"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11.5px] text-slate-600">
+                    Only attendees whose Email or Registration/Roll No matches this roster can generate a certificate. Identifiers are stored as privacy-safe hashes.
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      data-testid="seminar-roster-count"
+                      className={`text-xs font-mono-tabular font-bold ${
+                        rosterCount > 0 ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
+                      {rosterCount} authorized {rosterCount === 1 ? 'entry' : 'entries'}
+                    </span>
+                    {rosterCount > 0 && !readOnly && (
+                      <button
+                        type="button"
+                        data-testid="seminar-roster-clear-btn"
+                        onClick={handleClearRoster}
+                        className="min-h-[30px] px-2.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-[11px] font-semibold text-rose-700 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sync from an existing registration / attendance form */}
+                {selectableSourceForms.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/75 p-3 space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      Sync from Existing Registration / Attendance Form
+                    </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <select
+                        aria-label="Source registration form for roster"
+                        data-testid="seminar-roster-source-select"
+                        disabled={readOnly}
+                        value={selectedSourceFormId}
+                        onChange={(e) =>
+                          patchCertConfig({ rosterSourceFormId: e.target.value })
+                        }
+                        className="flex-1 min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
+                      >
+                        {selectableSourceForms.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.title} ({allRecords.filter((r) => r.formId === f.id).length} records)
+                          </option>
+                        ))}
+                      </select>
+                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          disabled={readOnly}
+                          checked={Boolean(certCfg.rosterCheckedInOnly)}
+                          onChange={(e) =>
+                            patchCertConfig({ rosterCheckedInOnly: e.target.checked })
+                          }
+                          className="w-3.5 h-3.5 accent-[var(--brand-primary)]"
+                        />
+                        <span>Checked-in only</span>
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="seminar-roster-sync-btn"
+                        disabled={readOnly}
+                        onClick={handleSyncRosterFromForm}
+                        className="min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-40"
+                      >
+                        Sync Roster
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Paste emails or roll numbers directly */}
+                <div className="space-y-2">
+                  <label
+                    htmlFor="seminar-roster-paste"
+                    className="block text-[11px] font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    Add Emails or Roll Numbers Manually (one per line or comma-separated)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <textarea
+                      id="seminar-roster-paste"
+                      data-testid="seminar-roster-paste-input"
+                      rows={2}
+                      disabled={readOnly}
+                      value={rosterPasteDraft}
+                      onChange={(e) => setRosterPasteDraft(e.target.value)}
+                      placeholder="22MDCS-001, 22MDCS-002, student@uetmardan.edu.pk"
+                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3 py-2 text-xs text-slate-900 resize-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="seminar-roster-add-btn"
+                      disabled={readOnly || !rosterPasteDraft.trim()}
+                      onClick={handleAddPastedRoster}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-45 text-white text-xs font-semibold whitespace-nowrap self-stretch sm:self-end shrink-0"
+                    >
+                      Add to Roster
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

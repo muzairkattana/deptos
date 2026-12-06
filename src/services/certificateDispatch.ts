@@ -188,6 +188,10 @@ export async function dispatchParticipantCertificate(params: {
     origin: origin || (typeof window !== 'undefined' ? window.location.origin : undefined),
   });
 
+  const attachPngInEmail =
+    config.emailAttachmentFormat === 'both' ||
+    (!config.instantClaimMode && config.emailAttachmentFormat !== 'pdf');
+
   // Channel 0: Brevo Server Email API (best for reliable high-volume certificate delivery)
   try {
     const brevoStatus = await fetchBrevoStatus();
@@ -201,8 +205,13 @@ export async function dispatchParticipantCertificate(params: {
           content: bundle.pdfBase64,
         });
       }
-      // Attach PNG copy only when combined payload stays safely under Brevo's size budget
-      if (pngBytes > 0 && pngBytes <= 3_500_000 && pdfBytes + pngBytes <= 6_200_000) {
+      // Attach PNG copy only when explicitly requested ('both') and safely under Brevo's size budget
+      if (
+        attachPngInEmail &&
+        pngBytes > 0 &&
+        pngBytes <= 3_500_000 &&
+        pdfBytes + pngBytes <= 6_200_000
+      ) {
         attachments.push({
           name: `${bundle.fileNameBase}.png`,
           content: pngBase64,
@@ -264,7 +273,7 @@ export async function dispatchParticipantCertificate(params: {
 
       const safePdf = sanitizeHeader(`${bundle.fileNameBase}.pdf`).replace(/"/g, '');
       const safePng = sanitizeHeader(`${bundle.fileNameBase}.png`).replace(/"/g, '');
-      const mime = [
+      const mimeParts = [
         `To: ${sanitizeHeader(recipientEmail)}`,
         `Subject: ${sanitizeHeader(subject)}`,
         'MIME-Version: 1.0',
@@ -283,15 +292,20 @@ export async function dispatchParticipantCertificate(params: {
         '',
         wrapB64(bundle.pdfBase64),
         '',
-        `--${boundary}`,
-        `Content-Type: image/png; name="${safePng}"`,
-        'Content-Transfer-Encoding: base64',
-        `Content-Disposition: attachment; filename="${safePng}"`,
-        '',
-        wrapB64(pngBase64),
-        '',
-        `--${boundary}--`,
-      ].join('\r\n');
+      ];
+      if (attachPngInEmail) {
+        mimeParts.push(
+          `--${boundary}`,
+          `Content-Type: image/png; name="${safePng}"`,
+          'Content-Transfer-Encoding: base64',
+          `Content-Disposition: attachment; filename="${safePng}"`,
+          '',
+          wrapB64(pngBase64),
+          ''
+        );
+      }
+      mimeParts.push(`--${boundary}--`);
+      const mime = mimeParts.join('\r\n');
 
       await sendVerificationEmailViaGmail(encodeUtf8ToBase64Url(mime), gmailToken);
       return {

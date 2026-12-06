@@ -9,7 +9,10 @@ import {
   sanitizePublicSubmissionPayload,
   type PublicBrandingSnapshot,
 } from './formSync.ts';
-import { validateSeminarAccessPin } from './seminarCertificateClaim.ts';
+import {
+  validateSeminarAccessPin,
+  validateSeminarRosterMatch,
+} from './seminarCertificateClaim.ts';
 
 export interface StoredPublicFormEntry {
   workspaceId: string;
@@ -227,6 +230,15 @@ export class SharedFormStore {
       input.data,
       input.attachments
     );
+
+    const rosterCheck = validateSeminarRosterMatch(entry.form, data);
+    if (!rosterCheck.valid) {
+      return {
+        ok: false,
+        status: 403,
+        error: rosterCheck.error || 'Not listed on the authorized seminar roster.',
+      };
+    }
 
     const fieldErrors = validateRecordInput(entry.form, data);
     if (Object.keys(fieldErrors).length > 0) {

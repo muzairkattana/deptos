@@ -5,6 +5,7 @@ import { DEFAULT_UNIVERSITY_LOGO_PATH } from '../data/seedData';
 import {
   isInstantCertificateClaimForm,
   normalizeSeminarPin,
+  resolveClaimVerificationMode,
 } from '../utils/seminarCertificateClaim';
 import { saveOrShareBlob, saveOrShareDataUrl } from '../utils/mobileFileShare';
 
@@ -99,10 +100,12 @@ async function renderQrPosterCanvas(input: QrPosterExportInput): Promise<HTMLCan
 
   const brandColor = settings.extractedLogoColor || settings.accentColor || '#1B3B8C';
   const isCertMode = isInstantCertificateClaimForm(form);
+  const verificationMode = resolveClaimVerificationMode(form);
   const pinCode =
-    includePin && form.certificateConfig?.requireAccessPin
-      ? normalizeSeminarPin(form.certificateConfig.accessPin)
+    includePin && verificationMode === 'pin'
+      ? normalizeSeminarPin(form.certificateConfig?.accessPin)
       : '';
+  const showRosterNotice = isCertMode && verificationMode === 'roster';
 
   // Clean crisp background
   ctx.fillStyle = '#F5F7FB';
@@ -247,7 +250,7 @@ async function renderQrPosterCanvas(input: QrPosterExportInput): Promise<HTMLCan
   const displayUrl = shareUrl.replace(/^https?:\/\//i, '');
   ctx.fillText(displayUrl.slice(0, 62), width / 2, urlY);
 
-  // Optional Seminar Hall PIN box
+  // Optional Seminar Hall PIN or Roster Verification box
   let nextY = urlY + 52;
   if (pinCode) {
     const pinW = 540;
@@ -268,6 +271,29 @@ async function renderQrPosterCanvas(input: QrPosterExportInput): Promise<HTMLCan
     ctx.font = '800 54px "JetBrains Mono", monospace';
     ctx.fillText(pinCode.split('').join(' '), width / 2, nextY + 104);
     nextY += pinH + 46;
+  } else if (showRosterNotice) {
+    const boxW = 920;
+    const boxH = 112;
+    const boxX = (width - boxW) / 2;
+    drawRoundedRect(ctx, boxX, nextY, boxW, boxH, 24);
+    ctx.fillStyle = '#ECFDF5';
+    ctx.fill();
+    ctx.strokeStyle = '#059669';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = '#065F46';
+    ctx.font = '800 23px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText('AUTHORIZED SEMINAR ROSTER REQUIRED', width / 2, nextY + 46);
+
+    ctx.fillStyle = '#047857';
+    ctx.font = '600 22px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText(
+      'Enter your registered Email or Registration / Roll Number to claim',
+      width / 2,
+      nextY + 84
+    );
+    nextY += boxH + 46;
   } else {
     nextY += 28;
   }

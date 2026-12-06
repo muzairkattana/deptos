@@ -128,19 +128,33 @@ export interface CertificateMediaOverlay {
   opacity?: number;
 }
 
+export type SeminarClaimVerificationMode = 'open' | 'pin' | 'roster';
+
 export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
   /** Enables streamlined Seminar Certificate Claim mode (instant PDF+PNG auto-download + auto-email, no Verification Badge override) */
   instantClaimMode?: boolean;
+  /** Per-form anti-abuse verification mode chosen by admin: Open, Event PIN, or Roster Match */
+  claimVerificationMode?: SeminarClaimVerificationMode;
   /** Auto-downloads personalized seminar certificate in PDF upon participant submission */
   autoDownloadPdf?: boolean;
   /** Auto-downloads personalized seminar certificate in PNG upon participant submission */
   autoDownloadPng?: boolean;
+  /** Controls email attachment payload: personalized PDF + verification link (recommended for large halls) or PDF + PNG */
+  emailAttachmentFormat?: 'pdf' | 'both';
   /** Requires participants to enter the seminar hall PIN code before claiming their certificate */
   requireAccessPin?: boolean;
   /** Short 4-8 character seminar hall PIN displayed on projector/announced in hall */
   accessPin?: string;
+  /** Optional source form ID whose registered/checked-in attendees populate the allowed roster */
+  rosterSourceFormId?: string;
+  /** When syncing from a source form, restrict roster strictly to checked-in (Present) attendees */
+  rosterCheckedInOnly?: boolean;
+  /** Privacy-safe per-form salted hashes of authorized emails / registration numbers (no raw PII in public form docs) */
+  rosterAllowedHashes?: string[];
+  /** Human-readable count of unique authorized roster entries */
+  rosterAllowedCount?: number;
   /** Displays live closing countdown timer on the public participant claim page */
   showCountdownOnPublicForm?: boolean;
   /** Strictly binds this certificate template to a single form ID so it never leaks to other forms */

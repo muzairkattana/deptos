@@ -2,18 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeptForm } from '../types';
 import {
+  buildRosterHashesFromRecords,
+  buildRosterHashesFromText,
   computeQuickWindowCloseAt,
   createSeminarCertificateFormTemplate,
   extendCloseAtWindow,
   formatClaimCountdown,
   generateSeminarPin,
+  hashRosterIdentifier,
   isInstantCertificateClaimForm,
   isInstantCertificateReady,
+  normalizeRosterIdentifier,
   normalizeSeminarPin,
+  resolveClaimVerificationMode,
   resolveInstantClaimBehavior,
   validateSeminarAccessPin,
+  validateSeminarRosterMatch,
 } from './seminarCertificateClaim';
 import { evaluateFormAvailability } from './formLifecycle';
+import { applyRecordAttendance } from './attendanceEngine';
 
 function makeSeminarForm(overrides: Partial<DeptForm> = {}): DeptForm {
   const base = createSeminarCertificateFormTemplate(
@@ -55,10 +62,12 @@ test('validateSeminarAccessPin enforces optional Seminar Hall PIN when enabled',
   const formWithPin = makeSeminarForm();
   formWithPin.certificateConfig = {
     ...formWithPin.certificateConfig!,
+    claimVerificationMode: 'pin',
     requireAccessPin: true,
     accessPin: 'AI26',
   };
 
+  assert.equal(resolveClaimVerificationMode(formWithPin), 'pin');
   assert.equal(validateSeminarAccessPin(formWithPin, '').valid, false);
   assert.equal(validateSeminarAccessPin(formWithPin, '9999').valid, false);
   assert.equal(validateSeminarAccessPin(formWithPin, ' ai26 ').valid, true);
@@ -67,6 +76,7 @@ test('validateSeminarAccessPin enforces optional Seminar Hall PIN when enabled',
   const formNoPin = makeSeminarForm();
   formNoPin.certificateConfig = {
     ...formNoPin.certificateConfig!,
+    claimVerificationMode: 'open',
     requireAccessPin: false,
     accessPin: 'AI26',
   };
@@ -74,7 +84,125 @@ test('validateSeminarAccessPin enforces optional Seminar Hall PIN when enabled',
   assert.equal(validateSeminarAccessPin(formNoPin, '').required, false);
 });
 
-test('resolveInstantClaimBehavior suppresses Verification Badge and enables PDF + PNG + Email when template exists', () => {
+test('Roster Match mode normalizes emails & roll numbers, hashes safely, and blocks non-roster visitors', () => {
+  const form = makeSeminarForm({ id: 'form-roster-1' });
+  assert.equal(normalizeRosterIdentifier('  22MDCS-001 '), '22mdcs001');
+  assert.equal(normalizeRosterIdentifier(' Alice@UETMardan.EDU.PK '), 'alice@uetmardan.edu.pk');
+
+  const parsed = buildRosterHashesFromText(
+    form.id,
+    '22MDCS-001, student.one@uetmardan.edu.pk\n22MDCS-002'
+  );
+  assert.equal(parsed.totalCount, 3);
+  assert.equal(parsed.addedCount, 3);
+  // Ensure raw email is never stored in hashes
+  assert.equal(
+    parsed.hashes.some((h) => h.includes('student.one')),
+    false
+  );
+  assert.equal(
+    parsed.hashes.includes(hashRosterIdentifier(form.id, '22mdcs 001')),
+    true
+  );
+
+  const rosterForm: DeptForm = {
+    ...form,
+    certificateConfig: {
+      ...form.certificateConfig!,
+      claimVerificationMode: 'roster',
+      requireAccessPin: false,
+      rosterAllowedHashes: parsed.hashes,
+      rosterAllowedCount: parsed.totalCount,
+    },
+  };
+
+  assert.equal(resolveClaimVerificationMode(rosterForm), 'roster');
+  assert.equal(resolveInstantClaimBehavior(rosterForm).requireRosterMatch, true);
+  assert.equal(resolveInstantClaimBehavior(rosterForm).requireAccessPin, false);
+
+  // Authorized roll number (different casing/spacing) passes
+  const matchByRoll = validateSeminarRosterMatch(rosterForm, {
+    fullName: 'Ali Khan',
+    regNo: '22mdcs 001',
+    email: 'other@example.com',
+  });
+  assert.equal(matchByRoll.valid, true);
+
+  // Authorized email passes
+  const matchByEmail = validateSeminarRosterMatch(rosterForm, {
+    fullName: 'Sara Ahmad',
+    regNo: 'UNLISTED-99',
+    email: 'STUDENT.ONE@uetmardan.edu.pk',
+  });
+  assert.equal(matchByEmail.valid, true);
+
+  // Unauthorized outsider is strictly blocked
+  const outsider = validateSeminarRosterMatch(rosterForm, {
+    fullName: 'Random Outsider',
+    regNo: '99FAKE-999',
+    email: 'outsider@gmail.com',
+  });
+  assert.equal(outsider.valid, false);
+  assert.match(outsider.error || '', /authorized seminar roster/i);
+});
+
+test('buildRosterHashesFromRecords syncs from source form and respects checkedInOnly toggle', () => {
+  const sourceForm = makeSeminarForm({ id: 'reg-form-1' });
+  const records = [
+    applyRecordAttendance(
+      {
+        id: 'r1',
+        formId: 'reg-form-1',
+        submittedAt: '2026-12-04T09:00:00Z',
+        status: 'Verified',
+        syncState: 'Synced',
+        data: { fullName: 'Ayesha', regNo: '23MDCS-10', email: 'ayesha@uetmardan.edu.pk' },
+      },
+      'Present',
+      'qr'
+    ),
+    applyRecordAttendance(
+      {
+        id: 'r2',
+        formId: 'reg-form-1',
+        submittedAt: '2026-12-04T09:05:00Z',
+        status: 'Pending',
+        syncState: 'Synced',
+        data: { fullName: 'Bilal', regNo: '23MDCS-11', email: 'bilal@uetmardan.edu.pk' },
+      },
+      'Absent',
+      'manual'
+    ),
+  ];
+
+  const allSynced = buildRosterHashesFromRecords({
+    targetFormId: 'cert-form-1',
+    sourceForm,
+    records,
+    checkedInOnly: false,
+  });
+  assert.equal(allSynced.matchedRecords, 2);
+  assert.equal(allSynced.totalCount, 4); // 2 regNos + 2 emails
+
+  const presentOnly = buildRosterHashesFromRecords({
+    targetFormId: 'cert-form-1',
+    sourceForm,
+    records,
+    checkedInOnly: true,
+  });
+  assert.equal(presentOnly.matchedRecords, 1);
+  assert.equal(presentOnly.totalCount, 2);
+  assert.equal(
+    presentOnly.hashes.includes(hashRosterIdentifier('cert-form-1', 'ayesha@uetmardan.edu.pk')),
+    true
+  );
+  assert.equal(
+    presentOnly.hashes.includes(hashRosterIdentifier('cert-form-1', 'bilal@uetmardan.edu.pk')),
+    false
+  );
+});
+
+test('resolveInstantClaimBehavior suppresses Verification Badge and defaults email attachment to PDF + verification link', () => {
   const readyForm = makeSeminarForm();
   assert.equal(isInstantCertificateClaimForm(readyForm), true);
   assert.equal(isInstantCertificateReady(readyForm), true);
@@ -85,6 +213,7 @@ test('resolveInstantClaimBehavior suppresses Verification Badge and enables PDF 
   assert.equal(behavior.autoDownloadPdf, true);
   assert.equal(behavior.autoDownloadPng, true);
   assert.equal(behavior.autoEmailCertificate, true);
+  assert.equal(behavior.emailAttachmentFormat, 'pdf');
   assert.equal(behavior.suppressVerificationBadge, true);
 
   // Without uploaded template, instant claim is NOT ready so it will never crash on submit

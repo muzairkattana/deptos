@@ -1704,6 +1704,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
               <SeminarClaimConfigPanel
                 form={activeForm}
                 settings={settings}
+                allForms={forms}
+                allRecords={records}
                 readOnly={readOnly}
                 onUpdateForm={onUpdateForm}
                 onOpenCertificateStudio={() => setLaunchTab('certificates')}

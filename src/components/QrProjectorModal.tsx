@@ -12,6 +12,7 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
   generateSeminarPin,
   isInstantCertificateClaimForm,
   normalizeSeminarPin,
+  resolveClaimVerificationMode,
 } from '../utils/seminarCertificateClaim';
 import {
   downloadSeminarQrPosterPdf,
@@ -112,10 +114,16 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
     nowMs
   );
   const countdown = formatClaimCountdown(form.closeAt, nowMs);
+  const verificationMode = resolveClaimVerificationMode(form);
   const pinRequired = Boolean(
-    form.certificateConfig?.requireAccessPin &&
-      normalizeSeminarPin(form.certificateConfig.accessPin).length >= 3
+    verificationMode === 'pin' &&
+      normalizeSeminarPin(form.certificateConfig?.accessPin).length >= 3
   );
+  const rosterRequired = Boolean(isCertMode && verificationMode === 'roster');
+  const rosterCount =
+    form.certificateConfig?.rosterAllowedCount ??
+    form.certificateConfig?.rosterAllowedHashes?.length ??
+    0;
   const activePin = normalizeSeminarPin(form.certificateConfig?.accessPin);
   const logoSrc =
     settings.universityLogoDataUrl || settings.logoDataUrl || DEFAULT_UNIVERSITY_LOGO_PATH;
@@ -379,6 +387,26 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
                       New PIN
                     </button>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* Roster Match Active Stage Notice */}
+            {rosterRequired && (
+              <div
+                data-testid="projector-roster-panel"
+                className="rounded-2xl bg-emerald-500/12 border border-emerald-400/35 p-4 sm:p-5 flex items-start gap-3.5"
+              >
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-emerald-300">
+                    Registered Attendees Only · Roster Lock ({rosterCount})
+                  </p>
+                  <p className="text-sm text-slate-200 leading-relaxed">
+                    Enter the same Email or Registration / Roll Number you used when registering or checking in to unlock your seminar certificate.
+                  </p>
                 </div>
               </div>
             )}

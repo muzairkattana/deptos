@@ -170,6 +170,7 @@ import {
   resolveInstantClaimBehavior,
   saveDeviceClaimReceipt,
   validateSeminarAccessPin,
+  validateSeminarRosterMatch,
 } from './utils/seminarCertificateClaim';
 import {
   bindCertificateConfigToForm,
@@ -632,7 +633,11 @@ export default function App() {
             prev.form.openAt !== nextForm!.openAt ||
             prev.form.certificateConfig?.accessPin !== nextForm!.certificateConfig?.accessPin ||
             prev.form.certificateConfig?.requireAccessPin !==
-              nextForm!.certificateConfig?.requireAccessPin;
+              nextForm!.certificateConfig?.requireAccessPin ||
+            prev.form.certificateConfig?.claimVerificationMode !==
+              nextForm!.certificateConfig?.claimVerificationMode ||
+            (prev.form.certificateConfig?.rosterAllowedHashes?.length ?? 0) !==
+              (nextForm!.certificateConfig?.rosterAllowedHashes?.length ?? 0);
           if (!statusChanged && nextServerCount === (prev.serverSubmissionCount ?? 0)) {
             return prev;
           }
@@ -4327,14 +4332,26 @@ export default function App() {
     lastLocalFormEditRef.current.set(normalizedUpdated.id, Date.now());
     setForms((prev) => prev.map((f) => (f.id === normalizedUpdated.id ? normalizedUpdated : f)));
 
-    // Immediately propagate status / closedMessage changes to live public endpoints so closing a form takes effect right away
+    // Immediately propagate status / closedMessage / certificate claim config changes to live public endpoints so closing or locking a form takes effect right away
     const lifecycleChanged =
       !previous ||
       previous.status !== normalizedUpdated.status ||
       (previous.closedMessage || '') !== (normalizedUpdated.closedMessage || '') ||
       (previous.closeAt || '') !== (normalizedUpdated.closeAt || '') ||
       (previous.openAt || '') !== (normalizedUpdated.openAt || '') ||
-      previous.maxResponses !== normalizedUpdated.maxResponses;
+      previous.maxResponses !== normalizedUpdated.maxResponses ||
+      previous.certificateConfig?.instantClaimMode !==
+        normalizedUpdated.certificateConfig?.instantClaimMode ||
+      previous.certificateConfig?.claimVerificationMode !==
+        normalizedUpdated.certificateConfig?.claimVerificationMode ||
+      previous.certificateConfig?.requireAccessPin !==
+        normalizedUpdated.certificateConfig?.requireAccessPin ||
+      (previous.certificateConfig?.accessPin || '') !==
+        (normalizedUpdated.certificateConfig?.accessPin || '') ||
+      (previous.certificateConfig?.rosterAllowedHashes?.length ?? 0) !==
+        (normalizedUpdated.certificateConfig?.rosterAllowedHashes?.length ?? 0) ||
+      Boolean(previous.certificateConfig?.templateDataUrl) !==
+        Boolean(normalizedUpdated.certificateConfig?.templateDataUrl);
     if (lifecycleChanged && normalizedUpdated.title.trim()) {
       const liveWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
       const liveBranding = extractPublicBranding(settingsRef.current);
@@ -5118,6 +5135,16 @@ export default function App() {
       }
       setPublicSeminarPinError('');
 
+      // Validate authorized Seminar Roster match when Roster Verification mode is enabled
+      const initialRosterCheck = validateSeminarRosterMatch(publicForm, publicValues);
+      if (!initialRosterCheck.valid) {
+        setPublicDuplicateError(
+          initialRosterCheck.error ||
+            'Your email or registration number was not found on the authorized seminar roster.'
+        );
+        return;
+      }
+
       // Device-level duplicate claim lock for seminar certificate forms when preventDuplicates is active
       if (claimBehavior.instantClaim && publicForm.preventDuplicates && existingDeviceClaimReceipt) {
         setPublicDuplicateError(
@@ -5256,6 +5283,22 @@ export default function App() {
           });
           setPublicSeminarPinError(
             freshPinCheck.error || 'The seminar hall PIN has changed. Please enter the current PIN.'
+          );
+          return;
+        }
+
+        // Re-verify Seminar Roster Match against the freshly fetched form
+        const freshRosterCheck = validateSeminarRosterMatch(latestFormForCheck, publicValues);
+        if (!freshRosterCheck.valid) {
+          setPublicResolved({
+            workspaceData: publicWs,
+            form: latestFormForCheck,
+            fromServer: publicResolved?.fromServer,
+            serverSubmissionCount: latestServerCount,
+          });
+          setPublicDuplicateError(
+            freshRosterCheck.error ||
+              'Your email or registration number is not on the authorized seminar roster.'
           );
           return;
         }
@@ -5748,16 +5791,33 @@ export default function App() {
                           )}
                         </div>
                         <p className="text-[11.5px] text-slate-600 leading-relaxed">
-                          Submit your attendance details to automatically download your personalized seminar certificate
-                          {claimBehavior.autoDownloadPdf && claimBehavior.autoDownloadPng
-                            ? ' in PDF and PNG'
-                            : claimBehavior.autoDownloadPdf
-                              ? ' in PDF'
-                              : claimBehavior.autoDownloadPng
-                                ? ' in PNG'
+                          {claimBehavior.certificateReady ? (
+                            <>
+                              Submit your attendance details to automatically download your personalized seminar certificate
+                              {claimBehavior.autoDownloadPdf && claimBehavior.autoDownloadPng
+                                ? ' in PDF and PNG'
+                                : claimBehavior.autoDownloadPdf
+                                  ? ' in PDF'
+                                  : claimBehavior.autoDownloadPng
+                                    ? ' in PNG'
+                                    : ''}
+                              {claimBehavior.autoEmailCertificate
+                                ? ' and receive a personalized PDF + verification link by email'
                                 : ''}
-                          {claimBehavior.autoEmailCertificate ? ' and receive a copy by email' : ''}.
+                              .
+                            </>
+                          ) : (
+                            'Submit your attendance details to record your seminar participation. Your organizer is finalizing the certificate template for instant download.'
+                          )}
                         </p>
+                        {claimBehavior.requireRosterMatch && (
+                          <p
+                            data-testid="public-seminar-roster-note"
+                            className="text-[11.5px] font-semibold text-emerald-800 pt-0.5"
+                          >
+                            Roster Verification Active: Enter the exact Email or Registration / Roll Number from the authorized seminar attendee list.
+                          </p>
+                        )}
                       </div>
                     )}
                     {availability?.canAccept && publicForm.paymentConfig?.enabled && (
@@ -6523,7 +6583,9 @@ export default function App() {
                               {publicSubmitStage ||
                                 (claimBehavior.certificateReady
                                   ? 'Generating Seminar Certificate (PDF & PNG)…'
-                                  : 'Submitting & Preparing Verification Badge…')}
+                                  : claimBehavior.instantClaim
+                                    ? 'Recording Seminar Attendance…'
+                                    : 'Submitting & Preparing Verification Badge…')}
                             </>
                           ) : existingDeviceClaimReceipt ? (
                             'Certificate Already Claimed on This Device'
@@ -6534,6 +6596,11 @@ export default function App() {
                               <Award className="w-4 h-4" />
                               Claim &amp; Download Seminar Certificate
                             </>
+                          ) : claimBehavior.instantClaim ? (
+                            <>
+                              <Award className="w-4 h-4" />
+                              Submit Seminar Attendance
+                            </>
                           ) : (
                             'Submit & Download Verification Badge'
                           )}
@@ -6541,7 +6608,9 @@ export default function App() {
                         <p className="text-[11px] text-slate-500 text-center">
                           {claimBehavior.certificateReady
                             ? 'Your personalized seminar certificate will download automatically in PDF and PNG and be emailed to your address.'
-                            : 'Your official Verification Badge will download automatically in PNG and PDF upon submission.'}
+                            : claimBehavior.instantClaim
+                              ? 'Your seminar attendance will be verified and recorded immediately; certificate delivery activates once the organizer uploads the template.'
+                              : 'Your official Verification Badge will download automatically in PNG and PDF upon submission.'}
                         </p>
                       </div>
                     </form>

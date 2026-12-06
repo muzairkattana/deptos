@@ -58,8 +58,29 @@ interface HomeViewProps {
   onOpenCertificatesTool: () => void;
   onOpenContactsTool: () => void;
   onOpenNotesTool: () => void;
-  onOpenDepartmentRecords?: (formId: string | null, departmentKey: string | null) => void;
-  onOpenDepartmentAttendance?: (formId: string | null, departmentKey: string | null) => void;
+  onOpenDepartmentRecords?: (
+    formId: string | null,
+    departmentKey: string | null,
+    options?: {
+      departmentName?: string;
+      attendanceFilter?: 'All' | 'Present' | 'Absent';
+      groupByDepartment?: boolean;
+      explanation?: string;
+    }
+  ) => void;
+  onOpenDepartmentAttendance?: (
+    formId: string | null,
+    departmentKey: string | null,
+    options?: {
+      departmentName?: string;
+      attendanceFilter?: 'all' | 'present' | 'absent';
+      groupByDepartment?: boolean;
+      explanation?: string;
+    }
+  ) => void;
+  onOpenActiveForms?: () => void;
+  onOpenSubmissions?: () => void;
+  onOpenRecentRecord?: (record: FormRecord) => void;
   portalRoleLabel?: string;
   departments?: DepartmentPortalAccount[];
   isUniversityAdmin?: boolean;
@@ -90,6 +111,9 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   onOpenNotesTool,
   onOpenDepartmentRecords,
   onOpenDepartmentAttendance,
+  onOpenActiveForms,
+  onOpenSubmissions,
+  onOpenRecentRecord,
   portalRoleLabel,
   departments,
   isUniversityAdmin = false,
@@ -171,7 +195,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.06em] text-[var(--brand-text-on-soft)] leading-snug line-clamp-2">
                 {settings.universityName}
               </p>
-              <h1 className="font-display text-lg sm:text-2xl font-extrabold text-slate-900 tracking-tight text-balance mt-0.5 leading-tight">
+              <h1 className="font-display fluid-hero-title font-extrabold text-slate-900 tracking-tight text-balance mt-0.5 leading-tight">
                 {settings.departmentName}
               </h1>
               <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -214,11 +238,12 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
       </section>
 
       {/* 4-Column Interactive KPI Strip (2x2 clean grid on mobile, 4-up on desktop) */}
-      <section aria-label="Organization key metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <section aria-label="Organization key metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <button
           type="button"
-          onClick={() => onNavigate('forms')}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[var(--brand-border)] p-4 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          data-testid="home-kpi-active-forms"
+          onClick={() => (onOpenActiveForms ? onOpenActiveForms() : onNavigate('forms'))}
+          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[var(--brand-border)] hover:bg-slate-50/40 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-600 truncate">Active Forms</p>
@@ -226,7 +251,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               <FilePlus2 className="w-4 h-4" />
             </span>
           </div>
-          <p className="mt-2.5 text-2xl sm:text-3xl font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
             {stats.activeForms}
           </p>
           <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 truncate">
@@ -236,8 +261,9 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('records')}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-300 p-4 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          data-testid="home-kpi-submissions"
+          onClick={() => (onOpenSubmissions ? onOpenSubmissions() : onNavigate('records'))}
+          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-300 hover:bg-emerald-50/20 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-600 truncate">Submissions</p>
@@ -245,7 +271,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               <FileSpreadsheet className="w-4 h-4" />
             </span>
           </div>
-          <p className="mt-2.5 text-2xl sm:text-3xl font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
             {stats.totalRecords}
           </p>
           <p className="mt-1.5 text-[11px] sm:text-xs text-emerald-700 font-medium truncate">
@@ -255,8 +281,9 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
+          data-testid="home-kpi-needs-review"
           onClick={() => (onOpenNeedsReview ? onOpenNeedsReview() : onNavigate('records'))}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-amber-300 p-4 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-amber-300 hover:bg-amber-50/20 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-600 truncate">Needs Review</p>
@@ -264,7 +291,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               <AlertTriangle className="w-4 h-4" />
             </span>
           </div>
-          <p className="mt-2.5 text-2xl sm:text-3xl font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
             {stats.pendingRecords + stats.flaggedRecords}
           </p>
           <p className="mt-1.5 text-[11px] sm:text-xs text-amber-700 font-medium truncate">
@@ -275,8 +302,9 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
+          data-testid="home-kpi-directory"
           onClick={onOpenContactsTool}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 p-4 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/40 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-600 truncate">Directory</p>
@@ -284,7 +312,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               <Users className="w-4 h-4" />
             </span>
           </div>
-          <p className="mt-2.5 text-2xl sm:text-3xl font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
             {stats.totalContacts}
           </p>
           <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 truncate">
@@ -312,14 +340,14 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
         <button
           type="button"
           onClick={onOpenCertificatesTool}
-          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-400 text-left flex items-center gap-3 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-400 text-left flex items-center gap-2.5 sm:gap-3 shadow-2xs transition-colors active:scale-[0.99]"
         >
           <div className="w-10 h-10 rounded-xl bg-emerald-50 group-hover:bg-emerald-600 text-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
             <Award className="w-5 h-5" />
           </div>
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">Certificates</p>
-            <p className="text-[11px] text-slate-500 truncate">Design &amp; download</p>
+            <p className="text-[11px] text-slate-500 truncate">Design &amp; export</p>
           </div>
         </button>
 
@@ -541,7 +569,12 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                     <button
                       key={rec.id}
                       type="button"
-                      onClick={() => onSelectFormForRecords(rec.formId)}
+                      data-testid={`home-recent-record-${rec.id}`}
+                      onClick={() =>
+                        onOpenRecentRecord
+                          ? onOpenRecentRecord(rec)
+                          : onSelectFormForRecords(rec.formId)
+                      }
                       className="w-full px-4 sm:px-6 py-3.5 text-left flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
                     >
                       <div className="min-w-0">
@@ -658,7 +691,12 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                             ? 'bg-rose-50/70 border-rose-200/70'
                             : 'bg-slate-50 border-slate-200';
                   return (
-                    <div key={note.id} className={`rounded-xl border p-3 ${bgClass}`}>
+                    <button
+                      key={note.id}
+                      type="button"
+                      onClick={onOpenNotesTool}
+                      className={`w-full text-left rounded-xl border p-3 hover:opacity-95 transition-opacity ${bgClass}`}
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="text-xs sm:text-sm font-semibold text-slate-900">{note.title}</h3>
                         <Pin className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
@@ -672,7 +710,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                           ? ` · ${doneCount}/${note.checklist.length} tasks done`
                           : ''}
                       </p>
-                    </div>
+                    </button>
                   );
                 })}
               </div>

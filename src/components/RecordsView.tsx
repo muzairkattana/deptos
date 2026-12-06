@@ -153,6 +153,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [search, setSearch] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [attendanceFilter, setAttendanceFilter] = useState<'All' | 'Present' | 'Absent'>('All');
   const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
   const [groupByDepartment, setGroupByDepartment] = useState(false);
   const [certFilter, setCertFilter] = useState<'All' | CertificateDeliveryStatus>('All');
@@ -196,20 +197,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
   const activeForm = forms.find((f) => f.id === selectedFormId) || forms[0] || null;
 
-  // Apply external filter triggered by AI Copilot or Dashboard department drill-down
+  // Apply external filter triggered by Dashboard quick-view, University portal, or AI Copilot
   useEffect(() => {
     if (!externalFilter) return;
     if (externalFilter.formId) onSelectForm(externalFilter.formId);
-    if (externalFilter.departmentKey !== undefined) {
-      setDepartmentFilter(externalFilter.departmentKey || null);
+    setDepartmentFilter(externalFilter.departmentKey || null);
+    setSemesterFilter('All');
+    setStatusFilter(externalFilter.statusFilter || 'All');
+    setAttendanceFilter(externalFilter.attendanceFilter || 'All');
+    setPaymentFilter(externalFilter.paymentFilter || 'All');
+    setCertFilter(externalFilter.certificateFilter || 'All');
+    if (typeof externalFilter.groupByDepartment === 'boolean') {
+      setGroupByDepartment(externalFilter.groupByDepartment);
     }
-    if (externalFilter.certificateFilter) setCertFilter(externalFilter.certificateFilter);
-    if (externalFilter.statusFilter) setStatusFilter(externalFilter.statusFilter);
-    if (typeof externalFilter.search === 'string') setSearch(externalFilter.search);
+    setSearch(typeof externalFilter.search === 'string' ? externalFilter.search : '');
     setDuplicatesOnly(Boolean(externalFilter.duplicatesOnly));
   }, [externalFilter, onSelectForm]);
 
-  // Open a specific candidate record immediately (e.g., from QR Verification Scanner)
+  // Open a specific candidate record immediately (e.g., from Dashboard Recent Submissions or QR Scanner)
   useEffect(() => {
     if (!focusRecordId) return;
     const target = records.find((r) => r.id === focusRecordId);
@@ -218,6 +223,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     setSearch('');
     setSemesterFilter('All');
     setStatusFilter('All');
+    setAttendanceFilter('All');
+    setPaymentFilter('All');
     setDepartmentFilter(null);
     setCertFilter('All');
     setDuplicatesOnly(false);
@@ -342,6 +349,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       ) {
         return false;
       }
+      if (attendanceFilter !== 'All' && getRecordAttendance(rec).status !== attendanceFilter) {
+        return false;
+      }
       if (certFilter !== 'All' && getEffectiveCertStatus(rec) !== certFilter) {
         return false;
       }
@@ -358,6 +368,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     search,
     semesterFilter,
     statusFilter,
+    attendanceFilter,
     departmentFilter,
     departmentSummary.recordDepartmentMap,
     certFilter,
@@ -388,6 +399,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     search,
     semesterFilter,
     statusFilter,
+    attendanceFilter,
     departmentFilter,
     certFilter,
     paymentFilter,
@@ -726,7 +738,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
         <div className="bg-luminous-banner px-5 sm:px-6 py-5 text-slate-900 border-b border-sky-200/75 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
+              <h1 className="font-display fluid-hero-title font-bold text-slate-900 tracking-tight truncate">
                 Records &amp; Tables
               </h1>
               <p className="text-xs text-slate-600 mt-1">
@@ -1012,6 +1024,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
             <select
               aria-label="Filter by status"
+              data-testid="records-status-filter"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
@@ -1020,6 +1033,18 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               <option value="Verified">Verified</option>
               <option value="Pending">Pending</option>
               <option value="Flagged">Flagged</option>
+            </select>
+
+            <select
+              aria-label="Filter by attendance"
+              data-testid="records-attendance-filter"
+              value={attendanceFilter}
+              onChange={(e) => setAttendanceFilter(e.target.value as 'All' | 'Present' | 'Absent')}
+              className="w-full sm:w-auto min-h-[42px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+            >
+              <option value="All">All Attendance</option>
+              <option value="Present">Present</option>
+              <option value="Absent">Absent</option>
             </select>
 
             <select
@@ -1074,6 +1099,96 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Active Filter & Local Duplicate Strip (immediately below search/filters so Quick-View banners are always visible above the fold) */}
+        {(externalFilter ||
+          duplicatesOnly ||
+          statusFilter !== 'All' ||
+          attendanceFilter !== 'All' ||
+          departmentFilter !== null ||
+          certFilter !== 'All' ||
+          paymentFilter !== 'All' ||
+          duplicateGroups.length > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {(externalFilter?.explanation ||
+                duplicatesOnly ||
+                statusFilter !== 'All' ||
+                attendanceFilter !== 'All' ||
+                departmentFilter !== null ||
+                certFilter !== 'All' ||
+                paymentFilter !== 'All') && (
+                <div
+                  data-testid="records-quick-filter-banner"
+                  className="flex flex-wrap items-center gap-2 text-[var(--brand-text-on-soft)] bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] rounded-lg px-3 py-1.5"
+                >
+                  <Award className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {externalFilter?.explanation ||
+                      [
+                        departmentFilter
+                          ? `Department: ${
+                              departmentSummary.departments.find((d) => d.key === departmentFilter)
+                                ?.name || departmentFilter
+                            }`
+                          : null,
+                        statusFilter !== 'All' ? `Status: ${statusFilter}` : null,
+                        attendanceFilter !== 'All' ? `Attendance: ${attendanceFilter}` : null,
+                        paymentFilter !== 'All'
+                          ? `Payment: ${
+                              paymentFilter === 'Refunded' ? 'Repaid / Refunded' : paymentFilter
+                            }`
+                          : null,
+                        certFilter !== 'All' ? `Certificate: ${certFilter}` : null,
+                        duplicatesOnly ? 'Duplicate records only' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                  </span>
+                  <span className="font-mono-tabular font-semibold text-slate-700">
+                    ({visibleRecords.length})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="records-reset-quick-filter"
+                    onClick={() => {
+                      setDepartmentFilter(null);
+                      setSemesterFilter('All');
+                      setStatusFilter('All');
+                      setAttendanceFilter('All');
+                      setCertFilter('All');
+                      setPaymentFilter('All');
+                      setGroupByDepartment(false);
+                      setDuplicatesOnly(false);
+                      setSearch('');
+                      onClearExternalFilter?.();
+                    }}
+                    className="font-bold hover:underline ml-1"
+                  >
+                    Reset
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {duplicateGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDuplicatesOnly((prev) => !prev)}
+                className="flex items-center gap-2 text-amber-800 bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 rounded-lg px-3 py-1.5 transition-colors text-left"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Duplicate registration detected:{' '}
+                  {duplicateGroups.map((g) => `${g.value} (${g.recordIds.length}×)`).join(', ')}
+                </span>
+                <span className="font-semibold underline ml-1 whitespace-nowrap">
+                  {duplicatesOnly ? 'Show All' : 'Filter Duplicates'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Participant Payment & University Refund (Pay / Repay) Overview Strip */}
         {activeForm && (
@@ -1437,56 +1552,6 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         )}
 
-        {/* Active Filter & Local Duplicate Strip */}
-        {(externalFilter || duplicatesOnly || certFilter !== 'All' || paymentFilter !== 'All' || duplicateGroups.length > 0) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              {(externalFilter?.explanation || duplicatesOnly || certFilter !== 'All' || paymentFilter !== 'All') && (
-                <div className="flex items-center gap-2 text-[var(--brand-text-on-soft)] bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] rounded-lg px-3 py-1.5">
-                  <Award className="w-3.5 h-3.5" />
-                  <span>
-                    {externalFilter?.explanation ||
-                      (paymentFilter !== 'All'
-                        ? `Payment filter: ${paymentFilter === 'Refunded' ? 'Repaid / Refunded' : paymentFilter}`
-                        : duplicatesOnly
-                          ? 'Showing duplicate records only'
-                          : `Certificate filter: ${certFilter}`)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDepartmentFilter(null);
-                      setCertFilter('All');
-                      setPaymentFilter('All');
-                      setDuplicatesOnly(false);
-                      onClearExternalFilter?.();
-                    }}
-                    className="font-bold hover:underline ml-1"
-                  >
-                    Reset
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {duplicateGroups.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setDuplicatesOnly((prev) => !prev)}
-                className="flex items-center gap-2 text-amber-800 bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 rounded-lg px-3 py-1.5 transition-colors text-left"
-              >
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Duplicate registration detected:{' '}
-                  {duplicateGroups.map((g) => `${g.value} (${g.recordIds.length}×)`).join(', ')}
-                </span>
-                <span className="font-semibold underline ml-1 whitespace-nowrap">
-                  {duplicatesOnly ? 'Show All' : 'Filter Duplicates'}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
         </div>
       </section>
 

@@ -706,7 +706,18 @@ export interface ExternalRecordFilter {
   departmentKey?: string | null;
   certificateFilter?: 'All' | CertificateDeliveryStatus;
   statusFilter?: 'All' | RecordStatus;
+  attendanceFilter?: 'All' | 'Present' | 'Absent';
+  paymentFilter?: 'All' | PaymentStatus;
+  groupByDepartment?: boolean;
   search?: string;
   duplicatesOnly?: boolean;
+  explanation?: string;
+}
+
+export interface ExternalAttendanceFilter {
+  formId?: string | null;
+  departmentKey?: string | null;
+  attendanceFilter?: 'all' | 'present' | 'absent';
+  groupByDepartment?: boolean;
   explanation?: string;
 }

@@ -120,50 +120,113 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
         </div>
       </div>
 
-      {/* 6-Up Cross-Department Executive KPI Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Portals Tracked</p>
+      {/* 6-Up Interactive Cross-Department Executive KPI Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+        <button
+          type="button"
+          data-testid="digest-kpi-portals"
+          onClick={() => {
+            setDeptFilter('ALL');
+            setConflictsOnly(false);
+            document
+              .getElementById('digest-scorecard-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)]/50 p-3.5 transition-colors active:scale-[0.99]"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Portals Tracked</p>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-1">
             {digest.totals.totalPortals}
           </p>
-        </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Campus Events</p>
+        </button>
+        <button
+          type="button"
+          data-testid="digest-kpi-events"
+          onClick={() => {
+            setDeptFilter('ALL');
+            setConflictsOnly(false);
+            document
+              .getElementById('digest-timeline-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-emerald-300 p-3.5 transition-colors active:scale-[0.99]"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Campus Events</p>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-1">
             {digest.totals.totalForms}
           </p>
-          <p className="text-[11px] text-emerald-700 font-medium">{digest.totals.activeForms} active</p>
-        </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Registrations</p>
+          <p className="text-[11px] text-emerald-700 font-medium truncate">{digest.totals.activeForms} active</p>
+        </button>
+        <button
+          type="button"
+          data-testid="digest-kpi-registrations"
+          onClick={() => {
+            document
+              .getElementById('digest-scorecard-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)]/50 p-3.5 transition-colors active:scale-[0.99]"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Registrations</p>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-1">
             {digest.totals.totalRegistrations}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono-tabular">
+          <p className="text-[11px] text-slate-500 font-mono-tabular truncate">
             {digest.totals.verificationRatePct}% verified
           </p>
-        </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Avg Attendance</p>
+        </button>
+        <button
+          type="button"
+          data-testid="digest-kpi-attendance"
+          onClick={() => {
+            document
+              .getElementById('digest-scorecard-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-emerald-300 p-3.5 transition-colors active:scale-[0.99]"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Avg Attendance</p>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-1">
             {digest.totals.avgAttendanceRatePct}%
           </p>
-          <p className="text-[11px] text-slate-500 font-mono-tabular">
+          <p className="text-[11px] text-slate-500 font-mono-tabular truncate">
             {digest.totals.totalPresentCheckIns} checked in
           </p>
-        </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Fees Collected</p>
+        </button>
+        <button
+          type="button"
+          data-testid="digest-kpi-fees"
+          onClick={() => {
+            document
+              .getElementById('digest-scorecard-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-slate-300 p-3.5 transition-colors active:scale-[0.99]"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Fees Collected</p>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-1 truncate">
             {digest.totals.primaryCurrency} {digest.totals.totalFeeCollected.toLocaleString()}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono-tabular">
+          <p className="text-[11px] text-slate-500 font-mono-tabular truncate">
             {digest.totals.totalCertificatesIssued} certs issued
           </p>
-        </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Schedule Conflicts</p>
+        </button>
+        <button
+          type="button"
+          data-testid="digest-kpi-conflicts"
+          onClick={() => {
+            setConflictsOnly((prev) => !prev);
+            document
+              .getElementById('digest-timeline-section')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className={`text-left rounded-xl bg-white border p-3.5 transition-colors active:scale-[0.99] ${
+            conflictsOnly
+              ? 'border-rose-400 ring-1 ring-rose-300/60 bg-rose-50/30'
+              : 'border-slate-200 hover:border-rose-300'
+          }`}
+        >
+          <p className="text-[11px] font-semibold text-slate-500 truncate">Schedule Conflicts</p>
           <p
             className={`text-xl font-bold font-mono-tabular mt-1 ${
               digest.totals.highConflictCount > 0
@@ -175,10 +238,10 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
           >
             {digest.totals.totalConflictCount}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono-tabular">
+          <p className="text-[11px] text-slate-500 font-mono-tabular truncate">
             {digest.totals.highConflictCount} venue overlap
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Campus Schedule & Venue Conflict Detector */}
@@ -252,7 +315,7 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
       </section>
 
       {/* Unified Campus Event Timeline */}
-      <section className="rounded-xl bg-white border border-slate-200 overflow-hidden">
+      <section id="digest-timeline-section" className="rounded-xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
@@ -362,13 +425,13 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
       </section>
 
       {/* Cross-Department Performance Comparison Scorecard */}
-      <section className="rounded-xl bg-white border border-slate-200 overflow-hidden">
+      <section id="digest-scorecard-section" className="rounded-xl bg-white border border-slate-200 overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100">
           <h3 className="text-sm font-bold text-slate-900">
             Cross-Department Performance Scorecard
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Side-by-side comparison of participation, verification, attendance, fees, and certificates across all portals.
+            Side-by-side comparison of participation, verification, attendance, fees, and certificates across all portals. Click any department row to open its records.
           </p>
         </div>
 
@@ -388,7 +451,11 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {digest.departmentScorecards.map((sc) => (
-                <tr key={sc.portalId} className="hover:bg-slate-50/60">
+                <tr
+                  key={sc.portalId}
+                  onClick={() => onOpenPortal?.(sc.portalId, 'records')}
+                  className={onOpenPortal ? 'hover:bg-slate-50 cursor-pointer transition-colors' : 'hover:bg-slate-50/60'}
+                >
                   <td className="py-3 px-4 sm:px-5">
                     <p className="font-bold text-slate-900">{sc.departmentName}</p>
                     <p className="text-[11px] text-slate-500 font-mono-tabular">

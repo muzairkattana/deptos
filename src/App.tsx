@@ -39,6 +39,7 @@ import type {
   DeptForm,
   DeptNote,
   DeptSettings,
+  ExternalAttendanceFilter,
   ExternalRecordFilter,
   FormRecord,
   PortalActiveDevice,
@@ -123,6 +124,12 @@ import {
   removeLocalActiveDevice,
   saveLocalActiveDevice,
 } from './utils/deviceTelemetry';
+import {
+  buildDashboardAttendanceFilter,
+  buildDashboardRecordsFilter,
+  resolveFirstActiveFormId,
+  resolveNeedsReviewRecordFilter,
+} from './utils/quickViewNavigation';
 import {
   buildContactFromRecord,
   getRecordVerificationCode,
@@ -387,7 +394,8 @@ export default function App() {
   const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('bulk-email');
   const [bulkEmailScope, setBulkEmailScope] = useState<BulkEmailInitialScope | null>(null);
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
-  const [attendanceInitialDeptFilter, setAttendanceInitialDeptFilter] = useState<string | null>(null);
+  const [externalAttendanceFilter, setExternalAttendanceFilter] =
+    useState<ExternalAttendanceFilter | null>(null);
   const [focusedRecordId, setFocusedRecordId] = useState<string | null>(null);
 
   // Quick search, Export sheet & Universal File Importer
@@ -739,6 +747,7 @@ export default function App() {
       setSettings(mergedSettings);
       setSelectedFormId(nextForms[0]?.id || '');
       setExternalRecordFilter(null);
+      setExternalAttendanceFilter(null);
       setFocusedRecordId(null);
       setActiveTab(options?.preferredTab || mergedSettings.defaultLandingTab || 'home');
       if (!options?.skipLockCheck) {
@@ -7634,41 +7643,79 @@ export default function App() {
                     setToolsSubTab('notes');
                     navigateTab('tools');
                   }}
-                  onOpenDepartmentRecords={(formId, departmentKey) => {
-                    if (formId) setSelectedFormId(formId);
-                    if (departmentKey) {
-                      setExternalRecordFilter({
-                        formId: formId || undefined,
-                        departmentKey,
-                        explanation: `Filtered by department from Dashboard`,
-                      });
-                    } else {
-                      setExternalRecordFilter(null);
-                    }
+                  onOpenActiveForms={() => {
+                    const targetFormId = resolveFirstActiveFormId(forms);
+                    if (targetFormId) setSelectedFormId(targetFormId);
+                    setFormsLaunchTab('preview');
+                    setFormsLaunchTrigger((n) => n + 1);
+                    navigateTab('forms');
+                  }}
+                  onOpenSubmissions={() => {
+                    const resolved = buildDashboardRecordsFilter({}, forms, records);
+                    if (resolved.formId) setSelectedFormId(resolved.formId);
+                    setExternalRecordFilter(null);
                     navigateTab('records');
                   }}
-                  onOpenDepartmentAttendance={(formId, departmentKey) => {
-                    if (formId) setSelectedFormId(formId);
-                    setAttendanceInitialDeptFilter(departmentKey || null);
+                  onOpenRecentRecord={(record) => {
+                    setSelectedFormId(record.formId);
+                    setExternalRecordFilter(null);
+                    setFocusedRecordId(record.id);
+                    navigateTab('records');
+                  }}
+                  onOpenDepartmentRecords={(formId, departmentKey, options) => {
+                    const filter = buildDashboardRecordsFilter(
+                      {
+                        formId,
+                        departmentKey,
+                        departmentName: options?.departmentName,
+                        attendanceFilter: options?.attendanceFilter,
+                        groupByDepartment: options?.groupByDepartment,
+                        explanation: options?.explanation,
+                      },
+                      forms,
+                      records
+                    );
+                    if (filter.formId) setSelectedFormId(filter.formId);
+                    const hasConstraint =
+                      Boolean(filter.departmentKey) ||
+                      (filter.attendanceFilter && filter.attendanceFilter !== 'All') ||
+                      (filter.statusFilter && filter.statusFilter !== 'All') ||
+                      (filter.paymentFilter && filter.paymentFilter !== 'All') ||
+                      Boolean(filter.groupByDepartment) ||
+                      Boolean(filter.duplicatesOnly);
+                    setExternalRecordFilter(hasConstraint ? filter : null);
+                    navigateTab('records');
+                  }}
+                  onOpenDepartmentAttendance={(formId, departmentKey, options) => {
+                    const filter = buildDashboardAttendanceFilter(
+                      {
+                        formId,
+                        departmentKey,
+                        departmentName: options?.departmentName,
+                        attendanceFilter: options?.attendanceFilter,
+                        groupByDepartment: options?.groupByDepartment,
+                        explanation: options?.explanation,
+                      },
+                      forms,
+                      records
+                    );
+                    if (filter.formId) setSelectedFormId(filter.formId);
+                    const hasConstraint =
+                      Boolean(filter.departmentKey) ||
+                      (filter.attendanceFilter && filter.attendanceFilter !== 'all') ||
+                      Boolean(filter.groupByDepartment);
+                    setExternalAttendanceFilter(hasConstraint ? filter : null);
                     navigateTab('attendance');
                   }}
                   portalRoleLabel={activePortalRole.title}
                   departments={isUniversityAdmin ? universityRegistry.departments : undefined}
                   isUniversityAdmin={isUniversityAdmin}
                   onOpenNeedsReview={() => {
-                    const targetRecord =
-                      records.find((r) => r.status === 'Flagged') ||
-                      records.find((r) => r.status === 'Pending');
-                    if (targetRecord) {
-                      setSelectedFormId(targetRecord.formId);
-                      setExternalRecordFilter({
-                        formId: targetRecord.formId,
-                        statusFilter: targetRecord.status,
-                        explanation: `Showing ${targetRecord.status.toLowerCase()} submissions needing review`,
-                      });
-                    } else {
-                      setExternalRecordFilter(null);
+                    const resolved = resolveNeedsReviewRecordFilter(forms, records);
+                    if (resolved?.formId) {
+                      setSelectedFormId(resolved.formId);
                     }
+                    setExternalRecordFilter(resolved);
                     navigateTab('records');
                   }}
                   onExecuteSmartAction={(action: SmartOperationAction) => {
@@ -7721,7 +7768,7 @@ export default function App() {
                     }
                     if (action.target === 'attendance') {
                       if (action.formId) setSelectedFormId(action.formId);
-                      setAttendanceInitialDeptFilter(null);
+                      setExternalAttendanceFilter(null);
                       navigateTab('attendance');
                       return;
                     }
@@ -7832,8 +7879,8 @@ export default function App() {
                     isStaffPortal ? () => {} : handleBulkUpdateRecords
                   }
                   onAttendanceMarked={handleAttendanceMarkedAudit}
-                  initialDepartmentFilter={attendanceInitialDeptFilter}
-                  onConsumeInitialDepartmentFilter={() => setAttendanceInitialDeptFilter(null)}
+                  externalFilter={externalAttendanceFilter}
+                  onClearExternalFilter={() => setExternalAttendanceFilter(null)}
                   onToast={showToast}
                 />
               )}

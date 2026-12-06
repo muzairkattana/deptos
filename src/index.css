@@ -20,6 +20,45 @@
   --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  /* Fluid viewport-adaptive architectural typography & spacing tokens */
+  --fluid-hero-title: clamp(1.125rem, 1.8vw + 0.68rem, 1.625rem);
+  --fluid-section-title: clamp(0.925rem, 0.7vw + 0.72rem, 1.125rem);
+  --fluid-kpi-value: clamp(1.375rem, 1.35vw + 0.92rem, 1.875rem);
+  --fluid-section-pad-x: clamp(0.875rem, 2.2vw, 1.625rem);
+  --fluid-section-pad-y: clamp(0.875rem, 1.8vw, 1.5rem);
+}
+
+/* Fluid Viewport-Adaptive Root Scaling:
+   Proportional rem-based adaptation across every phone, tablet, laptop, and wide monitor
+   without distorting page structure, breaking grids, or falling below accessible legibility. */
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (max-width: 360px) {
+  html {
+    font-size: clamp(13.25px, 3.85vw, 14px);
+  }
+}
+
+@media (min-width: 361px) and (max-width: 479px) {
+  html {
+    font-size: clamp(14px, 3.65vw, 15px);
+  }
+}
+
+@media (min-width: 480px) and (max-width: 1023px) {
+  html {
+    font-size: clamp(14.75px, calc(13.4px + 0.22vw), 15.5px);
+  }
+}
+
+@media (min-width: 1680px) {
+  html {
+    font-size: clamp(16px, 0.95vw, 17.5px);
+  }
 }
 
 html,
@@ -31,6 +70,42 @@ body {
   overflow-x: clip;
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Global structural containment so narrow viewports never suffer horizontal overflow or broken flex/grid tracks */
+main,
+section,
+article {
+  min-width: 0;
+}
+
+select,
+input:not([type="checkbox"]):not([type="radio"]),
+textarea {
+  max-width: 100%;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+.fluid-hero-title {
+  font-size: var(--fluid-hero-title);
+  text-wrap: balance;
+}
+
+.fluid-section-title {
+  font-size: var(--fluid-section-title);
+}
+
+.fluid-kpi-value {
+  font-size: var(--fluid-kpi-value);
+}
+
+.fluid-section-pad {
+  padding: var(--fluid-section-pad-y) var(--fluid-section-pad-x);
 }
 
 /* Luminous Glacial Sky & Sea-Glass Mist architectural banner (zero scroll-jank) */

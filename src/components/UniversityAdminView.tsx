@@ -581,60 +581,86 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         </div>
       </section>
 
-      {/* 4-Column Flat Institutional KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl bg-white border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Department Portals</span>
-            <Building2 className="w-4 h-4 text-[var(--brand-primary)]" />
+      {/* 4-Column Interactive Institutional KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <button
+          type="button"
+          data-testid="uni-kpi-departments"
+          onClick={() => setSubTab('departments')}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-[var(--brand-primary)]/50 hover:bg-slate-50/60 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span className="truncate">Department Portals</span>
+            <Building2 className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
             {analytics.totalDepartments}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+          <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             {analytics.activeDepartments} active · {analytics.pausedDepartments} paused
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-xl bg-white border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Ready Login Portals</span>
-            <KeyRound className="w-4 h-4 text-sky-600" />
+        <button
+          type="button"
+          data-testid="uni-kpi-ready-portals"
+          onClick={() => setSubTab('access')}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span className="truncate">Ready Login Portals</span>
+            <KeyRound className="w-4 h-4 text-sky-600 shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
             {analytics.configuredPortals}
             <span className="text-xs font-medium text-slate-400">/{analytics.totalDepartments}</span>
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">
+          <p className="text-[11px] text-slate-500 mt-1.5 truncate">
             Email &amp; password assigned
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-xl bg-white border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Total Forms</span>
-            <FileText className="w-4 h-4 text-emerald-600" />
+        <button
+          type="button"
+          data-testid="uni-kpi-total-forms"
+          onClick={() => {
+            setSubTab('digest');
+            onRefreshExecutiveDigest?.();
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/30 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span className="truncate">Total Forms</span>
+            <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
             {analytics.totalForms}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+          <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             {centralStats.formsCount} university · {deptFormsOnlyCount} department
           </p>
-        </div>
+        </button>
 
-        <div className="rounded-xl bg-white border border-slate-200 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            <span>Total Participants</span>
-            <Users className="w-4 h-4 text-amber-600" />
+        <button
+          type="button"
+          data-testid="uni-kpi-total-participants"
+          onClick={() => {
+            setSubTab('digest');
+            onRefreshExecutiveDigest?.();
+          }}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-amber-300 hover:bg-amber-50/30 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span className="truncate">Total Participants</span>
+            <Users className="w-4 h-4 text-amber-600 shrink-0" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
             {analytics.totalRecords}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+          <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
             {analytics.totalVerifiedRecords} verified · {portalDevices.length} live devices
           </p>
-        </div>
+        </button>
       </div>
 
       {/* Sub-Tab Navigation Bar */}

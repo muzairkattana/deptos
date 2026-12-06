@@ -18,11 +18,33 @@ import {
 } from '../utils/departmentAnalytics';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
 
+export interface DashboardRecordsDrillOptions {
+  departmentName?: string;
+  attendanceFilter?: 'All' | 'Present' | 'Absent';
+  groupByDepartment?: boolean;
+  explanation?: string;
+}
+
+export interface DashboardAttendanceDrillOptions {
+  departmentName?: string;
+  attendanceFilter?: 'all' | 'present' | 'absent';
+  groupByDepartment?: boolean;
+  explanation?: string;
+}
+
 interface DashboardDepartmentAnalyticsProps {
   forms: DeptForm[];
   records: FormRecord[];
-  onOpenDepartmentRecords?: (formId: string | null, departmentKey: string | null) => void;
-  onOpenDepartmentAttendance?: (formId: string | null, departmentKey: string | null) => void;
+  onOpenDepartmentRecords?: (
+    formId: string | null,
+    departmentKey: string | null,
+    options?: DashboardRecordsDrillOptions
+  ) => void;
+  onOpenDepartmentAttendance?: (
+    formId: string | null,
+    departmentKey: string | null,
+    options?: DashboardAttendanceDrillOptions
+  ) => void;
 }
 
 export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalyticsProps> = ({
@@ -162,68 +184,109 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
         </div>
       ) : (
         <div className="divide-y divide-slate-100">
-          {/* 4-Column Hairline KPI Summary Strip (Single Elevation — Zero Card Sandwiches) */}
+          {/* 4-Column Interactive Hairline KPI Summary Strip (1-Click Quick-View Auto-Filters) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-100 bg-slate-50/40">
-            <div className="px-4 sm:px-6 py-3.5">
+            <button
+              type="button"
+              data-testid="dashboard-kpi-total-strength"
+              onClick={() =>
+                onOpenDepartmentRecords?.(drillFormId, null, {
+                  groupByDepartment: true,
+                  explanation: `Quick view: All ${totals.totalStrength} students grouped by department`,
+                })
+              }
+              className="text-left px-3.5 sm:px-6 py-3.5 hover:bg-white/90 transition-colors group"
+            >
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <span>Total Strength</span>
+                <span className="truncate">Total Strength</span>
                 <Users className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
               </div>
               <p
                 data-testid="dashboard-analytics-total-strength"
-                className="font-display font-mono-tabular text-2xl font-extrabold text-slate-900 mt-1 leading-none"
+                className="font-display font-mono-tabular fluid-kpi-value font-extrabold text-slate-900 mt-1 leading-none group-hover:text-[var(--brand-primary)] transition-colors"
               >
                 {totals.totalStrength}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1">
+              <p className="text-[11px] text-slate-500 mt-1 truncate">
                 Across{' '}
                 <strong className="font-mono-tabular font-semibold text-slate-700">
                   {totals.departmentCount}
                 </strong>{' '}
                 {totals.departmentCount === 1 ? 'department' : 'departments'}
               </p>
-            </div>
+            </button>
 
-            <div className="px-4 sm:px-6 py-3.5">
+            <button
+              type="button"
+              data-testid="dashboard-kpi-present"
+              onClick={() =>
+                onOpenDepartmentAttendance?.(drillFormId, null, {
+                  attendanceFilter: 'present',
+                  explanation: `Quick view: ${totals.totalPresent} Present check-ins`,
+                })
+              }
+              className="text-left px-3.5 sm:px-6 py-3.5 hover:bg-emerald-50/50 transition-colors group"
+            >
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
-                <span>Present</span>
+                <span className="truncate">Present</span>
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               </div>
               <p
                 data-testid="dashboard-analytics-total-present"
-                className="font-display font-mono-tabular text-2xl font-extrabold text-emerald-700 mt-1 leading-none"
+                className="font-display font-mono-tabular fluid-kpi-value font-extrabold text-emerald-700 mt-1 leading-none"
               >
                 {totals.totalPresent}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
+              <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular truncate">
                 {totals.overallAttendanceRate}% checked in
               </p>
-            </div>
+            </button>
 
-            <div className="px-4 sm:px-6 py-3.5">
+            <button
+              type="button"
+              data-testid="dashboard-kpi-absent"
+              onClick={() =>
+                onOpenDepartmentAttendance?.(drillFormId, null, {
+                  attendanceFilter: 'absent',
+                  explanation: `Quick view: ${totals.totalAbsent} Absent / Not present`,
+                })
+              }
+              className="text-left px-3.5 sm:px-6 py-3.5 hover:bg-amber-50/50 transition-colors group"
+            >
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-amber-700">
-                <span>Absent / Not Present</span>
+                <span className="truncate">Absent / Not Present</span>
                 <UserMinus className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               </div>
               <p
                 data-testid="dashboard-analytics-total-absent"
-                className={`font-display font-mono-tabular text-2xl font-extrabold mt-1 leading-none ${
+                className={`font-display font-mono-tabular fluid-kpi-value font-extrabold mt-1 leading-none ${
                   totals.totalAbsent > 0 ? 'text-amber-700' : 'text-slate-400'
                 }`}
               >
                 {totals.totalAbsent}
               </p>
-              <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular">
+              <p className="text-[11px] text-slate-500 mt-1 font-mono-tabular truncate">
                 {totals.totalStrength > 0
                   ? `${Math.max(0, 100 - totals.overallAttendanceRate)}% not marked present`
                   : '0%'}
               </p>
-            </div>
+            </button>
 
-            <div className="px-4 sm:px-6 py-3.5">
+            <button
+              type="button"
+              data-testid="dashboard-kpi-rate"
+              onClick={() =>
+                onOpenDepartmentAttendance?.(drillFormId, null, {
+                  attendanceFilter: 'all',
+                  groupByDepartment: true,
+                  explanation: `Quick view: Department-wise attendance (${totals.overallAttendanceRate}% overall)`,
+                })
+              }
+              className="text-left px-3.5 sm:px-6 py-3.5 hover:bg-white/90 transition-colors group"
+            >
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <span>Attendance Rate</span>
-                <span className="font-mono-tabular text-xs font-bold text-emerald-700">
+                <span className="truncate">Attendance Rate</span>
+                <span className="font-mono-tabular text-xs font-bold text-emerald-700 shrink-0">
                   {totals.overallAttendanceRate}%
                 </span>
               </div>
@@ -242,7 +305,7 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
                   ? `Top strength: ${totals.topStrengthDepartment.name}`
                   : 'Attendance breakdown'}
               </p>
-            </div>
+            </button>
           </div>
 
           {/* Main Visual Analytics Grid: Proportional Bar Chart + Comparative Department Table */}
@@ -295,24 +358,48 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-2 text-[11px] font-mono-tabular shrink-0">
-                          <span className="text-slate-700 font-semibold">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-tabular shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDepartmentRecords?.(drillFormId, dept.key, {
+                                departmentName: dept.name,
+                              })
+                            }
+                            className="text-slate-700 font-semibold hover:text-[var(--brand-primary)] hover:underline"
+                          >
                             Strength {dept.strength}
-                          </span>
+                          </button>
                           <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span className="text-emerald-700 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDepartmentAttendance?.(drillFormId, dept.key, {
+                                departmentName: dept.name,
+                                attendanceFilter: 'present',
+                              })
+                            }
+                            className="text-emerald-700 font-semibold hover:underline"
+                          >
                             {dept.present} Present
-                          </span>
+                          </button>
                           <span aria-hidden="true" className="text-slate-300">·</span>
-                          <span
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenDepartmentAttendance?.(drillFormId, dept.key, {
+                                departmentName: dept.name,
+                                attendanceFilter: 'absent',
+                              })
+                            }
                             className={
                               dept.absent > 0
-                                ? 'text-amber-700 font-semibold'
-                                : 'text-slate-400'
+                                ? 'text-amber-700 font-semibold hover:underline'
+                                : 'text-slate-400 hover:underline'
                             }
                           >
                             {dept.absent} Absent
-                          </span>
+                          </button>
                         </div>
                       </div>
 
@@ -346,11 +433,15 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
 
                       {/* Quick Drill-Down Links */}
                       {(onOpenDepartmentRecords || onOpenDepartmentAttendance) && (
-                        <div className="flex items-center gap-3 pt-0.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px]">
                           {onOpenDepartmentRecords && (
                             <button
                               type="button"
-                              onClick={() => onOpenDepartmentRecords(drillFormId, dept.key)}
+                              onClick={() =>
+                                onOpenDepartmentRecords(drillFormId, dept.key, {
+                                  departmentName: dept.name,
+                                })
+                              }
                               className="font-semibold text-[var(--brand-primary)] hover:underline inline-flex items-center gap-1"
                             >
                               <ClipboardList className="w-3 h-3" />
@@ -360,7 +451,11 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
                           {onOpenDepartmentAttendance && (
                             <button
                               type="button"
-                              onClick={() => onOpenDepartmentAttendance(drillFormId, dept.key)}
+                              onClick={() =>
+                                onOpenDepartmentAttendance(drillFormId, dept.key, {
+                                  departmentName: dept.name,
+                                })
+                              }
                               className="font-semibold text-emerald-700 hover:underline inline-flex items-center gap-1"
                             >
                               <UserCheck className="w-3 h-3" />
@@ -403,7 +498,11 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
                         {departments.map((dept) => (
                           <tr
                             key={dept.key}
-                            onClick={() => onOpenDepartmentAttendance?.(drillFormId, dept.key)}
+                            onClick={() =>
+                              onOpenDepartmentAttendance?.(drillFormId, dept.key, {
+                                departmentName: dept.name,
+                              })
+                            }
                             className="hover:bg-slate-50 cursor-pointer transition-colors"
                           >
                             <td className="px-3 py-2 font-semibold text-slate-900 max-w-[140px] truncate" title={dept.name}>
@@ -429,7 +528,15 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
                         ))}
                       </tbody>
                       <tfoot>
-                        <tr className="bg-slate-50 border-t border-slate-200 font-bold text-slate-900">
+                        <tr
+                          onClick={() =>
+                            onOpenDepartmentAttendance?.(drillFormId, null, {
+                              groupByDepartment: true,
+                              explanation: 'Quick view: All departments attendance summary',
+                            })
+                          }
+                          className="bg-slate-50 hover:bg-slate-100/80 cursor-pointer border-t border-slate-200 font-bold text-slate-900 transition-colors"
+                        >
                           <td className="px-3 py-2">Total</td>
                           <td className="px-2 py-2 text-right font-mono-tabular">
                             {totals.totalStrength}
@@ -452,38 +559,67 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
 
               {/* Clean Executive Insights + Direct Navigation */}
               <div className="space-y-3 pt-2 border-t border-slate-200/70">
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   {totals.topStrengthDepartment && (
-                    <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
-                      <dt className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                    <button
+                      type="button"
+                      data-testid="dashboard-insight-top-strength"
+                      onClick={() =>
+                        onOpenDepartmentRecords?.(
+                          drillFormId,
+                          totals.topStrengthDepartment!.key,
+                          {
+                            departmentName: totals.topStrengthDepartment!.name,
+                            explanation: `Quick view: Highest strength — ${totals.topStrengthDepartment!.name}`,
+                          }
+                        )
+                      }
+                      className="text-left rounded-xl border border-slate-200/80 hover:border-[var(--brand-primary)]/50 bg-white px-3 py-2.5 transition-colors active:scale-[0.99]"
+                    >
+                      <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
                         Highest Strength
-                      </dt>
-                      <dd className="mt-0.5 font-bold text-slate-900 truncate">
+                      </p>
+                      <p className="mt-0.5 font-bold text-slate-900 truncate">
                         {totals.topStrengthDepartment.name}
-                      </dd>
-                      <dd className="text-[11px] text-slate-500 font-mono-tabular">
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-mono-tabular">
                         {totals.topStrengthDepartment.strength} students ·{' '}
                         {totals.topStrengthDepartment.sharePercent}% share
-                      </dd>
-                    </div>
+                      </p>
+                    </button>
                   )}
 
                   {totals.topAttendanceDepartment && (
-                    <div className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
-                      <dt className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-700">
+                    <button
+                      type="button"
+                      data-testid="dashboard-insight-top-attendance"
+                      onClick={() =>
+                        onOpenDepartmentAttendance?.(
+                          drillFormId,
+                          totals.topAttendanceDepartment!.key,
+                          {
+                            departmentName: totals.topAttendanceDepartment!.name,
+                            attendanceFilter: 'present',
+                            explanation: `Quick view: Highest attendance — ${totals.topAttendanceDepartment!.name}`,
+                          }
+                        )
+                      }
+                      className="text-left rounded-xl border border-slate-200/80 hover:border-emerald-300 bg-white px-3 py-2.5 transition-colors active:scale-[0.99]"
+                    >
+                      <p className="text-[10.5px] font-semibold uppercase tracking-wider text-emerald-700">
                         Highest Attendance
-                      </dt>
-                      <dd className="mt-0.5 font-bold text-slate-900 truncate">
+                      </p>
+                      <p className="mt-0.5 font-bold text-slate-900 truncate">
                         {totals.topAttendanceDepartment.name}
-                      </dd>
-                      <dd className="text-[11px] text-emerald-700 font-mono-tabular font-semibold">
+                      </p>
+                      <p className="text-[11px] text-emerald-700 font-mono-tabular font-semibold">
                         {totals.topAttendanceDepartment.attendanceRate}% (
                         {totals.topAttendanceDepartment.present}/
                         {totals.topAttendanceDepartment.strength} present)
-                      </dd>
-                    </div>
+                      </p>
+                    </button>
                   )}
-                </dl>
+                </div>
 
                 <div className="grid grid-cols-2 gap-2">
                   {onOpenDepartmentRecords && (

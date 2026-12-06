@@ -28,7 +28,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { DeptForm, DeptSettings, FormRecord } from '../types';
+import type { DeptForm, DeptSettings, ExternalAttendanceFilter, FormRecord } from '../types';
 import {
   applyRecordAttendance,
   buildAttendanceCsv,
@@ -107,6 +107,8 @@ interface AttendanceViewProps {
   onAttendanceMarked?: (event: AttendanceMarkedEvent) => void;
   initialDepartmentFilter?: string | null;
   onConsumeInitialDepartmentFilter?: () => void;
+  externalFilter?: ExternalAttendanceFilter | null;
+  onClearExternalFilter?: () => void;
   onToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -149,6 +151,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   onAttendanceMarked,
   initialDepartmentFilter,
   onConsumeInitialDepartmentFilter,
+  externalFilter,
+  onClearExternalFilter,
   onToast,
 }) => {
   const orderedForms = useMemo(() => sortFormsForAttendance(forms), [forms]);
@@ -360,13 +364,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   }, [isOnline, forceOfflineMode, offlineQueue.length, isFlushingQueue, handleFlushOfflineQueue]);
 
   // Clear reset confirmation, department filter, and cooldown map when switching forms
+  // (preserve incoming quick-view externalFilter if it targets this exact form)
   useEffect(() => {
     setConfirmResetOpen(false);
-    setSelectedDepartmentKey(null);
     scanCooldownMapRef.current.clear();
+    if (externalFilter && (!externalFilter.formId || externalFilter.formId === activeFormId)) {
+      return;
+    }
+    setSelectedDepartmentKey(null);
   }, [activeFormId]);
 
-  // Apply initial department filter if navigated from Dashboard analytics
+  // Apply external quick-view filter from Dashboard or University portal
+  useEffect(() => {
+    if (!externalFilter) return;
+    if (externalFilter.formId) onSelectForm(externalFilter.formId);
+    setSelectedDepartmentKey(externalFilter.departmentKey || null);
+    setAttendanceFilter(externalFilter.attendanceFilter || 'all');
+    if (typeof externalFilter.groupByDepartment === 'boolean') {
+      setGroupByDepartment(externalFilter.groupByDepartment);
+    }
+    setMobileSection('roster');
+  }, [externalFilter, onSelectForm]);
+
+  // Apply legacy initial department filter if provided directly
   useEffect(() => {
     if (!initialDepartmentFilter) return;
     setSelectedDepartmentKey(initialDepartmentFilter);
@@ -1057,7 +1077,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </span>
               )}
             </div>
-            <h1 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-slate-900 leading-tight">
+            <h1 className="font-display fluid-hero-title font-bold tracking-tight text-slate-900 leading-tight">
               {restrictedMode ? 'Attendance Check-In Portal' : 'Live Event Attendance'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
@@ -1229,11 +1249,23 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         />
       )}
 
-      {/* Executive 4-Card KPI Summary Strip (2x2 on mobile, 4-up on tablet/desktop) */}
+      {/* Executive 4-Card Interactive KPI Quick-Filter Strip (2x2 on mobile, 4-up on tablet/desktop) */}
       <section aria-label="Live attendance summary" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-        <div
+        <button
+          type="button"
           data-testid="attendance-stat-total"
-          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
+          aria-pressed={attendanceFilter === 'all' && !selectedDepartmentKey}
+          onClick={() => {
+            setAttendanceFilter('all');
+            setSelectedDepartmentKey(null);
+            setMobileSection('roster');
+            onClearExternalFilter?.();
+          }}
+          className={`rounded-2xl border p-3.5 sm:p-4 shadow-2xs text-left transition-all cursor-pointer group ${
+            attendanceFilter === 'all' && !selectedDepartmentKey
+              ? 'bg-[var(--brand-soft-bg)]/55 border-[var(--brand-border)] ring-1 ring-[var(--brand-primary)]/25'
+              : 'bg-white border-slate-200/90 hover:border-[var(--brand-border)] hover:bg-slate-50/60'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
@@ -1241,17 +1273,27 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </span>
             <Users className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
           </div>
-          <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-slate-900 leading-none">
+          <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
+            <span className="font-display font-mono-tabular fluid-kpi-value font-bold text-slate-900 leading-none">
               {stats.total}
             </span>
             <span className="text-xs text-slate-500">Registered</span>
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           data-testid="attendance-stat-present"
-          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
+          aria-pressed={attendanceFilter === 'present'}
+          onClick={() => {
+            setAttendanceFilter((prev) => (prev === 'present' ? 'all' : 'present'));
+            setMobileSection('roster');
+          }}
+          className={`rounded-2xl border p-3.5 sm:p-4 shadow-2xs text-left transition-all cursor-pointer group ${
+            attendanceFilter === 'present'
+              ? 'bg-emerald-50/90 border-emerald-400 ring-1 ring-emerald-200'
+              : 'bg-white border-slate-200/90 hover:border-emerald-300 hover:bg-emerald-50/35'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wide">
@@ -1259,19 +1301,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="font-display font-mono-tabular text-2xl sm:text-[28px] font-bold text-emerald-700 leading-none">
+          <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
+            <span className="font-display font-mono-tabular fluid-kpi-value font-bold text-emerald-700 leading-none">
               {stats.present}
             </span>
             <span className="text-[11px] font-mono-tabular text-slate-500 truncate">
               {methodBreakdown.qr} QR · {methodBreakdown.manual} Manual
             </span>
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           data-testid="attendance-stat-absent"
-          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs"
+          aria-pressed={attendanceFilter === 'absent'}
+          onClick={() => {
+            setAttendanceFilter((prev) => (prev === 'absent' ? 'all' : 'absent'));
+            setMobileSection('roster');
+          }}
+          className={`rounded-2xl border p-3.5 sm:p-4 shadow-2xs text-left transition-all cursor-pointer group ${
+            attendanceFilter === 'absent'
+              ? 'bg-amber-50/95 border-amber-400 ring-1 ring-amber-200'
+              : 'bg-white border-slate-200/90 hover:border-amber-300 hover:bg-amber-50/35'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wide">
@@ -1279,9 +1331,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </span>
             <UserMinus className="w-4 h-4 text-amber-600 shrink-0" />
           </div>
-          <div className="mt-1.5 flex items-baseline gap-1.5">
+          <div className="mt-1.5 flex items-baseline gap-1.5 flex-wrap">
             <span
-              className={`font-display font-mono-tabular text-2xl sm:text-[28px] font-bold leading-none ${
+              className={`font-display font-mono-tabular fluid-kpi-value font-bold leading-none ${
                 stats.absent > 0 ? 'text-amber-700' : 'text-slate-400'
               }`}
             >
@@ -1289,11 +1341,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </span>
             <span className="text-xs text-slate-500">Remaining</span>
           </div>
-        </div>
+        </button>
 
-        <div
+        <button
+          type="button"
           data-testid="attendance-stat-rate"
-          className="rounded-2xl bg-white border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between"
+          aria-pressed={groupByDepartment}
+          onClick={() => {
+            setGroupByDepartment((prev) => !prev);
+            setMobileSection('roster');
+          }}
+          className={`rounded-2xl border p-3.5 sm:p-4 shadow-2xs flex flex-col justify-between text-left transition-all cursor-pointer group ${
+            groupByDepartment
+              ? 'bg-sky-50/85 border-sky-400 ring-1 ring-sky-200'
+              : 'bg-white border-slate-200/90 hover:border-sky-300 hover:bg-sky-50/30'
+          }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
@@ -1317,11 +1379,59 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               )}
             </div>
             <p className="text-[11px] font-mono-tabular text-slate-500">
-              {stats.present} of {stats.total} checked in
+              {stats.present} of {stats.total} checked in{groupByDepartment ? ' · Grouped' : ''}
             </p>
           </div>
-        </div>
+        </button>
       </section>
+
+      {/* Active Quick-View Filter Strip (auto-populated from Dashboard drill-downs or KPI taps) */}
+      {(externalFilter?.explanation ||
+        attendanceFilter !== 'all' ||
+        selectedDepartmentKey !== null ||
+        groupByDepartment) && (
+        <div
+          data-testid="attendance-quick-filter-banner"
+          className="rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--brand-text-on-soft)]"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span className="font-semibold">
+              {externalFilter?.explanation ||
+                [
+                  attendanceFilter === 'present'
+                    ? 'Present Only'
+                    : attendanceFilter === 'absent'
+                      ? 'Absent / Remaining Only'
+                      : null,
+                  selectedDepartmentKey
+                    ? `Department: ${
+                        departmentSummary.departments.find((d) => d.key === selectedDepartmentKey)
+                          ?.name || selectedDepartmentKey
+                      }`
+                    : null,
+                  groupByDepartment ? 'Grouped by Department' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="attendance-reset-quick-filter"
+            onClick={() => {
+              setAttendanceFilter('all');
+              setSelectedDepartmentKey(null);
+              setGroupByDepartment(false);
+              setSearchQuery('');
+              onClearExternalFilter?.();
+            }}
+            className="min-h-[32px] px-2.5 rounded-lg bg-white border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] font-bold hover:bg-slate-50 transition-colors shrink-0"
+          >
+            Reset Filter
+          </button>
+        </div>
+      )}
 
       {/* Unified Department-Wise Attendance Highlights & Breakdown (All Departments on One Page) */}
       {activeForm && formRecords.length > 0 && (

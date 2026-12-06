@@ -820,7 +820,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
               <X className="w-3.5 h-3.5" />
             </button>
           ) : (
-            <kbd className="hidden md:inline-flex items-center font-mono-tabular text-[11px] font-medium text-slate-400 px-1.5 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 shrink-0 whitespace-nowrap pointer-events-none">
+            <kbd className="hidden lg:inline-flex items-center font-mono-tabular text-[11px] font-medium text-slate-400 px-1.5 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 shrink-0 whitespace-nowrap pointer-events-none">
               {shortcutLabel}
             </kbd>
           )}

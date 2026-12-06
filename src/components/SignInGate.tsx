@@ -5,6 +5,7 @@ import {
   Building2,
   Eye,
   EyeOff,
+  GraduationCap,
   KeyRound,
   Loader2,
   Lock,
@@ -35,6 +36,7 @@ interface SignInGateProps {
   staffNotice?: string | null;
   onClearStaffNotice?: () => void;
   onClearError?: () => void;
+  onOpenStudentPortal?: () => void;
 }
 
 const LOGIN_LOGO_IMAGE = '/assets/aistudio/small_logo_3a03b7a5.png';
@@ -144,6 +146,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   staffNotice = null,
   onClearStaffNotice,
   onClearError,
+  onOpenStudentPortal,
 }) => {
   const [loginSection, setLoginSection] = useState<LoginPortalSection>(initialSection);
   const [email, setEmail] = useState('');
@@ -938,6 +941,33 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   <span>Privacy-scoped portal · Activity logged for Admin</span>
                 </div>
               </form>
+            )}
+
+            {/* Dedicated One-Tap Student Self-Service Portal Access */}
+            {onOpenStudentPortal && (
+              <div className="mt-5 pt-4 border-t border-slate-200/80">
+                <button
+                  type="button"
+                  data-testid="open-student-portal-from-login-btn"
+                  onClick={onOpenStudentPortal}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-200/95 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50/70 text-left flex items-center justify-between gap-3 transition-colors group"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-8 h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
+                      <GraduationCap className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        Student Self-Service Portal
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        QR passes, attendance, fee receipts &amp; certificates
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[var(--brand-primary)] group-hover:translate-x-0.5 transition-all shrink-0" />
+                </button>
+              </div>
             )}
           </div>
 

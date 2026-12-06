@@ -54,6 +54,8 @@ import { extractLogoBrandColor } from '../utils/brandingEngine';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PortalRoleMatrixCard } from './PortalRoleMatrixCard';
+import { UniversityExecutiveDigestPanel } from './UniversityExecutiveDigestPanel';
+import type { ExecutiveDigestWorkspaceInput } from '../utils/universityExecutiveDigest';
 
 export interface CreateDepartmentPortalInput {
   departmentName: string;
@@ -102,11 +104,15 @@ interface UniversityAdminViewProps {
     applyToAllDepartments: boolean
   ) => Promise<void>;
   onOpenDepartmentLoginPreview?: () => void;
+  onOpenStudentPortal?: () => void;
   onOpenLogs?: () => void;
+  executiveWorkspaces?: ExecutiveDigestWorkspaceInput[];
+  isLoadingDigest?: boolean;
+  onRefreshExecutiveDigest?: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
-type UniSubTab = 'departments' | 'branding' | 'access';
+type UniSubTab = 'departments' | 'digest' | 'branding' | 'access';
 
 const BRAND_ACCENT_PRESETS = [
   { name: 'Royal University', hex: '#1B3B8C' },
@@ -159,7 +165,11 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   onOpenDepartmentPortal,
   onUpdateUniversityBranding,
   onOpenDepartmentLoginPreview,
+  onOpenStudentPortal,
   onOpenLogs,
+  executiveWorkspaces = [],
+  isLoadingDigest = false,
+  onRefreshExecutiveDigest,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<UniSubTab>('departments');
@@ -633,6 +643,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
           {(
             [
               { id: 'departments', label: `Portals & Directory (${registry.departments.length + 1})` },
+              { id: 'digest', label: 'Executive Digest & Calendar' },
               { id: 'branding', label: 'University Logo & Reports' },
               { id: 'access', label: `Live Devices & Access (${portalDevices.length})` },
             ] as const
@@ -640,7 +651,13 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             <button
               key={t.id}
               type="button"
-              onClick={() => setSubTab(t.id)}
+              data-testid={`uni-subtab-${t.id}`}
+              onClick={() => {
+                setSubTab(t.id);
+                if (t.id === 'digest') {
+                  onRefreshExecutiveDigest?.();
+                }
+              }}
               className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                 subTab === t.id
                   ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
@@ -652,6 +669,18 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
           ))}
         </div>
       </div>
+
+      {/* SUB-TAB 2: UNIVERSITY-WIDE EXECUTIVE DIGEST & CAMPUS CONFLICT DETECTOR */}
+      {subTab === 'digest' && (
+        <UniversityExecutiveDigestPanel
+          workspaces={executiveWorkspaces}
+          branding={registry.universityBranding}
+          isLoading={isLoadingDigest}
+          onRefresh={onRefreshExecutiveDigest}
+          onOpenPortal={(portalId, targetTab) => void onOpenDepartmentPortal(portalId, targetTab)}
+          onToast={onToast}
+        />
+      )}
 
       {/* SUB-TAB 1: PORTALS & DIRECTORY */}
       {subTab === 'departments' && (
@@ -1345,6 +1374,35 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                   )}
                   Copy Portal URL
                 </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyText(
+                      'student-portal-url',
+                      `${currentPortalOrigin}/?portal=student`,
+                      'Student Self-Service Portal link'
+                    )
+                  }
+                  className="min-h-[36px] px-3 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  {copiedKey === 'student-portal-url' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  Copy Student Portal Link
+                </button>
+                {onOpenStudentPortal && (
+                  <button
+                    type="button"
+                    data-testid="uni-open-student-portal-btn"
+                    onClick={onOpenStudentPortal}
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--brand-primary)] hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    Open Student Portal
+                  </button>
+                )}
                 {onOpenDepartmentLoginPreview && (
                   <button
                     type="button"

@@ -239,6 +239,29 @@ export interface RecordPaymentInfo {
   note?: string;
 }
 
+export interface AttendanceSessionDef {
+  id: string;
+  label: string;
+  /** Event session date in YYYY-MM-DD format */
+  date: string;
+  /** 24-hour start time in HH:MM format (e.g. "09:00") */
+  startTime: string;
+  /** 24-hour end time in HH:MM format (e.g. "12:00") */
+  endTime: string;
+  venue?: string;
+  /** Counts toward attendance eligibility threshold (defaults to true) */
+  required?: boolean;
+}
+
+export interface MultiSessionAttendanceConfig {
+  enabled: boolean;
+  /** Minimum attendance percentage (0-100) required for certificate eligibility */
+  eligibilityThresholdPct: number;
+  /** When enabled, blocks certificate self-claim/download until participant meets threshold */
+  enforceThresholdForCertificate: boolean;
+  sessions: AttendanceSessionDef[];
+}
+
 export interface DeptForm {
   id: string;
   workspaceId?: string;
@@ -262,6 +285,7 @@ export interface DeptForm {
   paymentConfig?: FormPaymentConfig;
   quotaConfig?: FormQuotaConfig;
   liveQuotaCounts?: LiveQuotaUsageSnapshot;
+  attendanceConfig?: MultiSessionAttendanceConfig;
   googleFormUrl?: string;
   googleSheetUrl?: string;
   googleFormId?: string;

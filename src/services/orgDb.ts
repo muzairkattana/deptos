@@ -415,4 +415,12 @@ export const OrgDB = {
     }
     return null;
   },
+
+  async listAllWorkspaceData(): Promise<WorkspacePersistedData[]> {
+    try {
+      return await idbGetAll<WorkspacePersistedData>(STORE_DATA);
+    } catch {
+      return [];
+    }
+  },
 };

@@ -1,0 +1,749 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Award,
+  CalendarDays,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Download,
+  GraduationCap,
+  Lock,
+  MapPin,
+  QrCode,
+  Search,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type { DeptSettings } from '../types';
+import {
+  computeStudentPortalSummary,
+  findStudentRegistrations,
+  validateStudentLookupQuery,
+  type StudentPortalRegistrationItem,
+  type StudentPortalWorkspaceSource,
+} from '../utils/studentPortalEngine';
+import { formatSessionWindow } from '../utils/attendanceSessions';
+import {
+  downloadCertificatePdf,
+  downloadCertificatePng,
+} from '../utils/certificateEngine';
+import { saveOrShareBlob } from '../utils/mobileFileShare';
+import { StudioCreditBadge } from './StudioCreditBadge';
+
+interface StudentSelfServicePortalProps {
+  universityName: string;
+  universityLogoUrl?: string;
+  appShortName: string;
+  sources: StudentPortalWorkspaceSource[];
+  initialQuery?: string;
+  onExitToLogin?: () => void;
+  onToast?: (message: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
+}
+
+type StudentFilterTab = 'all' | 'passes' | 'attendance' | 'payments' | 'certificates';
+
+export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> = ({
+  universityName,
+  universityLogoUrl,
+  appShortName,
+  sources,
+  initialQuery = '',
+  onExitToLogin,
+  onToast,
+}) => {
+  const [queryInput, setQueryInput] = useState(initialQuery);
+  const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
+  const [queryError, setQueryError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<StudentFilterTab>('all');
+  const [qrModalItem, setQrModalItem] = useState<StudentPortalRegistrationItem | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
+
+  const matchedItems = useMemo(() => {
+    if (!submittedQuery) return [];
+    return findStudentRegistrations({
+      query: submittedQuery,
+      sources,
+    });
+  }, [submittedQuery, sources]);
+
+  const summary = useMemo(() => computeStudentPortalSummary(matchedItems), [matchedItems]);
+
+  const filteredItems = useMemo(() => {
+    if (activeTab === 'all') return matchedItems;
+    if (activeTab === 'passes') return matchedItems;
+    if (activeTab === 'attendance') return matchedItems;
+    if (activeTab === 'payments') return matchedItems.filter((i) => i.payment.feeRequired);
+    if (activeTab === 'certificates') return matchedItems.filter((i) => i.certificate.enabled);
+    return matchedItems;
+  }, [matchedItems, activeTab]);
+
+  // Generate crisp QR image whenever QR Entry Pass modal opens
+  useEffect(() => {
+    let active = true;
+    if (!qrModalItem) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(qrModalItem.verificationUrl, {
+      width: 512,
+      margin: 2,
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrModalItem]);
+
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const validation = validateStudentLookupQuery(queryInput);
+    if (!validation.valid) {
+      setQueryError(validation.error || 'Enter a valid Registration No or Email.');
+      return;
+    }
+    setQueryError(null);
+    setSubmittedQuery(queryInput.trim());
+    setActiveTab('all');
+  };
+
+  const handleDownloadQrPng = async (item: StudentPortalRegistrationItem) => {
+    if (!qrDataUrl) return;
+    try {
+      const res = await fetch(qrDataUrl);
+      const blob = await res.blob();
+      const safeReg = (item.regNo || item.verificationCode).replace(/[^a-zA-Z0-9_-]/g, '_');
+      await saveOrShareBlob(blob, `QR_Pass_${safeReg}.png`, 'image/png');
+      onToast?.('QR Entry Pass saved to your device.', 'success');
+    } catch {
+      onToast?.('Unable to download QR pass right now.', 'error');
+    }
+  };
+
+  const handleDownloadCertificate = async (
+    item: StudentPortalRegistrationItem,
+    format: 'pdf' | 'png'
+  ) => {
+    if (!item.certificate.canDownload || !item.form.certificateConfig) return;
+    const busyKey = `${item.recordId}:${format}`;
+    setDownloadingCertId(busyKey);
+    try {
+      const renderInput = {
+        form: item.form,
+        record: item.record,
+        config: item.form.certificateConfig,
+        settings: item.settings as DeptSettings,
+      };
+      if (format === 'pdf') {
+        await downloadCertificatePdf(renderInput);
+      } else {
+        await downloadCertificatePng(renderInput);
+      }
+      onToast?.(
+        `Personalized certificate (${format.toUpperCase()}) downloaded successfully.`,
+        'success'
+      );
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Unable to generate certificate right now.',
+        'error'
+      );
+    } finally {
+      setDownloadingCertId(null);
+    }
+  };
+
+  // Suggest one quick sample Registration No if local workspace has sample data and user hasn't searched yet
+  const sampleHintReg = useMemo(() => {
+    for (const src of sources) {
+      for (const rec of src.records) {
+        if (rec.isSample && rec.data.regNo) return rec.data.regNo;
+      }
+    }
+    return '';
+  }, [sources]);
+
+  return (
+    <div
+      data-testid="student-self-service-portal"
+      className="min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col"
+    >
+      {/* Top Institutional Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0">
+              {universityLogoUrl ? (
+                <img
+                  src={universityLogoUrl}
+                  alt={`${universityName} emblem`}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <GraduationCap className="w-5 h-5 text-[var(--brand-primary)]" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-[var(--brand-primary)] truncate">
+                {universityName}
+              </p>
+              <p className="font-display text-sm sm:text-base font-extrabold text-slate-900 truncate leading-tight">
+                <span className="sm:hidden">Student Portal</span>
+                <span className="hidden sm:inline">{appShortName} · Student Self-Service Portal</span>
+              </p>
+            </div>
+          </div>
+
+          {onExitToLogin && (
+            <button
+              type="button"
+              data-testid="student-portal-back-login-btn"
+              onClick={onExitToLogin}
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Login</span>
+              <span className="hidden sm:inline">Admin &amp; Staff Login</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {/* Hero Lookup Sanctuary */}
+        <section className="rounded-[24px] bg-luminous-banner border border-[var(--brand-border)]/80 p-5 sm:p-7 shadow-[0_8px_28px_-14px_rgba(15,23,42,0.12)]">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--brand-text-on-soft)] inline-flex items-center gap-1.5">
+              <GraduationCap className="w-3.5 h-3.5" />
+              One-Tap Student Hub
+            </p>
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-950 tracking-tight text-balance">
+              Check Registrations, QR Entry Passes, Attendance &amp; Certificates
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              Enter your exact Registration Number, University Email, or Verification Code to view your personal event status and download verified documents instantly.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleLookupSubmit}
+            className="mt-5 flex flex-col sm:flex-row gap-2.5"
+            noValidate
+          >
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="student-portal-search-input"
+                value={queryInput}
+                onChange={(e) => {
+                  setQueryInput(e.target.value);
+                  if (queryError) setQueryError(null);
+                }}
+                placeholder="Enter Registration No (e.g. CS-2026-042) or Email address…"
+                aria-label="Student Registration Number or Email"
+                className="w-full min-h-[46px] pl-10 pr-10 rounded-xl border border-slate-300/90 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15"
+              />
+              {queryInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueryInput('');
+                    setSubmittedQuery('');
+                    setQueryError(null);
+                  }}
+                  aria-label="Clear lookup input"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              data-testid="student-portal-lookup-btn"
+              className="min-h-[46px] px-6 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Search className="w-4 h-4 shrink-0" />
+              Find My Records
+            </button>
+          </form>
+
+          {queryError && (
+            <p
+              role="alert"
+              className="mt-2.5 text-xs font-semibold text-rose-700 flex items-center gap-1.5"
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              {queryError}
+            </p>
+          )}
+
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              Privacy-Protected Lookup · Displays only your own matched records (CNIC &amp; admin notes stay hidden)
+            </span>
+            {sampleHintReg && !submittedQuery && (
+              <button
+                type="button"
+                data-testid="student-portal-try-sample-btn"
+                onClick={() => {
+                  setQueryInput(sampleHintReg);
+                  setSubmittedQuery(sampleHintReg);
+                  setQueryError(null);
+                }}
+                className="font-semibold text-[var(--brand-primary)] hover:underline whitespace-nowrap"
+              >
+                Try sample ID: <span className="font-mono-tabular">{sampleHintReg}</span>
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Lookup Results */}
+        {submittedQuery && !summary && (
+          <section
+            data-testid="student-portal-empty"
+            className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-2"
+          >
+            <AlertCircle className="w-8 h-8 text-slate-400 mx-auto" />
+            <h2 className="text-base font-bold text-slate-900">
+              No Registrations Found for &ldquo;{submittedQuery}&rdquo;
+            </h2>
+            <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+              Double-check your exact Registration Number or Email address used when submitting the event form. If you just registered, wait a moment and try again.
+            </p>
+          </section>
+        )}
+
+        {summary && (
+          <div data-testid="student-portal-results" className="space-y-5">
+            {/* Student Profile Summary + 4 KPI Strip */}
+            <section className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-text-on-soft)]">
+                    Verified Student Profile
+                  </p>
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 truncate">
+                    {summary.studentName}
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {summary.regNo && (
+                      <span className="font-mono-tabular font-semibold text-slate-800">
+                        {summary.regNo}
+                      </span>
+                    )}
+                    {summary.department && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span>{summary.department}</span>
+                      </>
+                    )}
+                    {summary.semester && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span>{summary.semester}</span>
+                      </>
+                    )}
+                    {summary.email && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span className="truncate">{summary.email}</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Registered Events</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-1">
+                    {summary.totalEvents}
+                  </p>
+                  <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
+                    {summary.verifiedCount} verified
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Overall Attendance</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-1">
+                    {summary.overallAttendancePct}%
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Across registered events</p>
+                </div>
+
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Certificates Ready</p>
+                  <p className="text-2xl font-bold text-emerald-700 font-mono-tabular mt-1">
+                    {summary.certificatesReadyCount}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">Instant PDF &amp; PNG</p>
+                </div>
+
+                <div className="rounded-xl bg-slate-50/80 border border-slate-200/70 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Fee Receipts</p>
+                  <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-1">
+                    {summary.feesPaidCount}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {summary.feesPendingCount > 0
+                      ? `${summary.feesPendingCount} pending payment`
+                      : 'All dues clear'}
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            {/* Section Filter Tabs */}
+            <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
+              {(
+                [
+                  { id: 'all', label: `All Events (${matchedItems.length})` },
+                  { id: 'passes', label: 'QR Passes' },
+                  { id: 'attendance', label: 'Attendance & Sessions' },
+                  { id: 'payments', label: 'Fees & Receipts' },
+                  { id: 'certificates', label: 'Certificates' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                    activeTab === tab.id
+                      ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
+                      : 'border-transparent text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Event Registration Cards */}
+            {filteredItems.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-slate-200 p-6 text-center text-xs text-slate-500">
+                No records match this filter category.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredItems.map((item) => {
+                  const statusClass =
+                    item.verificationStatus === 'Verified'
+                      ? 'text-emerald-700'
+                      : item.verificationStatus === 'Flagged'
+                        ? 'text-rose-700'
+                        : 'text-amber-700';
+
+                  return (
+                    <article
+                      key={`${item.workspaceId}:${item.recordId}`}
+                      data-testid={`student-event-card-${item.recordId}`}
+                      className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-2xs space-y-4"
+                    >
+                      {/* Top Event Header */}
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium">
+                            <span className={`font-bold ${statusClass}`}>
+                              {item.verificationStatus}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-400">·</span>
+                            <span className="text-slate-600">{item.portalLabel}</span>
+                            <span aria-hidden="true" className="text-slate-400">·</span>
+                            <span className="text-slate-500">{item.category}</span>
+                          </div>
+                          <h3 className="font-display text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                            {item.formTitle}
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              {item.venue}
+                            </span>
+                            {item.deadline && (
+                              <span className="inline-flex items-center gap-1 font-mono-tabular">
+                                <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                                {item.deadline}
+                              </span>
+                            )}
+                            <span className="font-mono-tabular text-slate-700 font-semibold">
+                              Pass ID: {item.verificationCode}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`student-qr-pass-btn-${item.recordId}`}
+                            onClick={() => setQrModalItem(item)}
+                            className="min-h-[38px] px-3.5 rounded-xl border border-slate-200 bg-white hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <QrCode className="w-3.5 h-3.5 shrink-0" />
+                            QR Entry Pass
+                          </button>
+
+                          {item.certificate.canDownload && (
+                            <button
+                              type="button"
+                              data-testid={`student-cert-pdf-btn-${item.recordId}`}
+                              disabled={downloadingCertId === `${item.recordId}:pdf`}
+                              onClick={() => void handleDownloadCertificate(item, 'pdf')}
+                              className="min-h-[38px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-55 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Award className="w-3.5 h-3.5 shrink-0" />
+                              {downloadingCertId === `${item.recordId}:pdf`
+                                ? 'Generating…'
+                                : 'Download Certificate'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Attendance & Multi-Session Eligibility Tracker */}
+                      <div className="rounded-xl bg-slate-50/80 border border-slate-200/75 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                            <CheckCircle2
+                              className={`w-4 h-4 shrink-0 ${
+                                item.attendance.attendancePct > 0
+                                  ? 'text-emerald-600'
+                                  : 'text-slate-400'
+                              }`}
+                            />
+                            {item.attendance.isMultiSession
+                              ? `Multi-Session Attendance: ${item.attendance.attendedCount}/${item.attendance.totalSessions} (${item.attendance.attendancePct}%)`
+                              : item.attendance.attendedCount > 0
+                                ? 'Attendance Marked Present'
+                                : 'Attendance Not Yet Marked'}
+                          </span>
+
+                          {item.attendance.isMultiSession && (
+                            <span
+                              className={`font-semibold ${
+                                item.attendance.eligible ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {item.attendance.eligible
+                                ? `Eligible (≥${item.attendance.thresholdPct}%)`
+                                : `Needs ${item.attendance.remainingNeeded} more for ${item.attendance.thresholdPct}% threshold`}
+                            </span>
+                          )}
+                        </div>
+
+                        {item.attendance.isMultiSession && (
+                          <>
+                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  item.attendance.eligible ? 'bg-emerald-600' : 'bg-amber-500'
+                                }`}
+                                style={{ width: `${Math.min(100, item.attendance.attendancePct)}%` }}
+                              />
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              {item.attendance.sessionBreakdown.map((sb) => (
+                                <div
+                                  key={sb.session.id}
+                                  className="flex items-center justify-between gap-2 rounded-lg bg-white border border-slate-200/80 px-3 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-slate-900 truncate">
+                                      {sb.session.label}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                                      <Clock className="w-3 h-3 shrink-0" />
+                                      {formatSessionWindow(sb.session)}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`text-[11px] font-bold shrink-0 ${
+                                      sb.status === 'Present'
+                                        ? 'text-emerald-700'
+                                        : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {sb.status === 'Present'
+                                      ? `Present${
+                                          sb.checkedInAt
+                                            ? ` · ${new Date(sb.checkedInAt).toLocaleTimeString([], {
+                                                hour: '2-digit',
+                                                minute: '2-digit',
+                                              })}`
+                                            : ''
+                                        }`
+                                      : 'Absent'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      {/* Payment & Certificate Status Footer */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        {/* Payment Receipt Card */}
+                        <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <CreditCard className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800">Fee &amp; Receipt Status</p>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {!item.payment.feeRequired
+                                  ? 'Free Event · No fee required'
+                                  : item.payment.status === 'Paid'
+                                    ? `Paid ${item.payment.currency} ${item.payment.amountPaid.toLocaleString()}${
+                                        item.payment.paymentReference
+                                          ? ` · Ref ${item.payment.paymentReference}`
+                                          : ''
+                                      }`
+                                    : item.payment.status === 'Refunded'
+                                      ? `Refunded ${item.payment.currency} ${(
+                                          item.payment.refundAmount || item.payment.amountPaid
+                                        ).toLocaleString()}`
+                                      : `Unpaid · Due ${item.payment.currency} ${item.payment.requiredAmount.toLocaleString()}`}
+                              </p>
+                            </div>
+                          </div>
+                          {item.payment.feeRequired && (
+                            <span
+                              className={`font-bold shrink-0 ${
+                                item.payment.status === 'Paid'
+                                  ? 'text-emerald-700'
+                                  : item.payment.status === 'Refunded'
+                                    ? 'text-sky-700'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {item.payment.status}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Certificate Eligibility Status Card */}
+                        <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            {item.certificate.canDownload ? (
+                              <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                            ) : (
+                              <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800">Official Certificate</p>
+                              <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                {item.certificate.canDownload
+                                  ? 'Verified & eligible — ready for instant PDF or PNG download.'
+                                  : item.certificate.blockedReason || 'Not yet available.'}
+                              </p>
+                            </div>
+                          </div>
+                          {item.certificate.canDownload && (
+                            <button
+                              type="button"
+                              disabled={downloadingCertId === `${item.recordId}:png`}
+                              onClick={() => void handleDownloadCertificate(item, 'png')}
+                              className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline whitespace-nowrap shrink-0"
+                            >
+                              PNG
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      <footer className="py-5 border-t border-slate-200/80 bg-white/70">
+        <StudioCreditBadge context="form" align="center" />
+      </footer>
+
+      {/* QR Entry Pass Modal */}
+      {qrModalItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Student QR Entry Pass"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setQrModalItem(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[var(--brand-primary)] text-white px-5 py-4 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[10.5px] uppercase tracking-wider text-white/80 font-semibold">
+                  Official Gate Entry Pass
+                </p>
+                <p className="text-sm font-bold truncate mt-0.5">{qrModalItem.formTitle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalItem(null)}
+                aria-label="Close QR pass"
+                className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 text-center space-y-4">
+              <div>
+                <p className="text-base font-extrabold text-slate-900">{qrModalItem.studentName}</p>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
+                  {qrModalItem.regNo || qrModalItem.email} · {qrModalItem.verificationCode}
+                </p>
+              </div>
+
+              <div className="w-56 h-56 mx-auto rounded-2xl border border-slate-200 bg-white p-3 flex items-center justify-center shadow-2xs">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR Pass for ${qrModalItem.studentName}`}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <QrCode className="w-12 h-12 text-slate-300" />
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500">
+                Present this QR code at the event gate for instant attendance check-in.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => void handleDownloadQrPng(qrModalItem)}
+                className="w-full min-h-[42px] rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                Save QR Pass to Device
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

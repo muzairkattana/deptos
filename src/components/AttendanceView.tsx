@@ -63,6 +63,24 @@ import {
   groupRecordsByDepartment,
 } from '../utils/departmentAnalytics';
 import { DepartmentBreakdownPanel } from './DepartmentBreakdownPanel';
+import {
+  applyRecordSessionAttendance,
+  buildMultiSessionAttendanceCsv,
+  computeMultiSessionStats,
+  evaluateParticipantEligibility,
+  getRecordSessionAttendance,
+  normalizeAttendanceConfig,
+} from '../utils/attendanceSessions';
+import {
+  applyQueuedCheckInsToRecords,
+  enqueueOfflineCheckIn,
+  flushOfflineCheckInQueue,
+  readOfflineCheckInQueue,
+  saveOfflineCheckInQueue,
+  type QueuedCheckInItem,
+} from '../utils/offlineCheckInQueue';
+import { MultiSessionAttendancePanel } from './MultiSessionAttendancePanel';
+import type { MultiSessionAttendanceConfig } from '../types';
 
 export interface AttendanceMarkedEvent {
   recordId: string;
@@ -83,6 +101,7 @@ interface AttendanceViewProps {
   isSyncingCloud?: boolean;
   onSyncCloud?: () => void;
   onSelectForm: (formId: string) => void;
+  onUpdateForm?: (form: DeptForm) => void;
   onUpdateRecord: (updated: FormRecord) => void;
   onBulkUpdateRecords: (updatedRecords: FormRecord[]) => void;
   onAttendanceMarked?: (event: AttendanceMarkedEvent) => void;
@@ -124,6 +143,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   isSyncingCloud = false,
   onSyncCloud,
   onSelectForm,
+  onUpdateForm,
   onUpdateRecord,
   onBulkUpdateRecords,
   onAttendanceMarked,
@@ -140,25 +160,85 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const activeFormId = activeForm?.id || '';
 
-  const formRecords = useMemo(
-    () => (activeFormId ? records.filter((r) => r.formId === activeFormId) : []),
-    [records, activeFormId]
+  // Multi-Day / Multi-Session Attendance configuration & selected session slot
+  const multiConfig = useMemo(() => normalizeAttendanceConfig(activeForm), [activeForm]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+
+  const effectiveSessionId = useMemo(() => {
+    if (!multiConfig.enabled || multiConfig.sessions.length === 0) return null;
+    if (selectedSessionId && multiConfig.sessions.some((s) => s.id === selectedSessionId)) {
+      return selectedSessionId;
+    }
+    return multiConfig.sessions[0].id;
+  }, [multiConfig, selectedSessionId]);
+
+  // Offline-First Gate Check-In Queue (persisted in localStorage for weak campus Wi-Fi)
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [forceOfflineMode, setForceOfflineMode] = useState<boolean>(false);
+  const [offlineQueue, setOfflineQueue] = useState<QueuedCheckInItem[]>(() =>
+    readOfflineCheckInQueue()
+  );
+  const [isFlushingQueue, setIsFlushingQueue] = useState<boolean>(false);
+
+  useEffect(() => {
+    saveOfflineCheckInQueue(offlineQueue);
+  }, [offlineQueue]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const effectiveRecords = useMemo(
+    () => applyQueuedCheckInsToRecords(records, offlineQueue, forms),
+    [records, offlineQueue, forms]
   );
 
-  const stats = useMemo(() => computeAttendanceStats(formRecords), [formRecords]);
+  const formRecords = useMemo(
+    () => (activeFormId ? effectiveRecords.filter((r) => r.formId === activeFormId) : []),
+    [effectiveRecords, activeFormId]
+  );
+
+  const multiStats = useMemo(
+    () => computeMultiSessionStats(formRecords, activeForm),
+    [formRecords, activeForm]
+  );
+
+  const stats = useMemo(() => {
+    if (!effectiveSessionId) return computeAttendanceStats(formRecords);
+    const total = formRecords.length;
+    let present = 0;
+    for (const rec of formRecords) {
+      if (getRecordSessionAttendance(rec, effectiveSessionId).status === 'Present') {
+        present += 1;
+      }
+    }
+    const absent = Math.max(0, total - present);
+    const rate = total > 0 ? Math.round((present / total) * 100) : 0;
+    return { total, present, absent, rate };
+  }, [formRecords, effectiveSessionId]);
 
   const methodBreakdown = useMemo(() => {
     let qr = 0;
     let manual = 0;
     for (const rec of formRecords) {
-      const att = getRecordAttendance(rec);
+      const att = getRecordSessionAttendance(rec, effectiveSessionId);
       if (att.status === 'Present') {
         if (att.method === 'qr') qr += 1;
         else manual += 1;
       }
     }
     return { qr, manual };
-  }, [formRecords]);
+  }, [formRecords, effectiveSessionId]);
 
   const departmentSummary = useMemo(
     () => computeDepartmentAnalytics(formRecords, activeForm),
@@ -211,21 +291,73 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const latestRef = useRef({
     activeFormId,
     forms,
-    records,
+    records: effectiveRecords,
     refPrefix: settings.refPrefix,
     soundMuted,
+    effectiveSessionId,
+    allSessionIds: multiConfig.sessions.map((s) => s.id),
+    isOfflineActive: !isOnline || forceOfflineMode,
     onUpdateRecord,
     onAttendanceMarked,
   });
   latestRef.current = {
     activeFormId,
     forms,
-    records,
+    records: effectiveRecords,
     refPrefix: settings.refPrefix,
     soundMuted,
+    effectiveSessionId,
+    allSessionIds: multiConfig.sessions.map((s) => s.id),
+    isOfflineActive: !isOnline || forceOfflineMode,
     onUpdateRecord,
     onAttendanceMarked,
   };
+
+  const handleFlushOfflineQueue = useCallback(async () => {
+    if (isFlushingQueue || offlineQueue.length === 0) return;
+    if (!isOnline || forceOfflineMode) {
+      onToast('Reconnect to Wi-Fi or turn off Offline Gate Mode to sync queued check-ins.', 'info');
+      return;
+    }
+    setIsFlushingQueue(true);
+    try {
+      const recordMap = new Map(records.map((r) => [r.id, r]));
+      const formMap = new Map(forms.map((f) => [f.id, f]));
+      const result = await flushOfflineCheckInQueue(offlineQueue, async (item) => {
+        const baseRec = recordMap.get(item.recordId);
+        if (!baseRec) return;
+        const form = formMap.get(item.formId);
+        const allIds = normalizeAttendanceConfig(form).sessions.map((s) => s.id);
+        const updated = applyRecordSessionAttendance(
+          baseRec,
+          item.sessionId,
+          item.status,
+          item.method,
+          item.checkedInAt,
+          allIds
+        );
+        recordMap.set(item.recordId, updated);
+        onUpdateRecord({ ...updated, syncState: 'Synced' });
+      });
+      setOfflineQueue(result.remaining);
+      if (result.synced.length > 0) {
+        onSyncCloud?.();
+        onToast(
+          `Synced ${result.synced.length} queued check-${result.synced.length === 1 ? 'in' : 'ins'} to cloud.`,
+          'success'
+        );
+      }
+    } finally {
+      setIsFlushingQueue(false);
+    }
+  }, [isFlushingQueue, offlineQueue, isOnline, forceOfflineMode, records, forms, onUpdateRecord, onSyncCloud, onToast]);
+
+  // Auto-flush offline check-in queue the moment connectivity returns and offline mode is off
+  useEffect(() => {
+    if (isOnline && !forceOfflineMode && offlineQueue.length > 0 && !isFlushingQueue) {
+      void handleFlushOfflineQueue();
+    }
+  }, [isOnline, forceOfflineMode, offlineQueue.length, isFlushingQueue, handleFlushOfflineQueue]);
 
   // Clear reset confirmation, department filter, and cooldown map when switching forms
   useEffect(() => {
@@ -310,6 +442,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         records: curRecords,
         refPrefix,
         soundMuted: muted,
+        effectiveSessionId: curSessionId,
+        allSessionIds,
+        isOfflineActive,
         onUpdateRecord: persistRecord,
       } = latestRef.current;
 
@@ -330,13 +465,110 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         return;
       }
 
+      const targetForm = curForms.find((f) => f.id === curFormId);
+
+      // Multi-session override: check session-specific status even if participant was checked in on a previous day/slot
+      if (
+        curSessionId &&
+        (outcome.kind === 'checked-in' || outcome.kind === 'already-present') &&
+        outcome.record
+      ) {
+        const sessionState = getRecordSessionAttendance(outcome.record, curSessionId);
+        if (sessionState.status === 'Present') {
+          playAttendanceSound('duplicate', muted);
+          pushFeedbackAndFeed({
+            ...outcome,
+            kind: 'already-present',
+            checkedInAt: sessionState.checkedInAt,
+            message: `${outcome.participantName || 'Participant'} is already Present for this session.`,
+          });
+          return;
+        }
+        const checkedInAt = new Date().toISOString();
+        const sessionUpdated = applyRecordSessionAttendance(
+          outcome.record,
+          curSessionId,
+          'Present',
+          'qr',
+          checkedInAt,
+          allSessionIds
+        );
+        const participantName =
+          outcome.participantName || extractParticipantName(sessionUpdated, targetForm);
+        const regNo = outcome.regNo || extractParticipantRegNo(sessionUpdated, targetForm) || '';
+
+        if (isOfflineActive) {
+          setOfflineQueue((prev) =>
+            enqueueOfflineCheckIn(prev, {
+              recordId: sessionUpdated.id,
+              formId: curFormId,
+              sessionId: curSessionId,
+              status: 'Present',
+              method: 'qr',
+              checkedInAt,
+              participantName,
+              regNo,
+            })
+          );
+        } else {
+          persistRecord(sessionUpdated);
+        }
+
+        latestRef.current.onAttendanceMarked?.({
+          recordId: sessionUpdated.id,
+          studentName: participantName,
+          regNo,
+          formId: curFormId,
+          formTitle: targetForm?.title || 'Event Form',
+          status: 'Present',
+          method: 'qr',
+        });
+        playAttendanceSound('success', muted);
+        setRecentlyUpdatedRecordId(sessionUpdated.id);
+        if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          setRecentlyUpdatedRecordId(null);
+        }, 2600);
+        pushFeedbackAndFeed({
+          ...outcome,
+          kind: 'checked-in',
+          updatedRecord: sessionUpdated,
+          checkedInAt,
+          message: isOfflineActive
+            ? `${participantName} queued offline for this session.`
+            : `${participantName} marked Present for this session.`,
+        });
+        return;
+      }
+
       if (outcome.kind === 'checked-in' && outcome.updatedRecord) {
-        persistRecord(outcome.updatedRecord);
-        const targetForm = curForms.find((f) => f.id === curFormId);
+        const participantName =
+          outcome.participantName || extractParticipantName(outcome.updatedRecord, targetForm);
+        const regNo =
+          outcome.regNo || extractParticipantRegNo(outcome.updatedRecord, targetForm) || '';
+        const checkedInAt = outcome.checkedInAt || new Date().toISOString();
+
+        if (isOfflineActive) {
+          setOfflineQueue((prev) =>
+            enqueueOfflineCheckIn(prev, {
+              recordId: outcome.updatedRecord!.id,
+              formId: curFormId,
+              sessionId: null,
+              status: 'Present',
+              method: 'qr',
+              checkedInAt,
+              participantName,
+              regNo,
+            })
+          );
+        } else {
+          persistRecord(outcome.updatedRecord);
+        }
+
         latestRef.current.onAttendanceMarked?.({
           recordId: outcome.updatedRecord.id,
-          studentName: outcome.participantName || extractParticipantName(outcome.updatedRecord, targetForm),
-          regNo: outcome.regNo || extractParticipantRegNo(outcome.updatedRecord, targetForm) || '',
+          studentName: participantName,
+          regNo,
           formId: curFormId,
           formTitle: targetForm?.title || 'Event Form',
           status: 'Present',
@@ -514,14 +746,43 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const handleToggleManualAttendance = (record: FormRecord) => {
     unlockAttendanceAudio();
-    const current = getRecordAttendance(record);
+    const current = getRecordSessionAttendance(record, effectiveSessionId);
     const nextStatus = current.status === 'Present' ? 'Absent' : 'Present';
-    const updated = applyRecordAttendance(record, nextStatus, 'manual');
-    onUpdateRecord(updated);
+    const nowIso = new Date().toISOString();
+    const allIds = multiConfig.sessions.map((s) => s.id);
+    const updated = applyRecordSessionAttendance(
+      record,
+      effectiveSessionId,
+      nextStatus,
+      'manual',
+      nowIso,
+      allIds
+    );
+    const studentName = extractParticipantName(record, activeForm);
+    const regNo = extractParticipantRegNo(record, activeForm) || '';
+
+    if (!isOnline || forceOfflineMode) {
+      setOfflineQueue((prev) =>
+        enqueueOfflineCheckIn(prev, {
+          recordId: record.id,
+          formId: activeFormId,
+          sessionId: effectiveSessionId,
+          status: nextStatus,
+          method: 'manual',
+          checkedInAt: nowIso,
+          participantName: studentName,
+          regNo,
+        })
+      );
+      onToast(`${studentName} (${nextStatus}) saved to offline check-in queue.`, 'info');
+    } else {
+      onUpdateRecord(updated);
+    }
+
     onAttendanceMarked?.({
       recordId: record.id,
-      studentName: extractParticipantName(record, activeForm),
-      regNo: extractParticipantRegNo(record, activeForm) || '',
+      studentName,
+      regNo,
       formId: activeFormId,
       formTitle: activeForm?.title || 'Event Form',
       status: nextStatus,
@@ -537,24 +798,55 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   };
 
+  const handleSaveMultiSessionConfig = (nextConfig: MultiSessionAttendanceConfig) => {
+    if (!activeForm || !onUpdateForm) return;
+    onUpdateForm({
+      ...activeForm,
+      attendanceConfig: nextConfig,
+    });
+    onToast(
+      nextConfig.enabled
+        ? `Multi-session schedule saved (${nextConfig.sessions.length} sessions · ≥${nextConfig.eligibilityThresholdPct}% threshold).`
+        : 'Multi-session mode disabled; switched back to single-session check-in.',
+      'success'
+    );
+  };
+
+  const handleExportMultiSessionCsv = async () => {
+    if (!activeForm || formRecords.length === 0) return;
+    const csv = buildMultiSessionAttendanceCsv(activeForm, formRecords, settings.refPrefix);
+    const slug = activeForm.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 40);
+    const fileName = `${slug || 'event'}_multisession_attendance_${new Date().toISOString().slice(0, 10)}.csv`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    await saveOrShareBlob(blob, fileName);
+    onToast(`Exported multi-session CSV (${formRecords.length} rows).`, 'success');
+  };
+
   const handleMarkAllPresent = () => {
     if (!activeForm || formRecords.length === 0) return;
     unlockAttendanceAudio();
     const nowIso = new Date().toISOString();
+    const allIds = multiConfig.sessions.map((s) => s.id);
     const scopeRecords = selectedDepartmentKey
       ? formRecords.filter(
           (r) => departmentSummary.recordDepartmentMap[r.id]?.key === selectedDepartmentKey
         )
       : formRecords;
     const toUpdate = scopeRecords
-      .filter((r) => getRecordAttendance(r).status !== 'Present')
-      .map((r) => applyRecordAttendance(r, 'Present', 'manual', nowIso));
+      .filter((r) => getRecordSessionAttendance(r, effectiveSessionId).status !== 'Present')
+      .map((r) =>
+        applyRecordSessionAttendance(r, effectiveSessionId, 'Present', 'manual', nowIso, allIds)
+      );
 
     if (toUpdate.length === 0) {
       onToast(
         selectedDepartmentKey
           ? 'All participants in the selected department are already marked Present.'
-          : 'All participants in this form are already marked Present.',
+          : 'All participants in this session are already marked Present.',
         'info'
       );
       return;
@@ -566,13 +858,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const handleResetAllAttendance = () => {
     if (!activeForm || formRecords.length === 0) return;
+    const allIds = multiConfig.sessions.map((s) => s.id);
     const toReset = formRecords
-      .filter((r) => getRecordAttendance(r).status === 'Present')
-      .map((r) => applyRecordAttendance(r, 'Absent', 'manual'));
+      .filter((r) => getRecordSessionAttendance(r, effectiveSessionId).status === 'Present')
+      .map((r) =>
+        applyRecordSessionAttendance(r, effectiveSessionId, 'Absent', 'manual', undefined, allIds)
+      );
 
     setConfirmResetOpen(false);
     if (toReset.length === 0) {
-      onToast('Attendance is already cleared for this form.', 'info');
+      onToast('Attendance is already cleared for this session.', 'info');
       return;
     }
     onBulkUpdateRecords(toReset);
@@ -628,7 +923,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
     const list = restrictedMode
       ? deptScopedRecords.filter((rec) => {
-          const att = getRecordAttendance(rec);
+          const att = getRecordSessionAttendance(rec, effectiveSessionId);
           if (attendanceFilter === 'present' && att.status !== 'Present') return false;
           if (attendanceFilter === 'absent' && att.status !== 'Absent') return false;
           const q = searchQuery.trim().toLowerCase();
@@ -653,11 +948,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             .toLowerCase()
             .includes(q);
         })
-      : filterAttendanceRecords(deptScopedRecords, activeForm, {
-          search: searchQuery,
-          filter: attendanceFilter,
-          refPrefix: settings.refPrefix,
-        });
+      : effectiveSessionId
+        ? filterAttendanceRecords(deptScopedRecords, activeForm, {
+            search: searchQuery,
+            filter: 'all',
+            refPrefix: settings.refPrefix,
+          }).filter((rec) => {
+            const att = getRecordSessionAttendance(rec, effectiveSessionId);
+            if (attendanceFilter === 'present') return att.status === 'Present';
+            if (attendanceFilter === 'absent') return att.status === 'Absent';
+            return true;
+          })
+        : filterAttendanceRecords(deptScopedRecords, activeForm, {
+            search: searchQuery,
+            filter: attendanceFilter,
+            refPrefix: settings.refPrefix,
+          });
 
     if (sortMode === 'name') {
       return [...list].sort((a, b) =>
@@ -666,18 +972,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
     if (sortMode === 'present-first') {
       return [...list].sort((a, b) => {
-        const aP = getRecordAttendance(a).status === 'Present' ? 0 : 1;
-        const bP = getRecordAttendance(b).status === 'Present' ? 0 : 1;
+        const aAtt = getRecordSessionAttendance(a, effectiveSessionId);
+        const bAtt = getRecordSessionAttendance(b, effectiveSessionId);
+        const aP = aAtt.status === 'Present' ? 0 : 1;
+        const bP = bAtt.status === 'Present' ? 0 : 1;
         if (aP !== bP) return aP - bP;
-        const atA = getRecordAttendance(a).checkedInAt || '';
-        const atB = getRecordAttendance(b).checkedInAt || '';
-        return atB.localeCompare(atA);
+        return (bAtt.checkedInAt || '').localeCompare(aAtt.checkedInAt || '');
       });
     }
     if (sortMode === 'absent-first') {
       return [...list].sort((a, b) => {
-        const aA = getRecordAttendance(a).status === 'Absent' ? 0 : 1;
-        const bA = getRecordAttendance(b).status === 'Absent' ? 0 : 1;
+        const aA = getRecordSessionAttendance(a, effectiveSessionId).status === 'Absent' ? 0 : 1;
+        const bA = getRecordSessionAttendance(b, effectiveSessionId).status === 'Absent' ? 0 : 1;
         if (aA !== bA) return aA - bA;
         return extractParticipantName(a, activeForm).localeCompare(
           extractParticipantName(b, activeForm)
@@ -686,8 +992,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
     if (attendanceFilter === 'present') {
       return [...list].sort((a, b) => {
-        const atA = getRecordAttendance(a).checkedInAt || '';
-        const atB = getRecordAttendance(b).checkedInAt || '';
+        const atA = getRecordSessionAttendance(a, effectiveSessionId).checkedInAt || '';
+        const atB = getRecordSessionAttendance(b, effectiveSessionId).checkedInAt || '';
         return atB.localeCompare(atA);
       });
     }
@@ -697,6 +1003,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     selectedDepartmentKey,
     departmentSummary.recordDepartmentMap,
     activeForm,
+    effectiveSessionId,
     searchQuery,
     attendanceFilter,
     sortMode,
@@ -901,6 +1208,26 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Multi-Day / Multi-Session Schedule & Offline-First Gate Check-In Queue */}
+      {activeForm && (
+        <MultiSessionAttendancePanel
+          form={activeForm}
+          config={multiConfig}
+          activeSessionId={effectiveSessionId}
+          multiStats={multiStats}
+          restrictedMode={restrictedMode}
+          onSelectSession={setSelectedSessionId}
+          onSaveConfig={onUpdateForm ? handleSaveMultiSessionConfig : undefined}
+          onExportMultiSessionCsv={formRecords.length > 0 ? handleExportMultiSessionCsv : undefined}
+          isOnline={isOnline}
+          forceOfflineMode={forceOfflineMode}
+          onToggleForceOfflineMode={setForceOfflineMode}
+          offlineQueue={offlineQueue}
+          isFlushingQueue={isFlushingQueue}
+          onFlushOfflineQueue={() => void handleFlushOfflineQueue()}
+        />
+      )}
 
       {/* Executive 4-Card KPI Summary Strip (2x2 on mobile, 4-up on tablet/desktop) */}
       <section aria-label="Live attendance summary" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
@@ -1606,8 +1933,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
           ) : (() => {
             const renderAttendanceRow = (rec: FormRecord, index: number) => {
-              const att = getRecordAttendance(rec);
+              const att = getRecordSessionAttendance(rec, effectiveSessionId);
               const isPresent = att.status === 'Present';
+              const eligibility = multiConfig.enabled
+                ? evaluateParticipantEligibility(rec, activeForm)
+                : null;
+              const isQueuedOffline = offlineQueue.some(
+                (q) => q.recordId === rec.id && (q.sessionId || null) === (effectiveSessionId || null)
+              );
               const minimal = projectMinimalAttendanceStudent(
                 rec,
                 activeForm,
@@ -1660,6 +1993,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                 {deptInfo.shortCode}
                               </span>
                               <span className="text-slate-600 font-medium">{deptInfo.name}</span>
+                            </span>
+                          )}
+                          {eligibility && (
+                            <span
+                              data-testid={`attendance-row-eligibility-${rec.id}`}
+                              className={`text-[11px] font-mono-tabular font-semibold shrink-0 ${
+                                eligibility.eligible ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              · {eligibility.attendedCount}/{eligibility.totalSessions} ({eligibility.attendancePct}%)
+                              {eligibility.eligible ? ' Eligible' : ''}
+                            </span>
+                          )}
+                          {isQueuedOffline && (
+                            <span className="text-[11px] font-semibold text-amber-700 shrink-0">
+                              · Queued Offline
                             </span>
                           )}
                         </div>

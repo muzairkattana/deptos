@@ -254,6 +254,8 @@ import {
 } from './utils/staffRoles';
 import { resolveActivePortalRole } from './utils/portalGovernance';
 import type { SmartOperationAction } from './utils/smartOperations';
+import type { ExecutiveDigestWorkspaceInput } from './utils/universityExecutiveDigest';
+import type { StudentPortalWorkspaceSource } from './utils/studentPortalEngine';
 
 const loadUniversityAdminView = () =>
   import('./components/UniversityAdminView').then((m) => ({ default: m.UniversityAdminView }));
@@ -268,6 +270,8 @@ const loadFileDataImporterModal = () =>
   import('./components/FileDataImporterModal').then((m) => ({ default: m.FileDataImporterModal }));
 const loadPublicQueryPortal = () =>
   import('./components/PublicQueryPortal').then((m) => ({ default: m.PublicQueryPortal }));
+const loadStudentSelfServicePortal = () =>
+  import('./components/StudentSelfServicePortal').then((m) => ({ default: m.StudentSelfServicePortal }));
 
 const UniversityAdminView = lazy(loadUniversityAdminView);
 const FormsView = lazy(loadFormsView);
@@ -279,6 +283,7 @@ const SettingsView = lazy(loadSettingsView);
 const ExportSheet = lazy(loadExportSheet);
 const FileDataImporterModal = lazy(loadFileDataImporterModal);
 const PublicQueryPortal = lazy(loadPublicQueryPortal);
+const StudentSelfServicePortal = lazy(loadStudentSelfServicePortal);
 
 const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
@@ -512,6 +517,18 @@ export default function App() {
       email: params.get('email') || undefined,
     };
   });
+  const [studentPortalOpen, setStudentPortalOpen] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('portal') === 'student' || params.get('student-portal') === '1';
+  });
+  const [studentPortalInitialQuery] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('q') || params.get('reg') || '';
+  });
+  const [crossWorkspaceSnapshots, setCrossWorkspaceSnapshots] = useState<
+    Record<string, WorkspacePersistedData>
+  >({});
+  const [loadingCrossWorkspaces, setLoadingCrossWorkspaces] = useState(false);
 
   const [publicResolved, setPublicResolved] = useState<{
     workspaceData: WorkspacePersistedData;
@@ -3311,6 +3328,193 @@ export default function App() {
     activeTab,
   ]);
 
+  // Cross-workspace loader for University Executive Digest & Dedicated Student Self-Service Portal
+  const refreshCrossWorkspaceSnapshots = useCallback(async () => {
+    setLoadingCrossWorkspaces(true);
+    try {
+      const allWorkspaces = await OrgDB.listAllWorkspaceData();
+      const map: Record<string, WorkspacePersistedData> = {};
+      for (const ws of allWorkspaces) {
+        if (ws && ws.workspaceId) {
+          map[ws.workspaceId] = ws;
+        }
+      }
+      setCrossWorkspaceSnapshots(map);
+    } catch {
+      // Ignore transient IndexedDB listing errors
+    } finally {
+      setLoadingCrossWorkspaces(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (booting) return;
+    if (studentPortalOpen || activeTab === 'university') {
+      void refreshCrossWorkspaceSnapshots();
+    }
+  }, [booting, studentPortalOpen, activeTab, universityRegistry.departments.length, refreshCrossWorkspaceSnapshots]);
+
+  const handleOpenStudentPortal = useCallback(() => {
+    void refreshCrossWorkspaceSnapshots();
+    setStudentPortalOpen(true);
+  }, [refreshCrossWorkspaceSnapshots]);
+
+  const handleCloseStudentPortal = useCallback(() => {
+    setStudentPortalOpen(false);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('portal') || url.searchParams.has('student-portal') || url.searchParams.has('q')) {
+        url.searchParams.delete('portal');
+        url.searchParams.delete('student-portal');
+        url.searchParams.delete('q');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore history errors in sandboxed iframes
+    }
+  }, []);
+
+  const executiveDigestWorkspaces = useMemo<ExecutiveDigestWorkspaceInput[]>(() => {
+    const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    const result: ExecutiveDigestWorkspaceInput[] = [];
+    const seenWs = new Set<string>();
+
+    const addWorkspaceEntry = (entry: {
+      portalId: string;
+      workspaceId: string;
+      departmentName: string;
+      shortCode: string;
+      isCentralPortal: boolean;
+    }) => {
+      if (seenWs.has(entry.workspaceId)) return;
+      seenWs.add(entry.workspaceId);
+      const isLive = entry.workspaceId === activeWsId;
+      const snap = crossWorkspaceSnapshots[entry.workspaceId];
+      result.push({
+        portalId: entry.portalId,
+        workspaceId: entry.workspaceId,
+        departmentName: entry.departmentName,
+        shortCode: entry.shortCode,
+        isCentralPortal: entry.isCentralPortal,
+        forms: isLive ? forms : snap?.forms || [],
+        records: isLive ? records : snap?.records || [],
+        settings: isLive ? settings : snap?.settings,
+      });
+    };
+
+    // Central University Portal first (seamlessly bind PRIMARY_WORKSPACE_ID when central storage hasn't split yet)
+    const centralSnap = crossWorkspaceSnapshots[UNIVERSITY_LEVEL_WORKSPACE_ID];
+    const centralHasOwnData = Boolean(
+      centralSnap && (centralSnap.forms.length > 0 || centralSnap.records.length > 0)
+    );
+    const activeIsDept = universityRegistry.departments.some((d) => d.workspaceId === activeWsId);
+    const useActiveAsCentral =
+      !activeIsDept && activeWsId !== UNIVERSITY_LEVEL_WORKSPACE_ID && !centralHasOwnData;
+
+    addWorkspaceEntry({
+      portalId: UNIVERSITY_LEVEL_PORTAL_ID,
+      workspaceId: useActiveAsCentral ? activeWsId : UNIVERSITY_LEVEL_WORKSPACE_ID,
+      departmentName:
+        universityRegistry.universityBranding.universityName
+          ? `${universityRegistry.universityBranding.universityName} (Central)`
+          : 'University Central Portal',
+      shortCode: universityRegistry.universityBranding.universityShortName || 'CENTRAL',
+      isCentralPortal: true,
+    });
+
+    // All registered department portals
+    for (const dept of universityRegistry.departments) {
+      addWorkspaceEntry({
+        portalId: dept.id,
+        workspaceId: dept.workspaceId,
+        departmentName: dept.departmentName,
+        shortCode: dept.shortCode || 'DEPT',
+        isCentralPortal: false,
+      });
+    }
+
+    // Include active workspace if it uses another standalone/legacy ID with records
+    if (!seenWs.has(activeWsId) && (forms.length > 0 || records.length > 0)) {
+      addWorkspaceEntry({
+        portalId: activeWsId,
+        workspaceId: activeWsId,
+        departmentName: settings.departmentName || settings.universityName || 'Active Portal',
+        shortCode: settings.refPrefix || 'PORTAL',
+        isCentralPortal: !settings.departmentName,
+      });
+    }
+
+    return result;
+  }, [
+    session?.workspaceId,
+    crossWorkspaceSnapshots,
+    universityRegistry.universityBranding,
+    universityRegistry.departments,
+    forms,
+    records,
+    settings,
+  ]);
+
+  const studentPortalSources = useMemo<StudentPortalWorkspaceSource[]>(() => {
+    const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    const byWsId = new Map<string, StudentPortalWorkspaceSource>();
+
+    const deptNameByWsId = new Map<string, string>();
+    deptNameByWsId.set(
+      UNIVERSITY_LEVEL_WORKSPACE_ID,
+      universityRegistry.universityBranding.universityName
+        ? `${universityRegistry.universityBranding.universityName} — Central Portal`
+        : 'University Central Portal'
+    );
+    for (const dept of universityRegistry.departments) {
+      deptNameByWsId.set(dept.workspaceId, dept.departmentName);
+    }
+
+    // 1. Add all persisted OrgDB workspaces
+    for (const ws of Object.values(crossWorkspaceSnapshots)) {
+      if (!ws?.workspaceId) continue;
+      const wsSettings = { ...DEFAULT_SETTINGS, ...(ws.settings || {}) };
+      const label =
+        deptNameByWsId.get(ws.workspaceId) ||
+        wsSettings.departmentName ||
+        wsSettings.universityName ||
+        'University Portal';
+      byWsId.set(ws.workspaceId, {
+        workspaceId: ws.workspaceId,
+        portalLabel: label,
+        settings: wsSettings,
+        forms: ws.forms || [],
+        records: ws.records || [],
+      });
+    }
+
+    // 2. Overlay live active workspace state so freshly submitted/updated records are instant
+    if (forms.length > 0 || records.length > 0 || byWsId.has(activeWsId)) {
+      const liveLabel =
+        deptNameByWsId.get(activeWsId) ||
+        settings.departmentName ||
+        settings.universityName ||
+        'University Portal';
+      byWsId.set(activeWsId, {
+        workspaceId: activeWsId,
+        portalLabel: liveLabel,
+        settings,
+        forms,
+        records,
+      });
+    }
+
+    return Array.from(byWsId.values());
+  }, [
+    session?.workspaceId,
+    crossWorkspaceSnapshots,
+    universityRegistry.universityBranding.universityName,
+    universityRegistry.departments,
+    forms,
+    records,
+    settings,
+  ]);
+
   const loadAndEnterDepartmentWorkspace = useCallback(
     async (
       dept: DepartmentPortalAccount,
@@ -4902,6 +5106,42 @@ export default function App() {
           initialEmail={queryParams.email}
         />
       </Suspense>
+    );
+  }
+
+  // === Dedicated One-Tap Student Self-Service Portal (?portal=student) ===
+  if (studentPortalOpen) {
+    const portalUniName =
+      universityRegistry.universityBranding.universityName || settings.universityName;
+    const portalUniLogo =
+      universityRegistry.universityBranding.universityLogoDataUrl ||
+      settings.universityLogoDataUrl ||
+      settings.logoDataUrl;
+    const portalShortName = computeUniversityShortName(
+      portalUniName,
+      universityRegistry.universityBranding.universityShortName || settings.universityShortName
+    );
+    const portalBrandSettings: DeptSettings = {
+      ...settings,
+      universityName: portalUniName,
+      universityShortName: portalShortName,
+      universityLogoDataUrl: portalUniLogo,
+      departmentName: '',
+    };
+    return (
+      <BrandingProvider settings={portalBrandSettings} onUpdateSettings={() => {}}>
+        <Suspense fallback={<SystemLoadingScreen mode="query" settings={portalBrandSettings} />}>
+          <StudentSelfServicePortal
+            universityName={portalUniName}
+            universityLogoUrl={portalUniLogo}
+            appShortName={portalShortName}
+            sources={studentPortalSources}
+            initialQuery={studentPortalInitialQuery}
+            onExitToLogin={handleCloseStudentPortal}
+            onToast={showToast}
+          />
+        </Suspense>
+      </BrandingProvider>
     );
   }
 
@@ -6740,6 +6980,7 @@ export default function App() {
           }}
           onDepartmentLogin={handleDepartmentLogin}
           onStaffLogin={handleStaffLogin}
+          onOpenStudentPortal={handleOpenStudentPortal}
           onClearError={clearFirebaseAuthError}
         />
       </BrandingProvider>
@@ -7338,7 +7579,11 @@ export default function App() {
                   onOpenDepartmentPortal={handleOpenDepartmentPortal}
                   onUpdateUniversityBranding={handleUpdateUniversityBranding}
                   onOpenDepartmentLoginPreview={() => setLoginOverlaySection('department')}
+                  onOpenStudentPortal={handleOpenStudentPortal}
                   onOpenLogs={() => navigateTab('logs')}
+                  executiveWorkspaces={executiveDigestWorkspaces}
+                  isLoadingDigest={loadingCrossWorkspaces}
+                  onRefreshExecutiveDigest={() => void refreshCrossWorkspaceSnapshots()}
                   onToast={showToast}
                 />
               )}
@@ -7582,6 +7827,7 @@ export default function App() {
                   onUpdateRecord={
                     isStaffPortal ? handleStaffAttendanceRecordUpdate : handleUpdateRecord
                   }
+                  onUpdateForm={isStaffPortal ? undefined : handleUpdateForm}
                   onBulkUpdateRecords={
                     isStaffPortal ? () => {} : handleBulkUpdateRecords
                   }

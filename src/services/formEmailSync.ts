@@ -27,6 +27,11 @@ import type {
   FormEmailThread,
 } from '../utils/formEmailInbox';
 import { sanitizeInboundEmailText } from '../utils/formEmailInbox';
+import {
+  enqueueOfflineStudentQuery,
+  loadOfflineQueryQueue,
+  removeOfflineQueuedQueries,
+} from '../utils/offlineSyncEngine';
 
 const LOCAL_KEY_PREFIX = 'deptos_form_emails_v1_';
 
@@ -216,7 +221,7 @@ export async function submitPublicStudentQuery(params: {
   coordinatorEmail: string;
   subject: string;
   message: string;
-}): Promise<{ ok: true; thread: FormEmailThread } | { ok: false; error: string }> {
+}): Promise<{ ok: true; thread: FormEmailThread; queuedOffline?: boolean } | { ok: false; error: string }> {
   const nowIso = new Date().toISOString();
   const docId = `fmail-in-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const thread: FormEmailThread = {
@@ -238,10 +243,14 @@ export async function submitPublicStudentQuery(params: {
     updatedAt: nowIso,
   };
 
-  if (!isFirestoreConfigured || !db) {
-    const existing = loadLocalFormEmails(params.workspaceId);
-    saveLocalFormEmails([thread, ...existing], params.workspaceId);
-    return { ok: true, thread };
+  // Always save immediately to local workspace mirror so offline / same-device admin sees it instantly
+  const existing = loadLocalFormEmails(params.workspaceId);
+  saveLocalFormEmails([thread, ...existing.filter((t) => t.id !== thread.id)], params.workspaceId);
+
+  const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (!isFirestoreConfigured || !db || browserOffline) {
+    enqueueOfflineStudentQuery(thread);
+    return { ok: true, thread, queuedOffline: true };
   }
 
   try {
@@ -256,16 +265,53 @@ export async function submitPublicStudentQuery(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return { ok: true, thread };
-  } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Could not save your query right now. Please try again.',
-    };
+    return { ok: true, thread, queuedOffline: false };
+  } catch {
+    // Offline or flaky connection fallback: queue locally so it syncs automatically once online
+    enqueueOfflineStudentQuery(thread);
+    return { ok: true, thread, queuedOffline: true };
   }
+}
+
+/**
+ * Flushes any offline-queued public student queries into Firestore once connectivity is available.
+ */
+export async function flushOfflineStudentQueriesToCloud(): Promise<{
+  syncedCount: number;
+  remainingCount: number;
+}> {
+  const queue = loadOfflineQueryQueue();
+  if (queue.length === 0) return { syncedCount: 0, remainingCount: 0 };
+  if (!isFirestoreConfigured || !db) {
+    return { syncedCount: 0, remainingCount: queue.length };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { syncedCount: 0, remainingCount: queue.length };
+  }
+
+  const syncedIds = new Set<string>();
+  for (const item of queue) {
+    try {
+      const thread = item.thread;
+      await setDoc(doc(db, 'submissions', thread.id), {
+        recordId: thread.id,
+        formId: thread.formId,
+        submittedAt: thread.createdAt,
+        status: 'Pending',
+        syncState: 'Synced',
+        source: 'public-link',
+        data: threadToSubmissionDataMap(thread),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      syncedIds.add(item.id);
+    } catch {
+      // Keep in queue for next online retry
+    }
+  }
+
+  const remaining = syncedIds.size > 0 ? removeOfflineQueuedQueries(syncedIds) : queue;
+  return { syncedCount: syncedIds.size, remainingCount: remaining.length };
 }
 
 /**

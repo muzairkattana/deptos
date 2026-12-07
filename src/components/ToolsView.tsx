@@ -44,6 +44,8 @@ import {
   BrevoEmailBroadcastHub,
   type BulkEmailInitialScope,
 } from './BrevoEmailBroadcastHub';
+import type { FormEmailThread } from '../utils/formEmailInbox';
+import type { BrevoStatusResponse } from '../services/brevoClient';
 
 export type ToolSubTab = 'bulk-email' | 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
 
@@ -55,6 +57,13 @@ interface ToolsViewProps {
   contacts: DeptContact[];
   notes: DeptNote[];
   settings: DeptSettings;
+  selectedFormId?: string;
+  onSelectForm?: (formId: string) => void;
+  formEmailThreads?: FormEmailThread[];
+  onUpsertFormEmailThread?: (thread: FormEmailThread, isNew?: boolean) => Promise<void> | void;
+  onDeleteFormEmailThread?: (threadId: string) => Promise<void> | void;
+  onClearFormEmailThreads?: (scope: 'sent' | 'resolved' | 'all') => Promise<number | void> | number | void;
+  onBrevoStatusChange?: (status: BrevoStatusResponse | null) => void;
   bulkEmailInitialScope?: BulkEmailInitialScope | null;
   onUpdateRecord?: (recordId: string, patch: Partial<FormRecord>) => void;
   onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
@@ -85,6 +94,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   contacts,
   notes,
   settings,
+  selectedFormId,
+  onSelectForm,
+  formEmailThreads,
+  onUpsertFormEmailThread,
+  onDeleteFormEmailThread,
+  onClearFormEmailThreads,
+  onBrevoStatusChange,
   bulkEmailInitialScope,
   onUpdateRecord,
   onOpenScannedRecord,
@@ -113,7 +129,24 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     email: '',
     chatHandle: '',
   });
-  const [dispatchFormId, setDispatchFormId] = useState(forms[0]?.id || '');
+  const [internalDispatchFormId, setInternalDispatchFormId] = useState(
+    selectedFormId || forms[0]?.id || ''
+  );
+  const dispatchFormId =
+    selectedFormId && forms.some((f) => f.id === selectedFormId)
+      ? selectedFormId
+      : internalDispatchFormId;
+  const setDispatchFormId = (nextId: string) => {
+    setInternalDispatchFormId(nextId);
+    if (nextId && onSelectForm) {
+      onSelectForm(nextId);
+    }
+  };
+  useEffect(() => {
+    if (selectedFormId && forms.some((f) => f.id === selectedFormId)) {
+      setInternalDispatchFormId(selectedFormId);
+    }
+  }, [selectedFormId, forms]);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // === 2. Quick Notes State ===
@@ -338,6 +371,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           records={records}
           contacts={contacts}
           settings={settings}
+          selectedFormId={selectedFormId}
+          onSelectForm={onSelectForm}
+          externalThreads={formEmailThreads}
+          onUpsertExternalThread={onUpsertFormEmailThread}
+          onDeleteExternalThread={onDeleteFormEmailThread}
+          onClearExternalThreads={onClearFormEmailThreads}
+          onBrevoStatusChange={onBrevoStatusChange}
           initialScope={bulkEmailInitialScope}
           onUpdateRecord={onUpdateRecord}
           onToast={onToast}

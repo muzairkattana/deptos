@@ -1284,6 +1284,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 '',
               suggestedReplyTo: resolvedDefault.suggestedReplyTo?.email || cfg.senderEmail,
               senderFallbackApplied: resolvedDefault.fallbackApplied,
+              unverifiedRequestedEmail: resolvedDefault.unverifiedRequestedEmail || '',
               senderWarning: resolvedDefault.warning || '',
             });
           }
@@ -1742,6 +1743,64 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    // 1c. POST /api/brevo/register-sender (Registers & triggers Brevo verification email for university sender)
+    if (action === 'register-sender') {
+      if (!cfg.hasRestApiKey) {
+        return sendJson(res, 400, {
+          ok: false,
+          error:
+            'Sender registration requires BREVO_API_KEY on the server. Verify your sender directly in Brevo → Senders & IP → Senders.',
+        });
+      }
+      const rawEmail = String(body.email || cfg.senderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL)
+        .trim()
+        .toLowerCase();
+      const rawName =
+        sanitizeEmailHeaderText(
+          String(body.name || cfg.senderName || 'Department Portal — UET Mardan'),
+          100
+        ) || 'Department Portal';
+      if (!isValidEmailAddress(rawEmail)) {
+        return sendJson(res, 400, { ok: false, error: 'Please provide a valid sender email address.' });
+      }
+      const createRes = await callBrevoApi<{ id?: number; message?: string; code?: string }>(
+        cfg.restApiKey,
+        '/senders',
+        {
+          method: 'POST',
+          body: { name: rawName, email: rawEmail },
+        }
+      );
+      cachedCatalog = null;
+      if (createRes.ok) {
+        return sendJson(res, 200, {
+          ok: true,
+          email: rawEmail,
+          name: rawName,
+          alreadyExists: false,
+          message: `Verification email sent to ${rawEmail}. Open ${rawEmail} inbox, click Brevo's confirmation link, then click Refresh here.`,
+        });
+      }
+      const msg = String(createRes.data?.message || '');
+      const alreadyExists =
+        createRes.status === 400 && /already|exist|duplicate/i.test(msg);
+      if (alreadyExists) {
+        return sendJson(res, 200, {
+          ok: true,
+          email: rawEmail,
+          name: rawName,
+          alreadyExists: true,
+          message: `${rawEmail} is already listed in Brevo Senders awaiting confirmation. Open Brevo → Senders & IP → Senders → Resend validation email, confirm inside ${rawEmail}, then click Refresh.`,
+        });
+      }
+      return sendJson(res, sanitizeProxySafeHttpStatus(createRes.status), {
+        ok: false,
+        error:
+          formatFriendlyRestError(msg, createRes.status) ||
+          `Could not register ${rawEmail} in Brevo (HTTP ${createRes.status}).`,
+      });
+    }
+
     const resolveSmtpSender = (requested?: { email?: string; name?: string }) => {
       const smtpEmail = isValidEmailAddress(requested?.email || '')
         ? String(requested?.email).trim().toLowerCase()
@@ -1839,7 +1898,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       for (const route of orderedSingle) {
         if (route === 'smtp' && cfg.hasSmtpConfig) {
-          const smtpSenderRes = resolveSmtpSender(sender);
+          const smtpSenderRes =
+            cfg.hasRestApiKey && senderResolution.sender
+              ? senderResolution
+              : resolveSmtpSender(sender);
           const effectiveSmtpReplyTo = resolveEffectiveReplyTo(replyTo, smtpSenderRes);
           const preparedSmtp = prepareEmailHtmlForDelivery({
             htmlContent,
@@ -2078,7 +2140,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       for (const route of orderedBatch) {
         if (route === 'smtp' && cfg.hasSmtpConfig) {
-          const smtpSenderRes = resolveSmtpSender(sender);
+          const smtpSenderRes =
+            cfg.hasRestApiKey && senderResolution.sender
+              ? senderResolution
+              : resolveSmtpSender(sender);
           const effectiveSmtpReplyTo = resolveEffectiveReplyTo(replyTo, smtpSenderRes);
           let abortSmtpRawError: string | null = null;
 

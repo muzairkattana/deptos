@@ -31,12 +31,15 @@ import {
   isValidEmailAddress,
 } from '../utils/brevoEmailEngine';
 import { sendBrevoSingleEmail } from '../services/brevoClient';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface FormEmailInboxPanelProps {
   forms: DeptForm[];
   settings: DeptSettings;
   threads: FormEmailThread[];
   defaultFormId?: string;
+  initialThreadId?: string;
+  onSelectForm?: (formId: string) => void;
   senderName: string;
   senderEmail: string;
   replyToEmail: string;
@@ -45,6 +48,7 @@ interface FormEmailInboxPanelProps {
   mailConnected: boolean;
   onUpsertThread: (thread: FormEmailThread, isNew?: boolean) => Promise<void> | void;
   onDeleteThread: (threadId: string) => Promise<void> | void;
+  onClearThreads?: (scope: 'sent' | 'resolved' | 'all') => Promise<number | void> | number | void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
@@ -53,6 +57,8 @@ export const FormEmailInboxPanel: React.FC<FormEmailInboxPanelProps> = ({
   settings,
   threads,
   defaultFormId,
+  initialThreadId,
+  onSelectForm,
   senderName,
   senderEmail,
   replyToEmail,
@@ -61,14 +67,38 @@ export const FormEmailInboxPanel: React.FC<FormEmailInboxPanelProps> = ({
   mailConnected,
   onUpsertThread,
   onDeleteThread,
+  onClearThreads,
   onToast,
 }) => {
   const [selectedFormId, setSelectedFormId] = useState<string>(defaultFormId || 'ALL');
   const [filterTab, setFilterTab] = useState<'all' | 'queries' | 'resolved' | 'sent'>('all');
   const [searchTerm, setSearchTerm] = useState('');
-  const [activeThreadId, setActiveThreadId] = useState<string>('');
+  const [activeThreadId, setActiveThreadId] = useState<string>(initialThreadId || '');
   const [replyDraft, setReplyDraft] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+  const [clearMenuOpen, setClearMenuOpen] = useState(false);
+  const [pendingClearScope, setPendingClearScope] = useState<'sent' | 'resolved' | 'all' | null>(null);
+
+  // Keep local form filter synchronized with the global selected form
+  useEffect(() => {
+    if (!defaultFormId) return;
+    if (defaultFormId === 'ALL' || forms.some((f) => f.id === defaultFormId)) {
+      setSelectedFormId(defaultFormId);
+    }
+  }, [defaultFormId, forms]);
+
+  // Auto-focus a specific thread when jumped to from Home Dashboard or Notifications
+  useEffect(() => {
+    if (!initialThreadId) return;
+    const match = threads.find((t) => t.id === initialThreadId);
+    if (match) {
+      setSelectedFormId(
+        match.formId && forms.some((f) => f.id === match.formId) ? match.formId : 'ALL'
+      );
+      setFilterTab(match.direction === 'inbound' ? 'queries' : 'all');
+      setActiveThreadId(match.id);
+    }
+  }, [initialThreadId, threads, forms]);
 
   // Manual query log modal & Auto-Sync setup drawer
   const [showManualModal, setShowManualModal] = useState(false);
@@ -370,6 +400,69 @@ export const FormEmailInboxPanel: React.FC<FormEmailInboxPanelProps> = ({
               <Settings2 className="w-3.5 h-3.5" />
               Auto-Sync Replies
             </button>
+            {onClearThreads && threads.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="inbox-clear-logs-menu-btn"
+                  onClick={() => setClearMenuOpen((prev) => !prev)}
+                  className="h-8 px-3 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100/80 text-xs font-semibold text-red-700 inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear Logs
+                </button>
+                {clearMenuOpen && (
+                  <div
+                    data-testid="inbox-clear-logs-menu"
+                    className="absolute right-0 mt-1.5 w-56 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-30"
+                  >
+                    <button
+                      type="button"
+                      data-testid="inbox-clear-sent-btn"
+                      onClick={() => {
+                        setClearMenuOpen(false);
+                        setPendingClearScope('sent');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center justify-between"
+                    >
+                      <span>Clear Sent Email Logs</span>
+                      <span className="font-mono-tabular text-[11px] text-slate-400">
+                        {threads.filter((t) => t.direction === 'outbound').length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inbox-clear-resolved-btn"
+                      onClick={() => {
+                        setClearMenuOpen(false);
+                        setPendingClearScope('resolved');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center justify-between"
+                    >
+                      <span>Clear Resolved Queries</span>
+                      <span className="font-mono-tabular text-[11px] text-slate-400">
+                        {threads.filter((t) => t.direction === 'inbound' && t.status === 'resolved').length}
+                      </span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      data-testid="inbox-clear-all-btn"
+                      onClick={() => {
+                        setClearMenuOpen(false);
+                        setPendingClearScope('all');
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-red-700 hover:bg-red-50 flex items-center justify-between"
+                    >
+                      <span>Clear All Inbox Logs</span>
+                      <span className="font-mono-tabular text-[11px] text-red-500">
+                        {threads.length}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -384,8 +477,12 @@ export const FormEmailInboxPanel: React.FC<FormEmailInboxPanelProps> = ({
               data-testid="inbox-form-select"
               value={selectedFormId}
               onChange={(e) => {
-                setSelectedFormId(e.target.value);
+                const nextVal = e.target.value;
+                setSelectedFormId(nextVal);
                 setActiveThreadId('');
+                if (nextVal !== 'ALL' && onSelectForm) {
+                  onSelectForm(nextVal);
+                }
               }}
               className="w-full h-9 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-900 bg-white"
             >
@@ -847,6 +944,48 @@ export const FormEmailInboxPanel: React.FC<FormEmailInboxPanelProps> = ({
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingClearScope !== null}
+        title={
+          pendingClearScope === 'all'
+            ? 'Clear All Inbox & Email Logs?'
+            : pendingClearScope === 'sent'
+            ? 'Clear Sent Email Logs?'
+            : 'Clear Resolved Student Queries?'
+        }
+        description={
+          pendingClearScope === 'all'
+            ? 'This removes every student query thread and outbound email log from this workspace (both local storage and cloud sync) to free up storage.'
+            : pendingClearScope === 'sent'
+            ? 'This removes all outbound broadcast email log entries while keeping incoming student queries intact.'
+            : 'This removes only student queries already marked as Resolved. Open and replied queries will remain untouched.'
+        }
+        confirmLabel={
+          pendingClearScope === 'all'
+            ? 'Clear All Logs'
+            : pendingClearScope === 'sent'
+            ? 'Clear Sent Logs'
+            : 'Clear Resolved'
+        }
+        destructive
+        onCancel={() => setPendingClearScope(null)}
+        onConfirm={() => {
+          const scope = pendingClearScope;
+          setPendingClearScope(null);
+          if (!scope || !onClearThreads) return;
+          void Promise.resolve(onClearThreads(scope)).then((removed) => {
+            setActiveThreadId('');
+            const count = typeof removed === 'number' ? removed : 0;
+            onToast(
+              count > 0
+                ? `Cleared ${count} inbox log ${count === 1 ? 'entry' : 'entries'} successfully.`
+                : 'No matching inbox logs to clear.',
+              count > 0 ? 'success' : 'info'
+            );
+          });
+        }}
+      />
     </div>
   );
 };

@@ -375,7 +375,7 @@ function jsonResponse(obj) {
 }`;
 }
 
-export const TAB_ORDER: readonly TabId[] = ['home', 'forms', 'records', 'attendance', 'tools', 'logs', 'settings'] as const;
+export const TAB_ORDER: readonly TabId[] = ['home', 'forms', 'records', 'attendance', 'queries', 'tools', 'logs', 'settings'] as const;
 
 /**
  * Resolves horizontal left/right swipe gestures into the adjacent application tab.

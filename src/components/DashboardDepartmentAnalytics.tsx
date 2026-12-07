@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BarChart3,
@@ -35,6 +35,8 @@ export interface DashboardAttendanceDrillOptions {
 interface DashboardDepartmentAnalyticsProps {
   forms: DeptForm[];
   records: FormRecord[];
+  selectedFormId?: string;
+  onSelectForm?: (formId: string) => void;
   onOpenDepartmentRecords?: (
     formId: string | null,
     departmentKey: string | null,
@@ -50,11 +52,23 @@ interface DashboardDepartmentAnalyticsProps {
 export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalyticsProps> = ({
   forms,
   records,
+  selectedFormId,
+  onSelectForm,
   onOpenDepartmentRecords,
   onOpenDepartmentAttendance,
 }) => {
-  const [selectedScopeFormId, setSelectedScopeFormId] = useState<string>('ALL');
+  const [selectedScopeFormId, setSelectedScopeFormId] = useState<string>(
+    selectedFormId && forms.some((f) => f.id === selectedFormId) ? selectedFormId : 'ALL'
+  );
   const [sortMode, setSortMode] = useState<DepartmentSortMode>('strength-desc');
+
+  useEffect(() => {
+    if (selectedFormId && forms.some((f) => f.id === selectedFormId)) {
+      setSelectedScopeFormId(selectedFormId);
+    } else if (!selectedFormId && selectedScopeFormId !== 'ALL') {
+      setSelectedScopeFormId('ALL');
+    }
+  }, [selectedFormId, forms]);
 
   const scopedRecords = useMemo(() => {
     if (selectedScopeFormId === 'ALL') return records;
@@ -130,7 +144,13 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
               aria-label="Filter dashboard analytics by form"
               data-testid="dashboard-analytics-form-select"
               value={selectedScopeFormId}
-              onChange={(e) => setSelectedScopeFormId(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedScopeFormId(next);
+                if (next !== 'ALL' && onSelectForm) {
+                  onSelectForm(next);
+                }
+              }}
               className="w-full sm:w-auto max-w-full sm:max-w-[240px] min-w-0 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-semibold text-slate-800 truncate transition-colors"
             >
               <option value="ALL">All Forms ({records.length} Students)</option>

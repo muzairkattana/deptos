@@ -39,6 +39,7 @@ export interface BrevoStatusResponse {
   defaultSenderName: string;
   suggestedReplyTo?: string;
   senderFallbackApplied?: boolean;
+  unverifiedRequestedEmail?: string;
   senderWarning?: string;
   message?: string;
   error?: string;
@@ -248,6 +249,7 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
       defaultSenderName: data?.defaultSenderName || '',
       suggestedReplyTo: data?.suggestedReplyTo || '',
       senderFallbackApplied: Boolean(data?.senderFallbackApplied),
+      unverifiedRequestedEmail: data?.unverifiedRequestedEmail || '',
       senderWarning: data?.senderWarning || '',
       message: data?.message,
       error: data?.error,
@@ -267,6 +269,53 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
       senders: [],
       defaultSenderEmail: '',
       defaultSenderName: '',
+      error: err instanceof Error ? err.message : 'Unable to reach email delivery service.',
+    };
+  }
+}
+
+export interface RegisterSenderResponse {
+  ok: boolean;
+  alreadyExists?: boolean;
+  verified?: boolean;
+  email?: string;
+  name?: string;
+  message?: string;
+  error?: string;
+}
+
+export async function registerBrevoSender(params: {
+  email: string;
+  name?: string;
+}): Promise<RegisterSenderResponse> {
+  try {
+    const res = await fetch('/api/brevo/register-sender', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: params.email.trim().toLowerCase(),
+        name: params.name?.trim() || '',
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok) {
+      cachedStatus = null;
+      return {
+        ok: true,
+        alreadyExists: Boolean(data.alreadyExists),
+        verified: Boolean(data.verified),
+        email: data.email || params.email.trim().toLowerCase(),
+        name: data.name || params.name,
+        message: data.message,
+      };
+    }
+    return {
+      ok: false,
+      error: data?.error || `Sender registration failed (HTTP ${res.status}).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
       error: err instanceof Error ? err.message : 'Unable to reach email delivery service.',
     };
   }

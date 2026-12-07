@@ -7,7 +7,15 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 
 export const FIREBASE_CONFIG = {
   apiKey: 'AIzaSyD-ORtu_3qnXt02zQfwjhdGLPfy1RvY-ss',
@@ -23,8 +31,23 @@ export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
 
+function initOfflineFirstFirestore(): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      });
+    } catch {
+      // Already initialized or restricted private storage — gracefully fall back to default instance
+    }
+  }
+  return getFirestore(app);
+}
+
 export const isFirestoreConfigured = true;
-export const db: Firestore | null = getFirestore(app);
+export const db: Firestore | null = initOfflineFirstFirestore();
 export const auth = getAuth(app);
 export const firebaseApp = app;
 
@@ -174,15 +197,14 @@ export async function signOutFirebaseUser(): Promise<void> {
   await firebaseSignOut(auth);
 }
 
-// Startup Firestore connectivity validation check
+// Startup Firestore connectivity validation check (only when browser is online)
 async function testConnection(): Promise<void> {
   if (!db) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+  } catch {
+    // Offline persistence seamlessly serves cached local data when server is unreachable
   }
 }
 

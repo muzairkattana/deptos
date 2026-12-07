@@ -16,6 +16,7 @@ import {
   Fingerprint,
   Home,
   ImagePlus,
+  Inbox,
   KeyRound,
   Loader2,
   Lock,
@@ -203,7 +204,39 @@ import type { ToolSubTab } from './components/ToolsView';
 import type { BulkEmailInitialScope } from './components/BrevoEmailBroadcastHub';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate, type LoginPortalSection } from './components/SignInGate';
-import { OfflineIndicator } from './components/PWAInstallUI';
+import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallUI';
+import { NotificationCenter } from './components/NotificationCenter';
+import {
+  readPersistedSelectedFormId,
+  resolveGlobalSelectedFormId,
+  savePersistedSelectedFormId,
+} from './utils/selectedFormState';
+import {
+  buildWorkspaceNotifications,
+  loadNotificationState,
+  saveNotificationState,
+  type NotificationReadState,
+  type WorkspaceNotificationItem,
+} from './utils/notificationEngine';
+import {
+  deleteFormEmailThreadFromCloud,
+  flushOfflineStudentQueriesToCloud,
+  loadLocalFormEmails,
+  saveFormEmailThreadToCloud,
+  saveLocalFormEmails,
+  subscribeToFormEmails,
+  updateFormEmailThreadInCloud,
+} from './services/formEmailSync';
+import { fetchBrevoStatus, type BrevoStatusResponse } from './services/brevoClient';
+import { DEFAULT_UNIVERSITY_SENDER_EMAIL } from './utils/mailTransportConfig';
+import type { FormEmailThread } from './utils/formEmailInbox';
+import {
+  cachePublicFormSnapshot,
+  loadOfflineQueryQueue,
+  readCachedPublicFormSnapshot,
+  recordLastOfflineBackup,
+} from './utils/offlineSyncEngine';
+import { readOfflineCheckInQueue as loadOfflineCheckInQueue } from './utils/offlineCheckInQueue';
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
 import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
@@ -279,6 +312,8 @@ const loadPublicQueryPortal = () =>
   import('./components/PublicQueryPortal').then((m) => ({ default: m.PublicQueryPortal }));
 const loadStudentSelfServicePortal = () =>
   import('./components/StudentSelfServicePortal').then((m) => ({ default: m.StudentSelfServicePortal }));
+const loadFormEmailInboxPanel = () =>
+  import('./components/FormEmailInboxPanel').then((m) => ({ default: m.FormEmailInboxPanel }));
 
 const UniversityAdminView = lazy(loadUniversityAdminView);
 const FormsView = lazy(loadFormsView);
@@ -291,6 +326,7 @@ const ExportSheet = lazy(loadExportSheet);
 const FileDataImporterModal = lazy(loadFileDataImporterModal);
 const PublicQueryPortal = lazy(loadPublicQueryPortal);
 const StudentSelfServicePortal = lazy(loadStudentSelfServicePortal);
+const FormEmailInboxPanel = lazy(loadFormEmailInboxPanel);
 
 const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
@@ -305,6 +341,7 @@ const NAV_ITEMS: Array<{
   { id: 'forms', label: 'Forms', icon: FilePlus2 },
   { id: 'records', label: 'Records', icon: ClipboardList },
   { id: 'attendance', label: 'Attendance', mobileLabel: 'Attend', icon: UserCheck },
+  { id: 'queries', label: 'Queries', icon: Inbox },
   { id: 'tools', label: 'Tools', icon: Wrench },
   { id: 'logs', label: 'Logs', icon: Activity },
   { id: 'settings', label: 'Settings', icon: Settings },
@@ -388,7 +425,16 @@ export default function App() {
   const activeWorkspaceIdRef = useRef<string>(PRIMARY_WORKSPACE_ID);
   const [swipeDir, setSwipeDir] = useState<-1 | 0 | 1>(0);
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null);
-  const [selectedFormId, setSelectedFormId] = useState<string>('');
+  const [selectedFormId, setSelectedFormIdState] = useState<string>(() =>
+    readPersistedSelectedFormId(PRIMARY_WORKSPACE_ID)
+  );
+  const setSelectedFormId = useCallback((updater: React.SetStateAction<string>) => {
+    setSelectedFormIdState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      savePersistedSelectedFormId(activeWorkspaceIdRef.current, next);
+      return next;
+    });
+  }, []);
   const [formsLaunchTab, setFormsLaunchTab] = useState<FormsLaunchTab>('preview');
   const [formsLaunchTrigger, setFormsLaunchTrigger] = useState<number>(0);
   const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('bulk-email');
@@ -745,7 +791,12 @@ export default function App() {
       setContacts(nextContacts);
       setNotes(nextNotes);
       setSettings(mergedSettings);
-      setSelectedFormId(nextForms[0]?.id || '');
+      const restoredFormId = resolveGlobalSelectedFormId({
+        forms: nextForms,
+        persistedFormId: readPersistedSelectedFormId(wsId),
+      });
+      savePersistedSelectedFormId(wsId, restoredFormId);
+      setSelectedFormIdState(restoredFormId);
       setExternalRecordFilter(null);
       setExternalAttendanceFilter(null);
       setFocusedRecordId(null);
@@ -857,6 +908,7 @@ export default function App() {
             try {
               const liveForm = await fetchPublicFormFromFirestore(publicParams.formId);
               if (liveForm?.form && !isLegacySampleId(liveForm.form.id)) {
+                cachePublicFormSnapshot(liveForm.form, liveForm.branding);
                 resolved = {
                   workspaceData: {
                     workspaceId: liveForm.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
@@ -874,7 +926,29 @@ export default function App() {
                 };
               }
             } catch {
-              // Fall back to local IndexedDB preview below
+              // Fall back to local cached snapshot / IndexedDB preview below
+            }
+          }
+
+          if (!resolved) {
+            const cachedPublic = readCachedPublicFormSnapshot(publicParams.formId);
+            if (cachedPublic?.form && !isLegacySampleId(cachedPublic.form.id)) {
+              resolved = {
+                workspaceData: {
+                  workspaceId:
+                    cachedPublic.form.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
+                  forms: [cachedPublic.form],
+                  records: [],
+                  contacts: [],
+                  notes: [],
+                  settings: { ...DEFAULT_SETTINGS, ...(cachedPublic.branding || {}) },
+                  updatedAt: cachedPublic.cachedAt,
+                },
+                form: cachedPublic.form,
+                fromServer: false,
+                fromFirestore: false,
+                serverSubmissionCount: 0,
+              };
             }
           }
 
@@ -5073,12 +5147,427 @@ export default function App() {
       setContacts(parsed.contacts);
       setNotes(parsed.notes);
       setSettings({ ...DEFAULT_SETTINGS, ...parsed.settings });
-      setSelectedFormId(parsed.forms[0]?.id || '');
+      const nextId = resolveGlobalSelectedFormId({
+        forms: parsed.forms,
+        persistedFormId: readPersistedSelectedFormId(activeWorkspaceIdRef.current),
+      });
+      setSelectedFormId(nextId);
       showToast('Restored workspace data from JSON backup.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid backup file.', 'error');
     }
   };
+
+  // === Global Persistent Selected Form Reconciliation Across All Views ===
+  const currentWorkspaceScopeId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+
+  useEffect(() => {
+    if (forms.length === 0) return;
+    const reconciled = resolveGlobalSelectedFormId({
+      forms,
+      currentSelectedFormId: selectedFormId,
+      persistedFormId: readPersistedSelectedFormId(currentWorkspaceScopeId),
+    });
+    if (reconciled && reconciled !== selectedFormId) {
+      savePersistedSelectedFormId(currentWorkspaceScopeId, reconciled);
+      setSelectedFormIdState(reconciled);
+    }
+  }, [forms, currentWorkspaceScopeId, selectedFormId]);
+
+  // === Lifted Student Queries & Form Email Threads + Live Notifications + Offline Sync ===
+  const [formEmailThreads, setFormEmailThreads] = useState<FormEmailThread[]>(() =>
+    loadLocalFormEmails(PRIMARY_WORKSPACE_ID)
+  );
+  const [focusedQueryThreadId, setFocusedQueryThreadId] = useState<string>('');
+  const [brevoStatusSummary, setBrevoStatusSummary] = useState<BrevoStatusResponse | null>(null);
+  const [notificationReadState, setNotificationReadState] = useState<NotificationReadState>(() =>
+    loadNotificationState(PRIMARY_WORKSPACE_ID)
+  );
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        window.localStorage.getItem('deptos_browser_alerts_v1') === '1' &&
+        typeof window.Notification !== 'undefined' &&
+        window.Notification.permission === 'granted'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(
+    () => loadOfflineCheckInQueue().length + loadOfflineQueryQueue().length
+  );
+  const seenOpenQueryIdsRef = useRef<Set<string>>(new Set());
+  const queriesHydratedOnceRef = useRef<boolean>(false);
+
+  const formIdSetForInbox = useMemo(() => new Set(forms.map((f) => f.id)), [forms]);
+
+  useEffect(() => {
+    setFormEmailThreads(loadLocalFormEmails(currentWorkspaceScopeId));
+    setNotificationReadState(loadNotificationState(currentWorkspaceScopeId));
+    queriesHydratedOnceRef.current = false;
+  }, [currentWorkspaceScopeId]);
+
+  useEffect(() => {
+    if (!session || staffSession) return;
+    const unsub = subscribeToFormEmails(
+      formIdSetForInbox,
+      currentWorkspaceScopeId,
+      (cloudThreads) => {
+        setFormEmailThreads((prevLocal) => {
+          const mergedMap = new Map<string, FormEmailThread>();
+          for (const t of prevLocal) mergedMap.set(t.id, t);
+          for (const t of cloudThreads) mergedMap.set(t.id, t);
+          const merged = Array.from(mergedMap.values()).sort((a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt)
+          );
+          saveLocalFormEmails(merged, currentWorkspaceScopeId);
+          return merged;
+        });
+      }
+    );
+    return () => unsub();
+  }, [session, staffSession, formIdSetForInbox, currentWorkspaceScopeId]);
+
+  // Fetch Brevo mail status once per admin session so Queries Inbox & Notifications reflect live sender status
+  useEffect(() => {
+    if (!session || staffSession) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    let cancelled = false;
+    void fetchBrevoStatus(false)
+      .then((st) => {
+        if (!cancelled) setBrevoStatusSummary(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.workspaceId, staffSession]);
+
+  // Auto-flush offline student queries when coming online & track pending offline queue count
+  useEffect(() => {
+    const refreshPending = () => {
+      setPendingOfflineCount(loadOfflineCheckInQueue().length + loadOfflineQueryQueue().length);
+    };
+    const flushNow = async () => {
+      const res = await flushOfflineStudentQueriesToCloud();
+      refreshPending();
+      if (res.syncedCount > 0) {
+        showToast(
+          `Synced ${res.syncedCount} offline student quer${res.syncedCount === 1 ? 'y' : 'ies'} to cloud.`,
+          'success'
+        );
+      }
+    };
+    refreshPending();
+    void flushNow();
+    window.addEventListener('online', flushNow);
+    window.addEventListener('focus', refreshPending);
+    const interval = window.setInterval(refreshPending, 15000);
+    return () => {
+      window.removeEventListener('online', flushNow);
+      window.removeEventListener('focus', refreshPending);
+      window.clearInterval(interval);
+    };
+  }, [showToast]);
+
+  const handleUpsertFormEmailThread = useCallback(
+    async (thread: FormEmailThread, isNew = false) => {
+      setFormEmailThreads((prev) => {
+        const next = [thread, ...prev.filter((t) => t.id !== thread.id)].sort((a, b) =>
+          b.updatedAt.localeCompare(a.updatedAt)
+        );
+        saveLocalFormEmails(next, currentWorkspaceScopeId);
+        return next;
+      });
+      if (isNew) {
+        await saveFormEmailThreadToCloud(thread, firebaseUser?.uid);
+      } else {
+        const updated = await updateFormEmailThreadInCloud(thread);
+        if (!updated) {
+          await saveFormEmailThreadToCloud(thread, firebaseUser?.uid);
+        }
+      }
+    },
+    [currentWorkspaceScopeId, firebaseUser?.uid]
+  );
+
+  const handleDeleteFormEmailThread = useCallback(
+    async (threadId: string) => {
+      setFormEmailThreads((prev) => {
+        const next = prev.filter((t) => t.id !== threadId);
+        saveLocalFormEmails(next, currentWorkspaceScopeId);
+        return next;
+      });
+      await deleteFormEmailThreadFromCloud(threadId);
+    },
+    [currentWorkspaceScopeId]
+  );
+
+  const handleClearFormEmailThreads = useCallback(
+    async (scope: 'sent' | 'resolved' | 'all'): Promise<number> => {
+      let removedThreads: FormEmailThread[] = [];
+      setFormEmailThreads((prev) => {
+        const toRemove = prev.filter((t) => {
+          if (scope === 'all') return true;
+          if (scope === 'sent') return t.direction === 'outbound';
+          return t.direction === 'inbound' && t.status === 'resolved';
+        });
+        removedThreads = toRemove;
+        const removeIds = new Set(toRemove.map((t) => t.id));
+        const remaining = prev.filter((t) => !removeIds.has(t.id));
+        saveLocalFormEmails(remaining, currentWorkspaceScopeId);
+        return remaining;
+      });
+      if (removedThreads.length > 0) {
+        await Promise.allSettled(
+          removedThreads.map((t) => deleteFormEmailThreadFromCloud(t.id))
+        );
+      }
+      return removedThreads.length;
+    },
+    [currentWorkspaceScopeId]
+  );
+
+  const openStudentQueries = useMemo(
+    () =>
+      formEmailThreads
+        .filter((t) => t.direction === 'inbound' && t.status !== 'resolved')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [formEmailThreads]
+  );
+
+  const sentEmailCount = useMemo(
+    () => formEmailThreads.filter((t) => t.direction === 'outbound').length,
+    [formEmailThreads]
+  );
+
+  const resolvedQueryCount = useMemo(
+    () =>
+      formEmailThreads.filter((t) => t.direction === 'inbound' && t.status === 'resolved').length,
+    [formEmailThreads]
+  );
+
+  // Fire native browser alert when a brand-new student query arrives
+  useEffect(() => {
+    const currentOpenIds = new Set(openStudentQueries.map((q) => q.id));
+    if (!queriesHydratedOnceRef.current) {
+      seenOpenQueryIdsRef.current = currentOpenIds;
+      queriesHydratedOnceRef.current = true;
+      return;
+    }
+    const newlyArrived = openStudentQueries.filter((q) => !seenOpenQueryIdsRef.current.has(q.id));
+    seenOpenQueryIdsRef.current = currentOpenIds;
+    if (newlyArrived.length > 0 && !staffSession) {
+      const latest = newlyArrived[0];
+      showToast(
+        `New student query from ${latest.senderName || 'Student'} (${latest.formTitle})`,
+        'info'
+      );
+      if (
+        browserAlertsEnabled &&
+        typeof window !== 'undefined' &&
+        typeof window.Notification !== 'undefined' &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          new window.Notification(`New Query — ${latest.formTitle}`, {
+            body: `${latest.senderName || 'Student'}: ${latest.bodyText.slice(0, 120)}`,
+            icon: '/pwa-192x192.png',
+          });
+        } catch {
+          // Ignore notification sandbox errors
+        }
+      }
+    }
+  }, [openStudentQueries, browserAlertsEnabled, staffSession, showToast]);
+
+  const workspaceNotifications = useMemo(
+    () =>
+      buildWorkspaceNotifications({
+        forms,
+        records,
+        emailThreads: formEmailThreads,
+        readState: notificationReadState,
+        offlineQueueCount: pendingOfflineCount,
+        senderWarning: brevoStatusSummary?.senderWarning || '',
+      }),
+    [
+      forms,
+      records,
+      formEmailThreads,
+      notificationReadState,
+      pendingOfflineCount,
+      brevoStatusSummary?.senderWarning,
+    ]
+  );
+
+  const handleMarkNotificationRead = useCallback(
+    (id: string) => {
+      setNotificationReadState((prev) => {
+        if (prev.readIds.includes(id)) return prev;
+        const next: NotificationReadState = {
+          ...prev,
+          readIds: [...prev.readIds, id].slice(-300),
+        };
+        saveNotificationState(currentWorkspaceScopeId, next);
+        return next;
+      });
+    },
+    [currentWorkspaceScopeId]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    setNotificationReadState((prev) => {
+      const allIds = Array.from(
+        new Set([...prev.readIds, ...workspaceNotifications.map((n) => n.id)])
+      ).slice(-300);
+      const next: NotificationReadState = { ...prev, readIds: allIds };
+      saveNotificationState(currentWorkspaceScopeId, next);
+      return next;
+    });
+  }, [currentWorkspaceScopeId, workspaceNotifications]);
+
+  const handleDismissNotification = useCallback(
+    (id: string) => {
+      setNotificationReadState((prev) => {
+        const next: NotificationReadState = {
+          readIds: Array.from(new Set([...prev.readIds, id])).slice(-300),
+          dismissedIds: Array.from(new Set([...prev.dismissedIds, id])).slice(-300),
+        };
+        saveNotificationState(currentWorkspaceScopeId, next);
+        return next;
+      });
+    },
+    [currentWorkspaceScopeId]
+  );
+
+  const handleDismissAllNotifications = useCallback(() => {
+    setNotificationReadState((prev) => {
+      const allIds = workspaceNotifications.map((n) => n.id);
+      const next: NotificationReadState = {
+        readIds: Array.from(new Set([...prev.readIds, ...allIds])).slice(-300),
+        dismissedIds: Array.from(new Set([...prev.dismissedIds, ...allIds])).slice(-300),
+      };
+      saveNotificationState(currentWorkspaceScopeId, next);
+      return next;
+    });
+    showToast('Cleared notification alerts.', 'info');
+  }, [currentWorkspaceScopeId, workspaceNotifications, showToast]);
+
+  const handleToggleBrowserAlerts = useCallback(async () => {
+    if (typeof window === 'undefined' || typeof window.Notification === 'undefined') {
+      showToast('Browser notifications are not supported on this device.', 'warning');
+      return;
+    }
+    if (browserAlertsEnabled) {
+      setBrowserAlertsEnabled(false);
+      try {
+        window.localStorage.setItem('deptos_browser_alerts_v1', '0');
+      } catch {}
+      showToast('Paused device notifications.', 'info');
+      return;
+    }
+    try {
+      const perm =
+        window.Notification.permission === 'granted'
+          ? 'granted'
+          : await window.Notification.requestPermission();
+      if (perm === 'granted') {
+        setBrowserAlertsEnabled(true);
+        try {
+          window.localStorage.setItem('deptos_browser_alerts_v1', '1');
+        } catch {}
+        showToast('Device notifications enabled for incoming student queries!', 'success');
+      } else {
+        showToast('Notification permission was declined by your browser.', 'warning');
+      }
+    } catch {
+      showToast('Could not enable device notifications in this browser.', 'warning');
+    }
+  }, [browserAlertsEnabled, showToast]);
+
+  const handleSelectNotification = useCallback(
+    (item: WorkspaceNotificationItem) => {
+      if (item.formId && forms.some((f) => f.id === item.formId)) {
+        setSelectedFormId(item.formId);
+      }
+      if (item.target === 'query_inbox') {
+        if (item.threadId) setFocusedQueryThreadId(item.threadId);
+        navigateTab('queries');
+        return;
+      }
+      if (item.target === 'records_review') {
+        setExternalRecordFilter({
+          formId: item.formId,
+          statusFilter: item.title.toLowerCase().includes('flagged') ? 'Flagged' : 'Pending',
+          explanation: item.title,
+        });
+        navigateTab('records');
+        return;
+      }
+      if (item.target === 'records_duplicates') {
+        setExternalRecordFilter({
+          formId: item.formId,
+          duplicatesOnly: true,
+          explanation: item.title,
+        });
+        navigateTab('records');
+        return;
+      }
+      if (item.target === 'attendance') {
+        navigateTab('attendance');
+        return;
+      }
+      if (item.target === 'forms') {
+        setFormsLaunchTab('preview');
+        setFormsLaunchTrigger((n) => n + 1);
+        navigateTab('forms');
+        return;
+      }
+      if (item.target === 'bulk_email') {
+        setToolsSubTab('bulk-email');
+        navigateTab('tools');
+        return;
+      }
+      if (item.target === 'settings') {
+        navigateTab('settings');
+      }
+    },
+    [forms, navigateTab, setSelectedFormId]
+  );
+
+  const handleSaveOfflineSnapshotNow = useCallback(async () => {
+    try {
+      await OrgDB.saveWorkspaceData({
+        workspaceId: currentWorkspaceScopeId,
+        forms: formsRef.current,
+        records: recordsRef.current,
+        contacts: contactsRef.current,
+        notes: notesRef.current,
+        settings: settingsRef.current,
+        updatedAt: new Date().toISOString(),
+      });
+      saveLocalFormEmails(formEmailThreads, currentWorkspaceScopeId);
+      recordLastOfflineBackup();
+      showToast('Full workspace copy saved locally for 100% offline access.', 'success');
+    } catch {
+      showToast('Could not save offline copy to device storage.', 'error');
+    }
+  }, [currentWorkspaceScopeId, formEmailThreads, showToast]);
+
+  const handleSyncOfflineQueuesNow = useCallback(async () => {
+    const qRes = await flushOfflineStudentQueriesToCloud();
+    setPendingOfflineCount(loadOfflineCheckInQueue().length + loadOfflineQueryQueue().length);
+    if (isFirestoreConfigured && firebaseUser) {
+      await handleSyncFirestoreNow();
+    } else if (qRes.syncedCount > 0) {
+      showToast(`Synced ${qRes.syncedCount} offline item(s) to cloud.`, 'success');
+    } else {
+      showToast('Offline queues checked.', 'info');
+    }
+  }, [firebaseUser, handleSyncFirestoreNow, showToast]);
 
   // === Boot Loader ===
   if (booting) {
@@ -7177,16 +7666,40 @@ export default function App() {
                         : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900 font-medium'
                     }`}
                   >
-                    <Icon
-                      className={`w-[17px] h-[17px] shrink-0 transition-colors ${
-                        active
-                          ? 'text-white'
-                          : 'text-slate-500 group-hover:text-[var(--brand-primary)]'
-                      }`}
-                    />
+                    <span className="relative inline-flex shrink-0">
+                      <Icon
+                        className={`w-[17px] h-[17px] shrink-0 transition-colors ${
+                          active
+                            ? 'text-white'
+                            : 'text-slate-500 group-hover:text-[var(--brand-primary)]'
+                        }`}
+                      />
+                      {desktopSidebarCollapsed &&
+                        item.id === 'queries' &&
+                        openStudentQueries.length > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-600 ring-2 ring-white"
+                          />
+                        )}
+                    </span>
                     {!desktopSidebarCollapsed && (
                       <span className="truncate flex-1 text-left">{item.label}</span>
                     )}
+                    {!desktopSidebarCollapsed &&
+                      item.id === 'queries' &&
+                      openStudentQueries.length > 0 && (
+                        <span
+                          data-testid="sidebar-queries-badge"
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-bold ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-rose-600 text-white'
+                          }`}
+                        >
+                          {openStudentQueries.length > 99 ? '99+' : openStudentQueries.length}
+                        </span>
+                      )}
                     {!desktopSidebarCollapsed &&
                       item.id === 'logs' &&
                       activeStaffDevices.length > 0 && (
@@ -7407,6 +7920,18 @@ export default function App() {
                       <Search className="w-4 h-4 text-[var(--brand-primary)]" />
                     </button>
 
+                    <NotificationCenter
+                      notifications={workspaceNotifications}
+                      onSelectNotification={handleSelectNotification}
+                      onMarkRead={handleMarkNotificationRead}
+                      onMarkAllRead={handleMarkAllNotificationsRead}
+                      onDismiss={handleDismissNotification}
+                      onDismissAll={handleDismissAllNotifications}
+                      onOpenQueriesInbox={() => navigateTab('queries')}
+                      browserAlertsEnabled={browserAlertsEnabled}
+                      onToggleBrowserAlerts={() => void handleToggleBrowserAlerts()}
+                    />
+
                     <button
                       type="button"
                       data-testid="header-qr-scanner-btn"
@@ -7425,6 +7950,18 @@ export default function App() {
               </div>
             </div>
           </header>
+
+          {/* Installable Offline Mobile App Banner (auto-hides once installed or dismissed) */}
+          {!isStaffPortal && (
+            <div className="w-full max-w-[1360px] mx-auto">
+              <PWAInstallBanner
+                appShortName={appShortName}
+                universityName={settings.universityName}
+                logoUrl={universityLogoUrl}
+                onToast={showToast}
+              />
+            </div>
+          )}
 
           {/* Main Workspace Content (Supports Left/Right Touch Swipe Page Switching) */}
           <main
@@ -7561,6 +8098,45 @@ export default function App() {
               </div>
             )}
 
+            {/* Global Persistent Active Form Bar — synced across Home, Forms, Records, Attendance, Queries & Tools */}
+            {!isStaffPortal &&
+              forms.length > 0 &&
+              ['home', 'forms', 'records', 'attendance', 'queries', 'tools'].includes(activeTab) && (
+                <div
+                  data-testid="global-active-form-bar"
+                  className="mb-4 rounded-xl border border-[var(--brand-border)]/80 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      Active Form
+                    </span>
+                    <span className="text-[11px] text-slate-400 hidden md:inline">
+                      · Auto-synced across all pages
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-1 sm:max-w-[440px] min-w-0">
+                    <select
+                      id="global-active-form-select"
+                      data-testid="global-active-form-select"
+                      aria-label="Global Active Form"
+                      value={selectedFormId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setSelectedFormId(nextId);
+                      }}
+                      className="block w-full min-w-0 min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
+                    >
+                      {forms.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.title} ({f.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
             <div
               key={`${activeWorkspaceId}:${activeTab}`}
               className={
@@ -7604,6 +8180,16 @@ export default function App() {
                   contacts={contacts}
                   notes={notes}
                   settings={settings}
+                  selectedFormId={selectedFormId}
+                  onSelectForm={setSelectedFormId}
+                  openStudentQueries={openStudentQueries}
+                  onOpenQueriesInbox={(thread) => {
+                    if (thread?.formId && forms.some((f) => f.id === thread.formId)) {
+                      setSelectedFormId(thread.formId);
+                    }
+                    if (thread?.id) setFocusedQueryThreadId(thread.id);
+                    navigateTab('queries');
+                  }}
                   role="Admin"
                   workspaceUser={activeWorkspaceUserDisplay}
                   isSyncingCloud={isSyncingFirestore}
@@ -7644,15 +8230,19 @@ export default function App() {
                     navigateTab('tools');
                   }}
                   onOpenActiveForms={() => {
-                    const targetFormId = resolveFirstActiveFormId(forms);
-                    if (targetFormId) setSelectedFormId(targetFormId);
+                    if (!selectedFormId || !forms.some((f) => f.id === selectedFormId)) {
+                      const targetFormId = resolveFirstActiveFormId(forms);
+                      if (targetFormId) setSelectedFormId(targetFormId);
+                    }
                     setFormsLaunchTab('preview');
                     setFormsLaunchTrigger((n) => n + 1);
                     navigateTab('forms');
                   }}
                   onOpenSubmissions={() => {
-                    const resolved = buildDashboardRecordsFilter({}, forms, records);
-                    if (resolved.formId) setSelectedFormId(resolved.formId);
+                    if (!selectedFormId || !forms.some((f) => f.id === selectedFormId)) {
+                      const resolved = buildDashboardRecordsFilter({}, forms, records);
+                      if (resolved.formId) setSelectedFormId(resolved.formId);
+                    }
                     setExternalRecordFilter(null);
                     navigateTab('records');
                   }}
@@ -7885,6 +8475,65 @@ export default function App() {
                 />
               )}
 
+              {!isStaffPortal && activeTab === 'queries' && (
+                <div data-testid="queries-inbox-view" className="space-y-5">
+                  <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
+                        <span>Student Queries &amp; Email Inbox</span>
+                        {openStudentQueries.length > 0 && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-xs font-bold font-mono-tabular">
+                            {openStudentQueries.length} open
+                          </span>
+                        )}
+                      </h1>
+                      <p className="text-xs text-slate-600 mt-1">
+                        View and reply directly to all student queries submitted via <span className="font-mono-tabular">?query=...</span> links, manage sent broadcasts, or clear old inbox logs.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsSubTab('bulk-email');
+                        navigateTab('tools');
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs"
+                    >
+                      <Mail className="w-4 h-4" />
+                      Bulk Email Studio
+                    </button>
+                  </section>
+
+                  <FormEmailInboxPanel
+                    forms={forms}
+                    settings={settings}
+                    threads={formEmailThreads}
+                    defaultFormId={selectedFormId || 'ALL'}
+                    initialThreadId={focusedQueryThreadId}
+                    onSelectForm={(fid) => {
+                      if (fid && fid !== 'ALL') setSelectedFormId(fid);
+                    }}
+                    senderName={
+                      brevoStatusSummary?.defaultSenderName ||
+                      settings.departmentName ||
+                      'Department Portal'
+                    }
+                    senderEmail={
+                      brevoStatusSummary?.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL
+                    }
+                    replyToEmail={
+                      brevoStatusSummary?.suggestedReplyTo ||
+                      DEFAULT_UNIVERSITY_SENDER_EMAIL
+                    }
+                    mailConnected={Boolean(brevoStatusSummary?.configured)}
+                    onUpsertThread={handleUpsertFormEmailThread}
+                    onDeleteThread={handleDeleteFormEmailThread}
+                    onClearThreads={handleClearFormEmailThreads}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+
               {!isStaffPortal && activeTab === 'tools' && (
                 <ToolsView
                   activeSubTab={toolsSubTab}
@@ -7894,6 +8543,13 @@ export default function App() {
                   contacts={contacts}
                   notes={notes}
                   settings={settings}
+                  selectedFormId={selectedFormId}
+                  onSelectForm={setSelectedFormId}
+                  formEmailThreads={formEmailThreads}
+                  onUpsertFormEmailThread={handleUpsertFormEmailThread}
+                  onDeleteFormEmailThread={handleDeleteFormEmailThread}
+                  onClearFormEmailThreads={handleClearFormEmailThreads}
+                  onBrevoStatusChange={setBrevoStatusSummary}
                   bulkEmailInitialScope={bulkEmailScope}
                   onUpdateRecord={(recordId, patch) => {
                     const existing = records.find((r) => r.id === recordId);
@@ -8001,6 +8657,15 @@ export default function App() {
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
                   onLockNow={() => setLocked(true)}
+                  activityLogsCount={combinedStaffAuditLogs.length}
+                  emailThreadsCount={formEmailThreads.length}
+                  sentEmailCount={sentEmailCount}
+                  resolvedQueryCount={resolvedQueryCount}
+                  recordsCount={records.length}
+                  onClearActivityLogs={handleClearAuditLogs}
+                  onClearEmailThreads={handleClearFormEmailThreads}
+                  onSaveOfflineSnapshotNow={handleSaveOfflineSnapshotNow}
+                  onSyncOfflineQueuesNow={handleSyncOfflineQueuesNow}
                   onToast={showToast}
                 />
               )}
@@ -8035,11 +8700,19 @@ export default function App() {
                     aria-label={item.label}
                     title={item.label}
                     aria-current={active ? 'page' : undefined}
-                    className={`mobile-dock-btn ${
+                    className={`relative mobile-dock-btn ${
                       active ? 'mobile-dock-btn-active' : 'mobile-dock-btn-idle'
                     }`}
                   >
                     <Icon className="mobile-dock-icon" />
+                    {item.id === 'queries' && openStudentQueries.length > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold font-mono-tabular flex items-center justify-center ring-2 ring-white"
+                      >
+                        {openStudentQueries.length > 9 ? '9+' : openStudentQueries.length}
+                      </span>
+                    )}
                     <span className="sr-only">{item.label}</span>
                   </button>
                 );
@@ -8124,7 +8797,10 @@ export default function App() {
           ))}
         </div>
         {/* Offline Mode Status Banner */}
-        <OfflineIndicator />
+        <OfflineIndicator
+          pendingCount={pendingOfflineCount}
+          onSyncNow={() => void handleSyncOfflineQueuesNow()}
+        />
       </div>
     </BrandingProvider>
   );

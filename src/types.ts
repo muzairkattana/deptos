@@ -4,6 +4,7 @@ export type TabId =
   | 'forms'
   | 'records'
   | 'attendance'
+  | 'queries'
   | 'tools'
   | 'logs'
   | 'settings';

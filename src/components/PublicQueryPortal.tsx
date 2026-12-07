@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Mail, MessageSquare, Phone, Send, ArrowLeft, Loader2 } from 'lucide-react';
+import { CheckCircle2, Mail, MessageSquare, Phone, Send, ArrowLeft, Loader2, WifiOff } from 'lucide-react';
 import { fetchPublicFormFromFirestore } from '../services/firestoreSync';
 import { submitPublicStudentQuery } from '../services/formEmailSync';
 import { sendBrevoSingleEmail } from '../services/brevoClient';
+import { OrgDB } from '../services/orgDb';
 import {
   buildBrandedEmailHtml,
   DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH,
   isValidEmailAddress,
 } from '../utils/brevoEmailEngine';
 import { appendFormReferenceToSubject } from '../utils/formEmailInbox';
+import {
+  cachePublicFormSnapshot,
+  readCachedPublicFormSnapshot,
+} from '../utils/offlineSyncEngine';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 import type { DeptForm, DeptSettings } from '../types';
 import { SystemLoadingScreen } from './SystemLoadingScreen';
+import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface PublicQueryPortalProps {
   formId: string;
@@ -39,22 +45,57 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [submittedOffline, setSubmittedOffline] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
-        const res = await fetchPublicFormFromFirestore(formId);
+        let resolvedForm: DeptForm | null = null;
+        let resolvedBranding: Partial<DeptSettings> | undefined;
+
+        try {
+          const res = await fetchPublicFormFromFirestore(formId);
+          if (res?.form) {
+            resolvedForm = res.form;
+            resolvedBranding = res.branding;
+            cachePublicFormSnapshot(res.form, res.branding);
+          }
+        } catch {
+          // Offline or Firestore unavailable — try local caches below
+        }
+
+        if (!resolvedForm) {
+          const cached = readCachedPublicFormSnapshot(formId);
+          if (cached?.form) {
+            resolvedForm = cached.form;
+            resolvedBranding = cached.branding;
+          }
+        }
+
+        if (!resolvedForm) {
+          try {
+            const localMatch = await OrgDB.findPublicFormAcrossWorkspaces(formId, orgId);
+            if (localMatch?.form) {
+              resolvedForm = localMatch.form;
+              resolvedBranding = localMatch.workspaceData.settings;
+              cachePublicFormSnapshot(localMatch.form, localMatch.workspaceData.settings);
+            }
+          } catch {
+            // IndexedDB unavailable
+          }
+        }
+
         if (cancelled) return;
-        if (res?.form) {
-          setForm(res.form);
+        if (resolvedForm) {
+          setForm(resolvedForm);
           setBranding({
             ...DEFAULT_SETTINGS,
-            ...(res.branding || {}),
-            departmentId: orgId || res.form.workspaceId || DEFAULT_SETTINGS.departmentId,
+            ...(resolvedBranding || {}),
+            departmentId: orgId || resolvedForm.workspaceId || DEFAULT_SETTINGS.departmentId,
           });
-          setSubject(`Query regarding ${res.form.title}`);
+          setSubject(`Query regarding ${resolvedForm.title}`);
         } else {
           setNotFoundError('This form link is no longer active or could not be found.');
         }
@@ -91,17 +132,19 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
     setSubmitting(true);
     try {
       let coordinatorEmail = '';
-      try {
-        const stRes = await fetch('/api/brevo/status');
-        if (stRes.ok) {
-          const stData = (await stRes.json()) as {
-            defaultSenderEmail?: string;
-            suggestedReplyTo?: string;
-          };
-          coordinatorEmail = (stData.suggestedReplyTo || stData.defaultSenderEmail || '').trim();
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        try {
+          const stRes = await fetch('/api/brevo/status');
+          if (stRes.ok) {
+            const stData = (await stRes.json()) as {
+              defaultSenderEmail?: string;
+              suggestedReplyTo?: string;
+            };
+            coordinatorEmail = (stData.suggestedReplyTo || stData.defaultSenderEmail || '').trim();
+          }
+        } catch {
+          // Non-blocking fallback
         }
-      } catch {
-        // Non-blocking fallback
       }
       const saveRes = await submitPublicStudentQuery({
         formId: form.id,
@@ -110,7 +153,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         studentName: studentName.trim(),
         studentEmail: studentEmail.trim().toLowerCase(),
         studentPhone: studentPhone.trim() || undefined,
-        coordinatorEmail: coordinatorEmail || 'coordinator@department.portal',
+        coordinatorEmail: coordinatorEmail || '23mdbcs468@uetmardan.edu.pk',
         subject: subject.trim() || `Query regarding ${form.title}`,
         message: message.trim(),
       });
@@ -121,8 +164,8 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         return;
       }
 
-      // Also notify the coordinator by email when a valid coordinator address is configured (non-blocking)
-      if (isValidEmailAddress(coordinatorEmail)) {
+      // Also notify the coordinator by email when online & a valid coordinator address is configured (non-blocking)
+      if (!saveRes.queuedOffline && isValidEmailAddress(coordinatorEmail)) {
         const notifySubject = appendFormReferenceToSubject(
           `New Student Query: ${subject.trim() || form.title}`,
           form.id
@@ -139,7 +182,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
             'Message:',
             message.trim(),
             '',
-            'You can reply directly to this email or answer inside your Portal Form Queries Inbox.',
+            'You can reply directly to this email or answer inside your Portal Queries Inbox.',
           ].join('\n'),
           settings: branding,
           recipient: {
@@ -160,6 +203,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
           includeVerificationBox: false,
           categoryLabel: 'Student Query Alert',
           replyToEmail: studentEmail.trim().toLowerCase(),
+          formReferenceId: form.id,
           origin: window.location.origin,
           forDelivery: true,
         });
@@ -170,10 +214,12 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
           subject: notifySubject,
           htmlContent: notifyHtml,
           textContent: message.trim(),
+          formReferenceId: form.id,
           tags: ['student-query', form.id],
         });
       }
 
+      setSubmittedOffline(Boolean(saveRes.queuedOffline));
       setSubmittedRef(saveRes.thread.id);
     } finally {
       setSubmitting(false);
@@ -189,7 +235,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
   return (
     <div
       data-testid="public-query-portal"
-      className="min-h-screen bg-slate-50 py-8 px-4 flex items-start justify-center"
+      className="min-h-screen bg-slate-50 py-8 px-4 flex flex-col items-center justify-between gap-6"
     >
       <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
         {/* Official Institutional Masthead */}
@@ -221,12 +267,30 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
               <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 mx-auto flex items-center justify-center">
                 <CheckCircle2 className="w-6 h-6" />
               </div>
-              <h2 className="text-base font-bold text-slate-900">Query Submitted Successfully</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                {submittedOffline ? 'Query Saved Offline' : 'Query Submitted Successfully'}
+              </h2>
               <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
-                Your question for <strong>{form.title}</strong> has been delivered directly to the{' '}
-                <strong>{branding.departmentName}</strong> inbox. You will receive a response at{' '}
-                <strong>{studentEmail}</strong>.
+                {submittedOffline ? (
+                  <>
+                    Your question for <strong>{form.title}</strong> is safely stored on your device
+                    and will sync automatically to the <strong>{branding.departmentName}</strong>{' '}
+                    inbox as soon as your internet reconnects.
+                  </>
+                ) : (
+                  <>
+                    Your question for <strong>{form.title}</strong> has been delivered directly to
+                    the <strong>{branding.departmentName}</strong> inbox. You will receive a
+                    response at <strong>{studentEmail}</strong>.
+                  </>
+                )}
               </p>
+              {submittedOffline && (
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] font-semibold text-amber-900">
+                  <WifiOff className="w-3.5 h-3.5" />
+                  Queued for automatic cloud delivery
+                </div>
+              )}
               <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
                 <a
                   href={`/?form=${encodeURIComponent(form.id)}${orgId ? `&org=${encodeURIComponent(orgId)}` : ''}`}
@@ -239,6 +303,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
                   type="button"
                   onClick={() => {
                     setSubmittedRef(null);
+                    setSubmittedOffline(false);
                     setMessage('');
                   }}
                   className="h-9 px-4 rounded-xl bg-slate-900 text-white text-xs font-semibold"
@@ -357,6 +422,14 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
             </form>
           )}
         </div>
+
+        {/* Institutional & Studio Footer (matches all public forms & portals) */}
+        <footer
+          data-testid="public-query-footer"
+          className="px-6 py-3.5 bg-slate-50/90 border-t border-slate-200/80"
+        >
+          <StudioCreditBadge context="form" align="center" />
+        </footer>
       </div>
     </div>
   );

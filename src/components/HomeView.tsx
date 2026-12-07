@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FolderKanban,
+  Inbox,
   LogOut,
   Pin,
   QrCode,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import type { FormEmailThread } from '../utils/formEmailInbox';
 import type {
   DepartmentPortalAccount,
   DeptContact,
@@ -43,6 +45,10 @@ interface HomeViewProps {
   contacts: DeptContact[];
   notes: DeptNote[];
   settings: DeptSettings;
+  selectedFormId?: string;
+  onSelectForm?: (formId: string) => void;
+  openStudentQueries?: FormEmailThread[];
+  onOpenQueriesInbox?: (thread?: FormEmailThread) => void;
   role?: WorkspaceRole;
   workspaceUser: { displayName: string | null; email: string | null; photoURL?: string | null } | null;
   isSyncingCloud?: boolean;
@@ -94,6 +100,10 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   contacts,
   notes,
   settings,
+  selectedFormId,
+  onSelectForm,
+  openStudentQueries = [],
+  onOpenQueriesInbox,
   role = 'Admin',
   workspaceUser,
   isSyncingCloud = false,
@@ -353,7 +363,12 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
-          onClick={() => forms[0] && onOpenExport(forms[0].id)}
+          onClick={() => {
+            const targetId =
+              (selectedFormId && forms.some((f) => f.id === selectedFormId) ? selectedFormId : forms[0]?.id) ||
+              '';
+            if (targetId) onOpenExport(targetId);
+          }}
           disabled={forms.length === 0}
           className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-amber-400 disabled:opacity-50 text-left flex items-center gap-3 shadow-2xs transition-colors active:scale-[0.99]"
         >
@@ -410,6 +425,8 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
       <DashboardDepartmentAnalytics
         forms={forms}
         records={records}
+        selectedFormId={selectedFormId}
+        onSelectForm={onSelectForm}
         onOpenDepartmentRecords={
           onOpenDepartmentRecords ??
           ((formId) => {
@@ -660,6 +677,76 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
                 </button>
               </div>
             </div>
+          </section>
+
+          {/* Student Queries Inbox (?query=...) Quick Access Card */}
+          <section
+            data-testid="home-student-queries-card"
+            className="rounded-2xl bg-white border border-slate-200/90 p-4 sm:p-5 shadow-2xs"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                  Student Queries Inbox
+                </h2>
+                {openStudentQueries.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold font-mono-tabular shrink-0">
+                    {openStudentQueries.length} open
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="home-open-queries-btn"
+                onClick={() => (onOpenQueriesInbox ? onOpenQueriesInbox() : onNavigate('queries'))}
+                className="text-xs font-semibold text-[var(--brand-primary)] hover:underline whitespace-nowrap shrink-0"
+              >
+                Open Inbox
+              </button>
+            </div>
+            {openStudentQueries.length === 0 ? (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Questions submitted by students through your form query links (<span className="font-mono-tabular">?query=...</span>) appear right here and in the top-level Queries tab.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => (onOpenQueriesInbox ? onOpenQueriesInbox() : onNavigate('queries'))}
+                  className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Inbox className="w-3.5 h-3.5 text-[var(--brand-primary)]" />
+                  View All Queries &amp; Email Logs
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {openStudentQueries.slice(0, 3).map((q) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() =>
+                      onOpenQueriesInbox ? onOpenQueriesInbox(q) : onNavigate('queries')
+                    }
+                    className="w-full text-left rounded-xl border border-rose-200/80 bg-rose-50/40 hover:bg-rose-50 p-3 transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {q.senderName || 'Student'}
+                      </p>
+                      <span className="text-[10px] font-mono-tabular text-slate-500 shrink-0">
+                        {new Date(q.updatedAt || q.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-medium text-[var(--brand-primary)] truncate mt-0.5">
+                      {q.formTitle}
+                    </p>
+                    <p className="text-xs text-slate-600 line-clamp-2 mt-1 leading-snug">
+                      {q.bodyText}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Pinned Admin Notes */}

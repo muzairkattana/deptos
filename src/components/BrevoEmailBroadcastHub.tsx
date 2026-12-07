@@ -81,6 +81,7 @@ import {
   buildVerificationBadgeAttachment,
   createBrevoCampaign,
   fetchBrevoStatus,
+  registerBrevoSender,
   sendBrevoBatchEmails,
   sendBrevoSingleEmail,
   testBrevoConnection,
@@ -115,7 +116,14 @@ interface BrevoEmailBroadcastHubProps {
   records: FormRecord[];
   contacts: DeptContact[];
   settings: DeptSettings;
+  selectedFormId?: string;
+  onSelectForm?: (formId: string) => void;
   initialScope?: BulkEmailInitialScope | null;
+  externalThreads?: FormEmailThread[];
+  onUpsertExternalThread?: (thread: FormEmailThread, isNew?: boolean) => Promise<void> | void;
+  onDeleteExternalThread?: (threadId: string) => Promise<void> | void;
+  onClearExternalThreads?: (scope: 'sent' | 'resolved' | 'all') => Promise<number | void> | number | void;
+  onBrevoStatusChange?: (status: BrevoStatusResponse | null) => void;
   onUpdateRecord?: (recordId: string, patch: Partial<FormRecord>) => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
@@ -149,7 +157,14 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   records,
   contacts,
   settings,
+  selectedFormId: controlledFormId,
+  onSelectForm,
   initialScope,
+  externalThreads,
+  onUpsertExternalThread,
+  onDeleteExternalThread,
+  onClearExternalThreads,
+  onBrevoStatusChange,
   onUpdateRecord,
   onToast,
 }) => {
@@ -158,6 +173,8 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [connectionTest, setConnectionTest] = useState<MailConnectionTestResponse | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [isRegisteringSender, setIsRegisteringSender] = useState(false);
+  const [senderVerifyNotice, setSenderVerifyNotice] = useState('');
   const [showDiagnosticsPanel, setShowDiagnosticsPanel] = useState(false);
   const [lastDispatchError, setLastDispatchError] = useState('');
   const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
@@ -201,11 +218,31 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     }
   }, [contactStorageKey, queryPhone, queryWhatsApp]);
 
-  // Audience targeting state
+  // Audience targeting state (synced with global selected form when provided)
   const [audienceMode, setAudienceMode] = useState<EmailAudienceMode>(
     forms.length > 0 ? 'specific_form' : 'all_participants'
   );
-  const [selectedFormId, setSelectedFormId] = useState<string>(forms[0]?.id || '');
+  const [internalSelectedFormId, setInternalSelectedFormId] = useState<string>(
+    controlledFormId || forms[0]?.id || ''
+  );
+  const selectedFormId =
+    controlledFormId && forms.some((f) => f.id === controlledFormId)
+      ? controlledFormId
+      : internalSelectedFormId;
+  const setSelectedFormId = useCallback(
+    (nextId: string) => {
+      setInternalSelectedFormId(nextId);
+      if (nextId && onSelectForm) {
+        onSelectForm(nextId);
+      }
+    },
+    [onSelectForm]
+  );
+  useEffect(() => {
+    if (controlledFormId && forms.some((f) => f.id === controlledFormId)) {
+      setInternalSelectedFormId(controlledFormId);
+    }
+  }, [controlledFormId, forms]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<EmailStatusFilter>('all');
   const [audienceSearch, setAudienceSearch] = useState('');
@@ -263,19 +300,23 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   // Top-level studio mode: Broadcast Composer | Per-Form Email History & Queries | Live Delivery Tracker
   const [hubView, setHubView] = useState<'compose' | 'inbox' | 'tracker'>('compose');
   const workspaceScopeId = settings.departmentId || 'primary';
-  const [formEmailThreads, setFormEmailThreads] = useState<FormEmailThread[]>(() =>
-    loadLocalFormEmails(workspaceScopeId)
+  const hasExternalThreads = Array.isArray(externalThreads);
+  const [internalFormEmailThreads, setInternalFormEmailThreads] = useState<FormEmailThread[]>(() =>
+    hasExternalThreads ? [] : loadLocalFormEmails(workspaceScopeId)
   );
+  const formEmailThreads = hasExternalThreads ? externalThreads : internalFormEmailThreads;
 
   const validFormIdSet = useMemo(() => new Set(forms.map((f) => f.id)), [forms]);
 
   useEffect(() => {
-    setFormEmailThreads(loadLocalFormEmails(workspaceScopeId));
-  }, [workspaceScopeId]);
+    if (hasExternalThreads) return;
+    setInternalFormEmailThreads(loadLocalFormEmails(workspaceScopeId));
+  }, [hasExternalThreads, workspaceScopeId]);
 
   useEffect(() => {
+    if (hasExternalThreads) return;
     const unsub = subscribeToFormEmails(validFormIdSet, workspaceScopeId, (cloudThreads) => {
-      setFormEmailThreads((prevLocal) => {
+      setInternalFormEmailThreads((prevLocal) => {
         const mergedMap = new Map<string, FormEmailThread>();
         for (const t of prevLocal) mergedMap.set(t.id, t);
         for (const t of cloudThreads) mergedMap.set(t.id, t);
@@ -287,11 +328,15 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       });
     });
     return () => unsub();
-  }, [validFormIdSet, workspaceScopeId]);
+  }, [hasExternalThreads, validFormIdSet, workspaceScopeId]);
 
   const upsertFormEmailThread = useCallback(
     async (thread: FormEmailThread, isNew = false) => {
-      setFormEmailThreads((prev) => {
+      if (onUpsertExternalThread) {
+        await onUpsertExternalThread(thread, isNew);
+        return;
+      }
+      setInternalFormEmailThreads((prev) => {
         const next = [thread, ...prev.filter((t) => t.id !== thread.id)].sort((a, b) =>
           b.updatedAt.localeCompare(a.updatedAt)
         );
@@ -307,19 +352,43 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         }
       }
     },
-    [workspaceScopeId]
+    [onUpsertExternalThread, workspaceScopeId]
   );
 
   const deleteFormEmailThread = useCallback(
     async (threadId: string) => {
-      setFormEmailThreads((prev) => {
+      if (onDeleteExternalThread) {
+        await onDeleteExternalThread(threadId);
+        return;
+      }
+      setInternalFormEmailThreads((prev) => {
         const next = prev.filter((t) => t.id !== threadId);
         saveLocalFormEmails(next, workspaceScopeId);
         return next;
       });
       await deleteFormEmailThreadFromCloud(threadId);
     },
-    [workspaceScopeId]
+    [onDeleteExternalThread, workspaceScopeId]
+  );
+
+  const clearFormEmailThreads = useCallback(
+    async (scope: 'sent' | 'resolved' | 'all') => {
+      if (onClearExternalThreads) {
+        return await onClearExternalThreads(scope);
+      }
+      const toRemove = internalFormEmailThreads.filter((t) => {
+        if (scope === 'all') return true;
+        if (scope === 'sent') return t.direction === 'outbound';
+        return t.direction === 'inbound' && t.status === 'resolved';
+      });
+      const removeIds = new Set(toRemove.map((t) => t.id));
+      const remaining = internalFormEmailThreads.filter((t) => !removeIds.has(t.id));
+      setInternalFormEmailThreads(remaining);
+      saveLocalFormEmails(remaining, workspaceScopeId);
+      await Promise.allSettled(toRemove.map((t) => deleteFormEmailThreadFromCloud(t.id)));
+      return toRemove.length;
+    },
+    [internalFormEmailThreads, onClearExternalThreads, workspaceScopeId]
   );
 
   const openQueryCount = useMemo(
@@ -394,6 +463,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     setLoadingStatus(true);
     const st = await fetchBrevoStatus(force);
     setBrevoStatus(st);
+    onBrevoStatusChange?.(st);
     setSenderEmail((prev) => {
       const preferredDefault = st.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL;
       if (!prev) return preferredDefault;
@@ -407,7 +477,40 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     setReplyToEmail((prev) => prev || st.suggestedReplyTo || st.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
     setTestRecipientEmail((prev) => prev || st.defaultSenderEmail || st.accountEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
     setLoadingStatus(false);
-  }, [settings.departmentName]);
+  }, [onBrevoStatusChange, settings.departmentName]);
+
+  const handleRegisterSenderInBrevo = useCallback(
+    async (targetEmail: string) => {
+      const cleaned = targetEmail.trim().toLowerCase();
+      if (!isValidEmailAddress(cleaned)) {
+        onToast('Enter a valid email address to verify.', 'warning');
+        return;
+      }
+      setIsRegisteringSender(true);
+      setSenderVerifyNotice('');
+      try {
+        const result = await registerBrevoSender({
+          email: cleaned,
+          name: senderName.trim() || settings.departmentName || 'Department Portal',
+        });
+        if (result.ok) {
+          const msg =
+            result.message ||
+            `Verification link sent to ${cleaned}. Open that email, click Confirm, then click Refresh.`;
+          setSenderVerifyNotice(msg);
+          onToast(msg, 'success');
+          if (result.verified) {
+            void loadBrevoStatus(true);
+          }
+        } else {
+          onToast(result.error || 'Could not trigger sender verification.', 'error');
+        }
+      } finally {
+        setIsRegisteringSender(false);
+      }
+    },
+    [loadBrevoStatus, onToast, senderName, settings.departmentName]
+  );
 
   useEffect(() => {
     void loadBrevoStatus(false);
@@ -1029,6 +1132,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               resolvedBody: body,
               resolvedCtaUrl: resolvedCta,
               attachmentNames: attNames,
+              forDelivery: true,
             });
             const plainText = buildRecipientPlainText({
               recipient,
@@ -1299,6 +1403,31 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       } else if (failedCount > 0) {
         const firstErr = Object.values(nextFailed)[0] || 'Check sender configuration and recipient email addresses.';
         setLastDispatchError(firstErr);
+        const failForm =
+          (audienceMode === 'specific_form' ? activeForm : targets[0]?.form) || activeForm;
+        const nowIso = new Date().toISOString();
+        void upsertFormEmailThread(
+          {
+            id: `fmail-fail-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            formId: failForm?.id || 'general-portal',
+            formTitle: failForm?.title || settings.departmentName || 'General Broadcast',
+            workspaceId: workspaceScopeId,
+            direction: 'outbound',
+            source: 'email-hub',
+            status: 'failed',
+            senderName: senderObj.name,
+            senderEmail: senderObj.email || replyToEmail || '23mdbcs468@uetmardan.edu.pk',
+            recipientName: `${failedCount} Failed Recipient${failedCount === 1 ? '' : 's'}`,
+            recipientEmail: targets.slice(0, 2).map((t) => t.email).join(', '),
+            subject: subject.trim(),
+            bodyText: `Delivery failed (${firstErr})\n\n${bodyText.trim()}`,
+            recipientCount: failedCount,
+            replies: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          true
+        );
         if (isNonRetryableMailAuthError(firstErr)) {
           setShowDiagnosticsPanel(true);
         }
@@ -1847,13 +1976,58 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         {!loadingStatus && brevoStatus?.connected && brevoStatus?.senderWarning && (
           <div
             data-testid="brevo-sender-warning"
-            className="rounded-xl border border-amber-200 bg-amber-50/75 px-4 py-2.5 text-xs text-amber-900 flex items-start gap-2.5"
+            className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 space-y-2.5"
           >
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-semibold">Automatic Verified Sender Protection:</span>{' '}
-              {brevoStatus.senderWarning}
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <div>
+                  <span className="font-semibold">Automatic Verified Sender Protection:</span>{' '}
+                  {brevoStatus.senderWarning}
+                </div>
+                <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                  <strong>What this means:</strong> Your mail provider requires ownership confirmation before sending directly from{' '}
+                  <span className="font-semibold">{brevoStatus.unverifiedRequestedEmail || replyToEmail}</span>. Until verified, outgoing messages are sent via{' '}
+                  <span className="font-semibold">{brevoStatus.defaultSenderEmail}</span> (which some student inboxes may filter under Gmail DMARC rules), while student replies still route to{' '}
+                  <span className="font-semibold">{brevoStatus.unverifiedRequestedEmail || replyToEmail}</span>.
+                </p>
+              </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              {brevoStatus.unverifiedRequestedEmail && (
+                <button
+                  type="button"
+                  data-testid="verify-sender-btn"
+                  disabled={isRegisteringSender}
+                  onClick={() => void handleRegisterSenderInBrevo(brevoStatus.unverifiedRequestedEmail!)}
+                  className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                >
+                  {isRegisteringSender ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isRegisteringSender
+                      ? 'Sending Verification Link…'
+                      : `Verify ${brevoStatus.unverifiedRequestedEmail} Now`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void loadBrevoStatus(true)}
+                className="min-h-[34px] px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                I Clicked Confirm — Refresh
+              </button>
+            </div>
+            {senderVerifyNotice && (
+              <div className="ml-6 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 font-medium">
+                {senderVerifyNotice}
+              </div>
+            )}
           </div>
         )}
 
@@ -2016,7 +2190,10 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           forms={forms}
           settings={settings}
           threads={formEmailThreads}
-          defaultFormId={audienceMode === 'specific_form' ? selectedFormId : 'ALL'}
+          defaultFormId={selectedFormId || 'ALL'}
+          onSelectForm={(fid) => {
+            if (fid && fid !== 'ALL') setSelectedFormId(fid);
+          }}
           senderName={senderName.trim() || settings.departmentName || 'Department Portal'}
           senderEmail={senderEmail.trim() || brevoStatus?.defaultSenderEmail || ''}
           replyToEmail={replyToEmail.trim()}
@@ -2025,6 +2202,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           mailConnected={Boolean(brevoStatus?.configured)}
           onUpsertThread={upsertFormEmailThread}
           onDeleteThread={deleteFormEmailThread}
+          onClearThreads={clearFormEmailThreads}
           onToast={onToast}
         />
       ) : hubView === 'tracker' ? (

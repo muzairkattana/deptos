@@ -107,12 +107,17 @@ import {
   syncDepartmentAccessDocToFirestore,
   syncStaffAccountToFirestore,
   syncStaffPortalSnapshotToFirestore,
+  syncStudentPortalIndexToFirestore,
   syncUserProfileToFirestore,
   syncWorkspaceToFirestore,
   writeStaffActionToFirestore,
   writeStaffAuditEventToFirestore,
   writeStaffDeviceHeartbeatToFirestore,
 } from './services/firestoreSync';
+import {
+  appendSubmittedEntryToStudentCache,
+  stripSensitiveRecordData,
+} from './utils/studentPortalCache';
 import {
   collectCurrentDeviceTelemetry,
   generateStaffSessionId,
@@ -573,7 +578,11 @@ export default function App() {
   });
   const [studentPortalOpen, setStudentPortalOpen] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('portal') === 'student' || params.get('student-portal') === '1';
+    return (
+      params.get('portal') === 'student' ||
+      params.get('student-portal') === '1' ||
+      params.get('student') === '1'
+    );
   });
   const [studentPortalInitialQuery] = useState<string>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -904,9 +913,12 @@ export default function App() {
             serverSubmissionCount?: number;
           } | null = null;
 
-          if (isFirestoreConfigured) {
+          if (isFirestoreConfigured && (typeof navigator === 'undefined' || navigator.onLine)) {
             try {
-              const liveForm = await fetchPublicFormFromFirestore(publicParams.formId);
+              const liveForm = await Promise.race([
+                fetchPublicFormFromFirestore(publicParams.formId),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
+              ]);
               if (liveForm?.form && !isLegacySampleId(liveForm.form.id)) {
                 cachePublicFormSnapshot(liveForm.form, liveForm.branding);
                 resolved = {
@@ -953,13 +965,19 @@ export default function App() {
           }
 
           // Also check app server for live per-department/per-university quota counts (works even while Admin tab is closed)
-          if (!isLegacySampleId(publicParams.formId)) {
+          if (!isLegacySampleId(publicParams.formId) && (typeof navigator === 'undefined' || navigator.onLine)) {
             try {
+              const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+              const abortTimer = abortCtrl
+                ? window.setTimeout(() => abortCtrl.abort(), 2500)
+                : null;
               const serverRes = await fetch(
                 `/api/public-forms/${encodeURIComponent(publicParams.formId)}?optional=1${
                   publicParams.orgId ? `&orgId=${encodeURIComponent(publicParams.orgId)}` : ''
-                }`
+                }`,
+                abortCtrl ? { signal: abortCtrl.signal } : undefined
               );
+              if (abortTimer) window.clearTimeout(abortTimer);
               if (serverRes.ok) {
                 const serverData = (await serverRes.json()) as {
                   workspaceId?: string;
@@ -4941,6 +4959,16 @@ export default function App() {
         departmentName: settings.departmentName,
         universityName: settings.universityName,
       }).catch(reportFirestoreWriteError);
+      if (targetForm) {
+        void syncStudentPortalIndexToFirestore({
+          records: [newRec],
+          forms: [targetForm],
+          settings: settingsRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
+          ownerId: firebaseUser.uid,
+        }).catch(() => {});
+      }
     }
     return newRec;
   };
@@ -4956,6 +4984,16 @@ export default function App() {
         departmentName: settings.departmentName,
         universityName: settings.universityName,
       }).catch(reportFirestoreWriteError);
+      if (targetForm) {
+        void syncStudentPortalIndexToFirestore({
+          records: [syncedRec],
+          forms: [targetForm],
+          settings: settingsRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
+          ownerId: firebaseUser.uid,
+        }).catch(() => {});
+      }
     }
   };
 
@@ -4977,6 +5015,14 @@ export default function App() {
           universityName: settings.universityName,
         }).catch(reportFirestoreWriteError);
       }
+      void syncStudentPortalIndexToFirestore({
+        records: Array.from(updatedMap.values()),
+        forms: formsRef.current,
+        settings: settingsRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
+        ownerId: firebaseUser.uid,
+      }).catch(() => {});
     }
   };
 
@@ -6374,6 +6420,42 @@ export default function App() {
           instantCertificateClaim: activeClaimBehavior.certificateReady,
         });
 
+        // Save student's newly submitted pass to local offline cache so Student Portal shows it even offline
+        appendSubmittedEntryToStudentCache(
+          {
+            recordId: createdRecord.id,
+            formId: latestFormForCheck.id,
+            workspaceId: publicWs.workspaceId || PRIMARY_WORKSPACE_ID,
+            portalLabel: publicSettings.departmentName || publicSettings.universityName,
+            formTitle: latestFormForCheck.title,
+            category: latestFormForCheck.category || 'Event',
+            venue: latestFormForCheck.venue || 'Campus Venue',
+            deadline: latestFormForCheck.deadline || '',
+            submittedAt: createdRecord.submittedAt,
+            studentName:
+              createdRecord.data.fullName ||
+              createdRecord.data.name ||
+              createdRecord.data.studentName ||
+              'Participant',
+            regNo:
+              createdRecord.data.regNo ||
+              createdRecord.data.reg_no ||
+              createdRecord.data.rollNo ||
+              '',
+            email: createdRecord.data.email || createdRecord.data.Email || '',
+            department: createdRecord.data.department || '',
+            semester: createdRecord.data.semester || '',
+            verificationStatus: createdRecord.status,
+            verificationCode,
+            certificateId: createdRecord.certificateId || renderedCertBundle?.certificateId,
+            certificateSentAt: createdRecord.certificateSentAt,
+            certificateStatus: createdRecord.certificateStatus,
+            payment: createdRecord.payment,
+            safeData: stripSensitiveRecordData(createdRecord.data),
+          },
+          createdRecord.data.regNo || createdRecord.data.email || verificationCode
+        );
+
         // For standard (non-instant-certificate-claim) forms, auto-download the official Verification Badge in PNG & PDF
         if (!activeClaimBehavior.suppressVerificationBadge) {
           const finalRecordForBadge = createdRecord;
@@ -7365,12 +7447,18 @@ export default function App() {
               )}
               <footer className="pt-3 border-t border-slate-100 space-y-2.5">
                 {publicForm && (availability?.canAccept || publicSubmitOutcome) && (
-                  <div className="text-center">
+                  <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-center">
                     <a
                       href={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-primary)] hover:underline"
                     >
-                      Have a question about this form? Submit a Query →
+                      Have a question? Ask Organizer →
+                    </a>
+                    <a
+                      href="/?portal=student"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[var(--brand-primary)] hover:underline"
+                    >
+                      Check Registration / Student Portal →
                     </a>
                   </div>
                 )}

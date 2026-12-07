@@ -7,14 +7,20 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  CloudOff,
   CreditCard,
   Download,
+  ExternalLink,
   GraduationCap,
+  Loader2,
   Lock,
   MapPin,
+  MessageSquare,
   QrCode,
   Search,
   ShieldCheck,
+  Trash2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
@@ -25,6 +31,16 @@ import {
   type StudentPortalRegistrationItem,
   type StudentPortalWorkspaceSource,
 } from '../utils/studentPortalEngine';
+import {
+  clearStudentPortalCache,
+  hydratePortalItemFromCloudEntry,
+  matchesCloudEntryQuery,
+  mergeStudentPortalItems,
+  readStudentPortalCache,
+  saveStudentPortalCache,
+} from '../utils/studentPortalCache';
+import { fetchStudentPortalRecordsFromFirestore } from '../services/firestoreSync';
+import { isFirestoreConfigured } from '../firebase';
 import { formatSessionWindow } from '../utils/attendanceSessions';
 import {
   downloadCertificatePdf,
@@ -55,21 +71,111 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   onExitToLogin,
   onToast,
 }) => {
-  const [queryInput, setQueryInput] = useState(initialQuery);
-  const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
+  const initialCache = useMemo(() => readStudentPortalCache(), []);
+  const seedQuery = initialQuery.trim() || initialCache?.lastQuery || '';
+
+  const [queryInput, setQueryInput] = useState(seedQuery);
+  const [submittedQuery, setSubmittedQuery] = useState(seedQuery);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudentFilterTab>('all');
   const [qrModalItem, setQrModalItem] = useState<StudentPortalRegistrationItem | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
+  const [cloudItems, setCloudItems] = useState<StudentPortalRegistrationItem[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudCheckedQuery, setCloudCheckedQuery] = useState<string>('');
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
 
-  const matchedItems = useMemo(() => {
+  // Track browser online/offline transitions
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Layer 1: Local IndexedDB workspace records (when accessed on same device)
+  const localMatchedItems = useMemo(() => {
     if (!submittedQuery) return [];
     return findStudentRegistrations({
       query: submittedQuery,
       sources,
     });
   }, [submittedQuery, sources]);
+
+  // Layer 2: Student's own saved offline cache (from prior lookups or form submissions on this phone)
+  const cachedSession = useMemo(() => {
+    void cacheVersion;
+    return readStudentPortalCache();
+  }, [cacheVersion]);
+
+  const offlineCachedItems = useMemo(() => {
+    if (!submittedQuery || !cachedSession?.entries.length) return [];
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://deptos.app';
+    return cachedSession.entries
+      .filter((entry) => matchesCloudEntryQuery(entry, submittedQuery))
+      .map((entry) => hydratePortalItemFromCloudEntry({ entry, origin }));
+  }, [submittedQuery, cachedSession]);
+
+  // Layer 3: Live Firestore cloud lookup (/publicForms/stuidx_<sha256>) so ANY student phone works without login
+  useEffect(() => {
+    const q = submittedQuery.trim();
+    if (!q || !isFirestoreConfigured || isOffline) {
+      setCloudItems([]);
+      setCloudLoading(false);
+      setCloudCheckedQuery(q);
+      return;
+    }
+
+    let active = true;
+    setCloudLoading(true);
+    setCloudItems([]);
+
+    const timeoutPromise = new Promise<StudentPortalRegistrationItem[]>((resolve) =>
+      window.setTimeout(() => resolve([]), 5000)
+    );
+
+    Promise.race([
+      fetchStudentPortalRecordsFromFirestore(q, window.location.origin),
+      timeoutPromise,
+    ])
+      .then((items) => {
+        if (!active) return;
+        setCloudItems(items);
+        setCloudCheckedQuery(q);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCloudItems([]);
+        setCloudCheckedQuery(q);
+      })
+      .finally(() => {
+        if (active) setCloudLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [submittedQuery, isOffline]);
+
+  // Merge all 3 layers (Local + Cloud + Offline Cache) with deduplication
+  const matchedItems = useMemo(() => {
+    if (!submittedQuery) return [];
+    return mergeStudentPortalItems(offlineCachedItems, cloudItems, localMatchedItems);
+  }, [submittedQuery, offlineCachedItems, cloudItems, localMatchedItems]);
+
+  // Persist matched results locally so student can reopen QR Passes & status offline at the event gate
+  useEffect(() => {
+    if (!submittedQuery || matchedItems.length === 0) return;
+    saveStudentPortalCache(submittedQuery, matchedItems);
+  }, [submittedQuery, matchedItems]);
 
   const summary = useMemo(() => computeStudentPortalSummary(matchedItems), [matchedItems]);
 
@@ -81,6 +187,16 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     if (activeTab === 'certificates') return matchedItems.filter((i) => i.certificate.enabled);
     return matchedItems;
   }, [matchedItems, activeTab]);
+
+  // Close QR modal on Escape key
+  useEffect(() => {
+    if (!qrModalItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQrModalItem(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [qrModalItem]);
 
   // Generate crisp QR image whenever QR Entry Pass modal opens
   useEffect(() => {
@@ -115,6 +231,15 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     setQueryError(null);
     setSubmittedQuery(queryInput.trim());
     setActiveTab('all');
+  };
+
+  const handleClearOfflineCache = () => {
+    clearStudentPortalCache();
+    setCacheVersion((v) => v + 1);
+    setQueryInput('');
+    setSubmittedQuery('');
+    setCloudItems([]);
+    onToast?.('Saved offline passes cleared from this device.', 'info');
   };
 
   const handleDownloadQrPng = async (item: StudentPortalRegistrationItem) => {
@@ -173,6 +298,29 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     return '';
   }, [sources]);
 
+  const buildAskOrganizerHref = (item: StudentPortalRegistrationItem): string => {
+    const params = new URLSearchParams();
+    params.set('query', item.formId);
+    if (item.workspaceId) params.set('org', item.workspaceId);
+    if (item.studentName) params.set('name', item.studentName);
+    if (item.email) params.set('email', item.email);
+    return `/?${params.toString()}`;
+  };
+
+  const waitingForFirstCloudLookup =
+    Boolean(submittedQuery) &&
+    matchedItems.length === 0 &&
+    (cloudLoading || (isFirestoreConfigured && !isOffline && cloudCheckedQuery !== submittedQuery));
+
+  const feeCount = useMemo(
+    () => matchedItems.filter((i) => i.payment.feeRequired).length,
+    [matchedItems]
+  );
+  const certCount = useMemo(
+    () => matchedItems.filter((i) => i.certificate.enabled).length,
+    [matchedItems]
+  );
+
   return (
     <div
       data-testid="student-self-service-portal"
@@ -204,18 +352,26 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             </div>
           </div>
 
-          {onExitToLogin && (
-            <button
-              type="button"
-              data-testid="student-portal-back-login-btn"
-              onClick={onExitToLogin}
-              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">Login</span>
-              <span className="hidden sm:inline">Admin &amp; Staff Login</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isOffline && (
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200/90 px-2.5 py-1 rounded-lg">
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                Offline Mode
+              </span>
+            )}
+            {onExitToLogin && (
+              <button
+                type="button"
+                data-testid="student-portal-back-login-btn"
+                onClick={onExitToLogin}
+                className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Login</span>
+                <span className="hidden sm:inline">Admin &amp; Staff Login</span>
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -239,7 +395,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               Check Registrations, QR Entry Passes, Attendance &amp; Certificates
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Enter your exact Registration Number, University Email, or Verification Code to view your personal event status and download verified documents instantly.
+              Enter your exact Registration Number, University Email, or Verification Code to view your personal event status, save QR passes offline, and download verified certificates.
             </p>
           </div>
 
@@ -280,10 +436,15 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             <button
               type="submit"
               data-testid="student-portal-lookup-btn"
-              className="min-h-[46px] px-6 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition-colors"
+              disabled={cloudLoading}
+              className="min-h-[46px] px-6 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-75 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition-colors"
             >
-              <Search className="w-4 h-4 shrink-0" />
-              Find My Records
+              {cloudLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Search className="w-4 h-4 shrink-0" />
+              )}
+              {cloudLoading ? 'Searching…' : 'Find My Records'}
             </button>
           </form>
 
@@ -300,7 +461,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              Privacy-Protected Lookup · Displays only your own matched records (CNIC &amp; admin notes stay hidden)
+              Privacy-Protected Lookup · Works online &amp; offline (CNIC &amp; admin notes stay hidden)
             </span>
             {sampleHintReg && !submittedQuery && (
               <button
@@ -319,18 +480,40 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           </div>
         </section>
 
-        {/* Lookup Results */}
-        {submittedQuery && !summary && (
+        {/* Cloud Searching State */}
+        {waitingForFirstCloudLookup && (
+          <section
+            data-testid="student-portal-loading"
+            className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-2.5"
+          >
+            <Loader2 className="w-7 h-7 text-[var(--brand-primary)] animate-spin mx-auto" />
+            <h2 className="text-sm font-bold text-slate-900">
+              Searching university cloud records…
+            </h2>
+            <p className="text-xs text-slate-500">
+              Checking verified registrations and QR passes for &ldquo;{submittedQuery}&rdquo;
+            </p>
+          </section>
+        )}
+
+        {/* Lookup Empty State */}
+        {submittedQuery && !waitingForFirstCloudLookup && !summary && (
           <section
             data-testid="student-portal-empty"
-            className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-2"
+            className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-2.5"
           >
-            <AlertCircle className="w-8 h-8 text-slate-400 mx-auto" />
+            {isOffline ? (
+              <CloudOff className="w-8 h-8 text-amber-500 mx-auto" />
+            ) : (
+              <AlertCircle className="w-8 h-8 text-slate-400 mx-auto" />
+            )}
             <h2 className="text-base font-bold text-slate-900">
               No Registrations Found for &ldquo;{submittedQuery}&rdquo;
             </h2>
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-              Double-check your exact Registration Number or Email address used when submitting the event form. If you just registered, wait a moment and try again.
+              {isOffline
+                ? 'You are currently offline and no pass for this ID is saved on this device yet. Connect once to sync your records for offline access.'
+                : 'Double-check your exact Registration Number, University Email, or Pass ID used when submitting the event form. If you just registered, ask your coordinator to sync or try again shortly.'}
             </p>
           </section>
         )}
@@ -339,11 +522,16 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           <div data-testid="student-portal-results" className="space-y-5">
             {/* Student Profile Summary + 4 KPI Strip */}
             <section className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-2xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-text-on-soft)]">
-                    Verified Student Profile
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-text-on-soft)]">
+                      Verified Student Profile
+                    </p>
+                    <span className="text-[10.5px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-md">
+                      Saved offline on this device
+                    </span>
+                  </div>
                   <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 truncate">
                     {summary.studentName}
                   </h2>
@@ -373,6 +561,18 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                     )}
                   </p>
                 </div>
+
+                {cachedSession && cachedSession.entries.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="student-portal-clear-cache-btn"
+                    onClick={handleClearOfflineCache}
+                    className="self-start text-[11px] font-semibold text-slate-500 hover:text-rose-700 inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Offline Pass
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
@@ -417,19 +617,26 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             </section>
 
             {/* Section Filter Tabs */}
-            <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto">
+            <div
+              role="tablist"
+              aria-label="Student registration sections"
+              className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto"
+            >
               {(
                 [
                   { id: 'all', label: `All Events (${matchedItems.length})` },
-                  { id: 'passes', label: 'QR Passes' },
+                  { id: 'passes', label: `QR Passes (${matchedItems.length})` },
                   { id: 'attendance', label: 'Attendance & Sessions' },
-                  { id: 'payments', label: 'Fees & Receipts' },
-                  { id: 'certificates', label: 'Certificates' },
+                  { id: 'payments', label: `Fees & Receipts (${feeCount})` },
+                  { id: 'certificates', label: `Certificates (${certCount})` },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  data-testid={`student-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
                   className={`px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                     activeTab === tab.id
@@ -442,13 +649,20 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               ))}
             </div>
 
-            {/* Event Registration Cards */}
+            {/* Event Registration Cards (View Adapts Cleanly Per Active Tab) */}
             {filteredItems.length === 0 ? (
               <div className="rounded-2xl bg-white border border-slate-200 p-6 text-center text-xs text-slate-500">
                 No records match this filter category.
               </div>
             ) : (
-              <div className="space-y-4">
+              <div
+                data-testid={`student-tab-panel-${activeTab}`}
+                className={
+                  activeTab === 'passes'
+                    ? 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                    : 'space-y-4'
+                }
+              >
                 {filteredItems.map((item) => {
                   const statusClass =
                     item.verificationStatus === 'Verified'
@@ -456,6 +670,82 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                       : item.verificationStatus === 'Flagged'
                         ? 'text-rose-700'
                         : 'text-amber-700';
+
+                  // Focused QR Entry Pass Card for the QR Passes tab
+                  if (activeTab === 'passes') {
+                    return (
+                      <article
+                        key={`${item.workspaceId}:${item.recordId}`}
+                        data-testid={`student-pass-card-${item.recordId}`}
+                        className="rounded-2xl bg-white border border-slate-200/90 overflow-hidden shadow-2xs flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="h-1.5 bg-[var(--brand-primary)]" />
+                          <div className="p-5 space-y-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-semibold text-slate-500 truncate">
+                                  {item.portalLabel}
+                                </p>
+                                <h3 className="font-display text-base font-bold text-slate-900 mt-0.5 leading-snug">
+                                  {item.formTitle}
+                                </h3>
+                              </div>
+                              <span className={`text-xs font-bold shrink-0 ${statusClass}`}>
+                                {item.verificationStatus}
+                              </span>
+                            </div>
+
+                            <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-1.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500">Gate Pass ID</span>
+                                <span className="font-mono-tabular font-bold text-slate-900">
+                                  {item.verificationCode}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500">Venue</span>
+                                <span className="font-medium text-slate-800 truncate">
+                                  {item.venue}
+                                </span>
+                              </div>
+                              {item.deadline && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-500">Date / Deadline</span>
+                                  <span className="font-mono-tabular text-slate-800">
+                                    {item.deadline}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="px-5 pb-5 pt-1 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid={`student-qr-pass-btn-${item.recordId}`}
+                            onClick={() => setQrModalItem(item)}
+                            className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            <QrCode className="w-3.5 h-3.5 shrink-0" />
+                            Show Full-Screen Gate QR
+                          </button>
+                          <a
+                            href={item.verificationUrl}
+                            className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            Verify
+                          </a>
+                        </div>
+                      </article>
+                    );
+                  }
+
+                  const showAttendance = activeTab === 'all' || activeTab === 'attendance';
+                  const showPayment = activeTab === 'all' || activeTab === 'payments';
+                  const showCertificate = activeTab === 'all' || activeTab === 'certificates';
 
                   return (
                     <article
@@ -506,6 +796,15 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                             QR Entry Pass
                           </button>
 
+                          <a
+                            href={buildAskOrganizerHref(item)}
+                            data-testid={`student-ask-organizer-btn-${item.recordId}`}
+                            className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:border-[var(--brand-primary)] hover:text-[var(--brand-primary)] text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                            Ask Organizer
+                          </a>
+
                           {item.certificate.canDownload && (
                             <button
                               type="button"
@@ -524,155 +823,167 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                       </div>
 
                       {/* Attendance & Multi-Session Eligibility Tracker */}
-                      <div className="rounded-xl bg-slate-50/80 border border-slate-200/75 p-3.5 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
-                            <CheckCircle2
-                              className={`w-4 h-4 shrink-0 ${
-                                item.attendance.attendancePct > 0
-                                  ? 'text-emerald-600'
-                                  : 'text-slate-400'
-                              }`}
-                            />
-                            {item.attendance.isMultiSession
-                              ? `Multi-Session Attendance: ${item.attendance.attendedCount}/${item.attendance.totalSessions} (${item.attendance.attendancePct}%)`
-                              : item.attendance.attendedCount > 0
-                                ? 'Attendance Marked Present'
-                                : 'Attendance Not Yet Marked'}
-                          </span>
+                      {showAttendance && (
+                        <div className="rounded-xl bg-slate-50/80 border border-slate-200/75 p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                              <CheckCircle2
+                                className={`w-4 h-4 shrink-0 ${
+                                  item.attendance.attendancePct > 0
+                                    ? 'text-emerald-600'
+                                    : 'text-slate-400'
+                                }`}
+                              />
+                              {item.attendance.isMultiSession
+                                ? `Multi-Session Attendance: ${item.attendance.attendedCount}/${item.attendance.totalSessions} (${item.attendance.attendancePct}%)`
+                                : item.attendance.attendedCount > 0
+                                  ? 'Attendance Marked Present'
+                                  : 'Attendance Not Yet Marked'}
+                            </span>
+
+                            {item.attendance.isMultiSession && (
+                              <span
+                                className={`font-semibold ${
+                                  item.attendance.eligible ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {item.attendance.eligible
+                                  ? `Eligible (≥${item.attendance.thresholdPct}%)`
+                                  : `Needs ${item.attendance.remainingNeeded} more for ${item.attendance.thresholdPct}% threshold`}
+                              </span>
+                            )}
+                          </div>
 
                           {item.attendance.isMultiSession && (
-                            <span
-                              className={`font-semibold ${
-                                item.attendance.eligible ? 'text-emerald-700' : 'text-amber-700'
-                              }`}
-                            >
-                              {item.attendance.eligible
-                                ? `Eligible (≥${item.attendance.thresholdPct}%)`
-                                : `Needs ${item.attendance.remainingNeeded} more for ${item.attendance.thresholdPct}% threshold`}
-                            </span>
+                            <>
+                              <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    item.attendance.eligible ? 'bg-emerald-600' : 'bg-amber-500'
+                                  }`}
+                                  style={{ width: `${Math.min(100, item.attendance.attendancePct)}%` }}
+                                />
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                {item.attendance.sessionBreakdown.map((sb) => (
+                                  <div
+                                    key={sb.session.id}
+                                    className="flex items-center justify-between gap-2 rounded-lg bg-white border border-slate-200/80 px-3 py-2 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-slate-900 truncate">
+                                        {sb.session.label}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                                        <Clock className="w-3 h-3 shrink-0" />
+                                        {formatSessionWindow(sb.session)}
+                                      </p>
+                                    </div>
+                                    <span
+                                      className={`text-[11px] font-bold shrink-0 ${
+                                        sb.status === 'Present'
+                                          ? 'text-emerald-700'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {sb.status === 'Present'
+                                        ? `Present${
+                                            sb.checkedInAt
+                                              ? ` · ${new Date(sb.checkedInAt).toLocaleTimeString([], {
+                                                  hour: '2-digit',
+                                                  minute: '2-digit',
+                                                })}`
+                                              : ''
+                                          }`
+                                        : 'Absent'}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </>
                           )}
                         </div>
-
-                        {item.attendance.isMultiSession && (
-                          <>
-                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all ${
-                                  item.attendance.eligible ? 'bg-emerald-600' : 'bg-amber-500'
-                                }`}
-                                style={{ width: `${Math.min(100, item.attendance.attendancePct)}%` }}
-                              />
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                              {item.attendance.sessionBreakdown.map((sb) => (
-                                <div
-                                  key={sb.session.id}
-                                  className="flex items-center justify-between gap-2 rounded-lg bg-white border border-slate-200/80 px-3 py-2 text-xs"
-                                >
-                                  <div className="min-w-0">
-                                    <p className="font-semibold text-slate-900 truncate">
-                                      {sb.session.label}
-                                    </p>
-                                    <p className="text-[11px] text-slate-500 flex items-center gap-1">
-                                      <Clock className="w-3 h-3 shrink-0" />
-                                      {formatSessionWindow(sb.session)}
-                                    </p>
-                                  </div>
-                                  <span
-                                    className={`text-[11px] font-bold shrink-0 ${
-                                      sb.status === 'Present'
-                                        ? 'text-emerald-700'
-                                        : 'text-slate-400'
-                                    }`}
-                                  >
-                                    {sb.status === 'Present'
-                                      ? `Present${
-                                          sb.checkedInAt
-                                            ? ` · ${new Date(sb.checkedInAt).toLocaleTimeString([], {
-                                                hour: '2-digit',
-                                                minute: '2-digit',
-                                              })}`
-                                            : ''
-                                        }`
-                                      : 'Absent'}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                      </div>
+                      )}
 
                       {/* Payment & Certificate Status Footer */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                        {/* Payment Receipt Card */}
-                        <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2 min-w-0">
-                            <CreditCard className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-800">Fee &amp; Receipt Status</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                {!item.payment.feeRequired
-                                  ? 'Free Event · No fee required'
-                                  : item.payment.status === 'Paid'
-                                    ? `Paid ${item.payment.currency} ${item.payment.amountPaid.toLocaleString()}${
-                                        item.payment.paymentReference
-                                          ? ` · Ref ${item.payment.paymentReference}`
-                                          : ''
-                                      }`
-                                    : item.payment.status === 'Refunded'
-                                      ? `Refunded ${item.payment.currency} ${(
-                                          item.payment.refundAmount || item.payment.amountPaid
-                                        ).toLocaleString()}`
-                                      : `Unpaid · Due ${item.payment.currency} ${item.payment.requiredAmount.toLocaleString()}`}
-                              </p>
+                      {(showPayment || showCertificate) && (
+                        <div
+                          className={`grid grid-cols-1 ${
+                            showPayment && showCertificate ? 'md:grid-cols-2' : ''
+                          } gap-3 text-xs`}
+                        >
+                          {/* Payment Receipt Card */}
+                          {showPayment && (
+                            <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <CreditCard className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800">Fee &amp; Receipt Status</p>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    {!item.payment.feeRequired
+                                      ? 'Free Event · No fee required'
+                                      : item.payment.status === 'Paid'
+                                        ? `Paid ${item.payment.currency} ${item.payment.amountPaid.toLocaleString()}${
+                                            item.payment.paymentReference
+                                              ? ` · Ref ${item.payment.paymentReference}`
+                                              : ''
+                                          }`
+                                        : item.payment.status === 'Refunded'
+                                          ? `Refunded ${item.payment.currency} ${(
+                                              item.payment.refundAmount || item.payment.amountPaid
+                                            ).toLocaleString()}`
+                                          : `Unpaid · Due ${item.payment.currency} ${item.payment.requiredAmount.toLocaleString()}`}
+                                  </p>
+                                </div>
+                              </div>
+                              {item.payment.feeRequired && (
+                                <span
+                                  className={`font-bold shrink-0 ${
+                                    item.payment.status === 'Paid'
+                                      ? 'text-emerald-700'
+                                      : item.payment.status === 'Refunded'
+                                        ? 'text-sky-700'
+                                        : 'text-amber-700'
+                                  }`}
+                                >
+                                  {item.payment.status}
+                                </span>
+                              )}
                             </div>
-                          </div>
-                          {item.payment.feeRequired && (
-                            <span
-                              className={`font-bold shrink-0 ${
-                                item.payment.status === 'Paid'
-                                  ? 'text-emerald-700'
-                                  : item.payment.status === 'Refunded'
-                                    ? 'text-sky-700'
-                                    : 'text-amber-700'
-                              }`}
-                            >
-                              {item.payment.status}
-                            </span>
                           )}
-                        </div>
 
-                        {/* Certificate Eligibility Status Card */}
-                        <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-2 min-w-0">
-                            {item.certificate.canDownload ? (
-                              <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                            ) : (
-                              <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                            )}
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-800">Official Certificate</p>
-                              <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                                {item.certificate.canDownload
-                                  ? 'Verified & eligible — ready for instant PDF or PNG download.'
-                                  : item.certificate.blockedReason || 'Not yet available.'}
-                              </p>
+                          {/* Certificate Eligibility Status Card */}
+                          {showCertificate && (
+                            <div className="rounded-xl border border-slate-200/80 p-3 flex items-start justify-between gap-2">
+                              <div className="flex items-start gap-2 min-w-0">
+                                {item.certificate.canDownload ? (
+                                  <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                ) : (
+                                  <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800">Official Certificate</p>
+                                  <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                    {item.certificate.canDownload
+                                      ? 'Verified & eligible — ready for instant PDF or PNG download.'
+                                      : item.certificate.blockedReason || 'Not yet available.'}
+                                  </p>
+                                </div>
+                              </div>
+                              {item.certificate.canDownload && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingCertId === `${item.recordId}:png`}
+                                  onClick={() => void handleDownloadCertificate(item, 'png')}
+                                  className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline whitespace-nowrap shrink-0"
+                                >
+                                  PNG
+                                </button>
+                              )}
                             </div>
-                          </div>
-                          {item.certificate.canDownload && (
-                            <button
-                              type="button"
-                              disabled={downloadingCertId === `${item.recordId}:png`}
-                              onClick={() => void handleDownloadCertificate(item, 'png')}
-                              className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline whitespace-nowrap shrink-0"
-                            >
-                              PNG
-                            </button>
                           )}
                         </div>
-                      </div>
+                      )}
                     </article>
                   );
                 })}
@@ -692,6 +1003,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           role="dialog"
           aria-modal="true"
           aria-label="Student QR Entry Pass"
+          data-testid="student-qr-pass-modal"
           className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setQrModalItem(null)}
         >

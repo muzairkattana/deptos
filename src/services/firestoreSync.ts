@@ -46,6 +46,17 @@ import {
 } from '../utils/universityAdmin';
 import { getRecordVerificationCode } from '../utils/deptLogic';
 import {
+  buildCloudEntryFromPortalItem,
+  hydratePortalItemFromCloudEntry,
+  type StudentPortalCloudEntry,
+} from '../utils/studentPortalCache';
+import {
+  findStudentRegistrations,
+  normalizeLookupToken,
+  validateStudentLookupQuery,
+  type StudentPortalRegistrationItem,
+} from '../utils/studentPortalEngine';
+import {
   computeStaffAccessDocId,
   isValidStaffRole,
   normalizeStaffUsername,
@@ -99,6 +110,9 @@ import {
   sanitizeCertificateConfigForCloud,
 } from '../utils/certificatePersistence';
 import { upsertImmutableCreatedAtDoc } from '../utils/firestoreWriteQueue';
+import { DEFAULT_SETTINGS } from '../data/seedData';
+
+export const STUDENT_INDEX_DOC_PREFIX = 'stuidx_';
 
 export interface CloudChatThreadDoc {
   id: string;
@@ -412,7 +426,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
   if (
     safeFormId.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
     safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
-    safeFormId.startsWith(DEPT_ACCESS_DOC_PREFIX)
+    safeFormId.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
+    safeFormId.startsWith(STUDENT_INDEX_DOC_PREFIX)
   ) {
     return null;
   }
@@ -423,7 +438,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
     if (
       d.category === '__staff_access__' ||
       d.category === '__staff_portal__' ||
-      d.category === '__dept_access__'
+      d.category === '__dept_access__' ||
+      d.category === '__student_index__'
     ) {
       return null;
     }
@@ -624,7 +640,8 @@ export function subscribeToLivePublicForms(
           if (
             docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
             docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
-            docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX)
+            docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
+            docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX)
           ) {
             return false;
           }
@@ -632,7 +649,8 @@ export function subscribeToLivePublicForms(
           return (
             cat !== '__staff_access__' &&
             cat !== '__staff_portal__' &&
-            cat !== '__dept_access__'
+            cat !== '__dept_access__' &&
+            cat !== '__student_index__'
           );
         })
         .map((docSnap) => {
@@ -1558,6 +1576,23 @@ export async function syncWorkspaceToFirestore(
       await saveNoteToFirestore(n, uid);
       notesSynced++;
     }
+  }
+
+  // Non-blocking: publish privacy-safe student self-service lookup index so students on any device can check status
+  if (records.length > 0 && forms.length > 0) {
+    const syncSettings: DeptSettings = extras?.settings || {
+      ...DEFAULT_SETTINGS,
+      ...fallbackBranding,
+    };
+    void syncStudentPortalIndexToFirestore({
+      records: records.slice(0, 150),
+      forms: forms.slice(0, 50),
+      settings: syncSettings,
+      workspaceId,
+      portalLabel:
+        syncSettings.departmentName || fallbackBranding.departmentName || syncSettings.universityName,
+      ownerId: uid,
+    }).catch(() => {});
   }
 
   return { formsSynced, recordsSynced, contactsSynced, notesSynced };
@@ -3023,6 +3058,217 @@ export async function checkDepartmentSessionViaFirestore(
     return { active: true, reason: 'unreachable' };
   }
 }
+
+async function sha256HexClient(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Deterministic hashed lookup doc ID for a student's exact Email, Registration No, or Verification Code.
+ * Prevents enumeration of other students while allowing cross-device public Student Portal lookup.
+ */
+export async function computeStudentLookupDocId(rawToken: string): Promise<string | null> {
+  const check = validateStudentLookupQuery(rawToken);
+  if (!check.valid) return null;
+  const canonical =
+    check.kind === 'email'
+      ? `email:${rawToken.trim().toLowerCase()}`
+      : `token:${normalizeLookupToken(rawToken)}`;
+  const hash = await sha256HexClient(canonical);
+  return `${STUDENT_INDEX_DOC_PREFIX}${hash.slice(0, 36)}`;
+}
+
+/**
+ * Publishes privacy-safe Student Portal lookup docs (/publicForms/stuidx_<hash>) for the provided
+ * records so real students on ANY phone/device can look up their own registrations, QR passes,
+ * multi-session attendance, fee receipts, and downloadable certificates without logging in as Admin.
+ */
+export async function syncStudentPortalIndexToFirestore(params: {
+  records: FormRecord[];
+  forms: DeptForm[];
+  settings: DeptSettings;
+  workspaceId: string;
+  portalLabel: string;
+  ownerId: string;
+}): Promise<number> {
+  if (!isFirestoreConfigured || !db || !params.records.length || !params.forms.length) return 0;
+  const safeOwnerId = sanitizeFirestoreId(params.ownerId, 'university_admin');
+  const safeWsId = sanitizeFirestoreId(params.workspaceId, 'ws-primary');
+
+  // Group privacy-safe cloud entries by canonical exact lookup key (email, regNo, verificationCode)
+  const buckets = new Map<string, { rawToken: string; entries: Map<string, StudentPortalCloudEntry> }>();
+  const source = [
+    {
+      workspaceId: safeWsId,
+      portalLabel: params.portalLabel || params.settings.departmentName || params.settings.universityName,
+      settings: params.settings,
+      forms: params.forms,
+      records: params.records,
+    },
+  ];
+
+  const addEntryForToken = (canonicalKey: string, rawToken: string, entry: StudentPortalCloudEntry) => {
+    const clean = rawToken.trim();
+    if (!clean) return;
+    let bucket = buckets.get(canonicalKey);
+    if (!bucket) {
+      bucket = { rawToken: clean, entries: new Map() };
+      buckets.set(canonicalKey, bucket);
+    }
+    bucket.entries.set(`${entry.formId}:${entry.recordId}`, entry);
+  };
+
+  for (const rec of params.records) {
+    const form = params.forms.find((f) => f.id === rec.formId);
+    if (!form) continue;
+    const candidateTokens = [
+      rec.data.email || rec.data.Email || '',
+      rec.data.regNo || rec.data.reg_no || rec.data.rollNo || rec.data.RollNo || '',
+      rec.verificationCode || getRecordVerificationCode(rec, params.settings.refPrefix),
+    ]
+      .map((t) => String(t || '').trim())
+      .filter((t) => validateStudentLookupQuery(t).valid);
+
+    if (candidateTokens.length === 0) continue;
+    const matched = findStudentRegistrations({
+      query: candidateTokens[0],
+      sources: source,
+    }).find((m) => m.recordId === rec.id && m.formId === rec.formId);
+    if (!matched) continue;
+
+    const entry = buildCloudEntryFromPortalItem(matched);
+    for (const tok of candidateTokens) {
+      const check = validateStudentLookupQuery(tok);
+      const canonical =
+        check.kind === 'email' ? `email:${tok.toLowerCase()}` : `token:${normalizeLookupToken(tok)}`;
+      addEntryForToken(canonical, tok, entry);
+    }
+  }
+
+  let written = 0;
+  const entriesList = Array.from(buckets.values()).slice(0, 120);
+  for (const { rawToken, entries: entryMap } of entriesList) {
+    try {
+      const docId = await computeStudentLookupDocId(rawToken);
+      if (!docId) continue;
+      const ref = doc(db, 'publicForms', docId);
+      const snap = await getDoc(ref);
+
+      // Merge with any existing entries from OTHER departments/workspaces for the same student!
+      const mergedMap = new Map<string, StudentPortalCloudEntry>();
+      if (snap.exists()) {
+        const prevBranding = snap.data()?.branding as { entriesJson?: string } | undefined;
+        if (prevBranding?.entriesJson) {
+          try {
+            const prevEntries = JSON.parse(prevBranding.entriesJson) as StudentPortalCloudEntry[];
+            if (Array.isArray(prevEntries)) {
+              for (const pe of prevEntries) {
+                if (pe?.formId && pe?.recordId) {
+                  mergedMap.set(`${pe.formId}:${pe.recordId}`, pe);
+                }
+              }
+            }
+          } catch {
+            // Ignore malformed legacy JSON
+          }
+        }
+      }
+      for (const [k, v] of entryMap.entries()) {
+        mergedMap.set(k, v);
+      }
+
+      const entriesJson = JSON.stringify(Array.from(mergedMap.values()).slice(0, 40));
+      const mutableFields = {
+        workspaceId: safeWsId,
+        title: 'Student Self-Service Index',
+        category: '__student_index__',
+        status: 'Draft' as const,
+        fields: [],
+        branding: {
+          __kind: 'student_portal_index_v1',
+          entriesJson,
+          updatedAt: new Date().toISOString(),
+        },
+        updatedAt: serverTimestamp(),
+      };
+
+      if (snap.exists()) {
+        await updateDoc(ref, mutableFields);
+      } else {
+        await setDoc(ref, {
+          formId: docId,
+          ownerId: safeOwnerId,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      }
+      written += 1;
+    } catch {
+      // Non-blocking best-effort sync per student token
+    }
+  }
+  return written;
+}
+
+/**
+ * Publicly fetches a single student's privacy-safe registrations from Firestore cloud
+ * by exact Email, Registration No, or Verification Code (works on any student phone without login).
+ */
+export async function fetchStudentPortalRecordsFromFirestore(
+  rawQuery: string,
+  origin?: string
+): Promise<StudentPortalRegistrationItem[]> {
+  if (!isFirestoreConfigured || !db) return [];
+  const docId = await computeStudentLookupDocId(rawQuery);
+  if (!docId) return [];
+
+  try {
+    const snap = await getDoc(doc(db, 'publicForms', docId));
+    if (!snap.exists()) return [];
+    const d = snap.data();
+    if (d?.category !== '__student_index__') return [];
+    const branding = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as {
+      entriesJson?: string;
+    };
+    if (!branding.entriesJson) return [];
+    const parsed = JSON.parse(branding.entriesJson) as StudentPortalCloudEntry[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return [];
+
+    // Hydrate each matched entry with its live publicForm (so certificate templates & multi-session configs are live!)
+    const uniqueFormIds = Array.from(new Set(parsed.map((e) => e.formId).filter(Boolean)));
+    const formLookup = new Map<
+      string,
+      { form: DeptForm; branding: PublicBrandingSnapshot } | null
+    >();
+    await Promise.all(
+      uniqueFormIds.map(async (fId) => {
+        try {
+          const res = await fetchPublicFormFromFirestore(fId);
+          formLookup.set(fId, res ? { form: res.form, branding: res.branding } : null);
+        } catch {
+          formLookup.set(fId, null);
+        }
+      })
+    );
+
+    return parsed.map((entry) => {
+      const live = formLookup.get(entry.formId);
+      return hydratePortalItemFromCloudEntry({
+        entry,
+        liveForm: live?.form || null,
+        liveBranding: live?.branding || null,
+        origin,
+      });
+    });
+  } catch {
+    return [];
+  }
+}
+
 
 
 

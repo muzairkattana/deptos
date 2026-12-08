@@ -3460,14 +3460,46 @@ export default function App() {
     setStudentPortalOpen(true);
   }, [refreshCrossWorkspaceSnapshots]);
 
+  const lastStudentIndexSigRef = useRef<string>('');
+  useEffect(() => {
+    if (booting || !isFirestoreConfigured || !firebaseUser) return;
+    if (records.length === 0 || forms.length === 0) return;
+    const wsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    const sig = `${wsId}:${forms.length}:${records.length}:${records
+      .slice(0, 60)
+      .map((r) => `${r.id}:${r.status}:${r.verificationCode || ''}:${r.payment?.status || ''}:${r.data?.__attendanceStatus || ''}:${r.data?.__attendanceSessions || ''}`)
+      .join('|')}`;
+    if (lastStudentIndexSigRef.current === sig) return;
+    const timer = window.setTimeout(() => {
+      lastStudentIndexSigRef.current = sig;
+      void syncStudentPortalIndexToFirestore({
+        records: records.slice(0, 150),
+        forms: forms.slice(0, 50),
+        settings: settingsRef.current,
+        workspaceId: wsId,
+        portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
+        ownerId: firebaseUser.uid,
+      }).catch(() => {});
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [booting, firebaseUser, session?.workspaceId, forms, records]);
+
   const handleCloseStudentPortal = useCallback(() => {
     setStudentPortalOpen(false);
     try {
       const url = new URL(window.location.href);
-      if (url.searchParams.has('portal') || url.searchParams.has('student-portal') || url.searchParams.has('q')) {
+      if (
+        url.searchParams.has('portal') ||
+        url.searchParams.has('student-portal') ||
+        url.searchParams.has('student') ||
+        url.searchParams.has('q') ||
+        url.searchParams.has('reg')
+      ) {
         url.searchParams.delete('portal');
         url.searchParams.delete('student-portal');
+        url.searchParams.delete('student');
         url.searchParams.delete('q');
+        url.searchParams.delete('reg');
         window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
       }
     } catch {
@@ -5680,6 +5712,7 @@ export default function App() {
             universityLogoUrl={portalUniLogo}
             appShortName={portalShortName}
             sources={studentPortalSources}
+            isLoadingSources={loadingCrossWorkspaces}
             initialQuery={studentPortalInitialQuery}
             onExitToLogin={handleCloseStudentPortal}
             onToast={showToast}

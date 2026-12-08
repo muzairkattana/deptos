@@ -13,6 +13,16 @@ import {
   validateSeminarAccessPin,
   validateSeminarRosterMatch,
 } from './seminarCertificateClaim.ts';
+import { DEFAULT_SETTINGS } from '../data/seedData.ts';
+import {
+  findStudentRegistrations,
+  validateStudentLookupQuery,
+  type StudentPortalWorkspaceSource,
+} from './studentPortalEngine.ts';
+import {
+  buildCloudEntryFromPortalItem,
+  type StudentPortalCloudEntry,
+} from './studentPortalCache.ts';
 
 export interface StoredPublicFormEntry {
   workspaceId: string;
@@ -348,5 +358,86 @@ export class SharedFormStore {
       form: formEntry.form,
       branding: formEntry.branding,
     };
+  }
+
+  /**
+   * Privacy-safe exact-match lookup for Student Self-Service Portal.
+   * Requires exact Email, Registration/Roll/CMS ID, or Verification Code (no directory listing),
+   * and strips CNIC fields, base64 blobs, and internal admin notes.
+   */
+  lookupStudentRegistrations(
+    rawQuery: string,
+    origin?: string
+  ): Array<{
+    entry: StudentPortalCloudEntry;
+    form: DeptForm;
+    branding: PublicBrandingSnapshot;
+  }> {
+    const check = validateStudentLookupQuery(rawQuery);
+    if (!check.valid) return [];
+
+    const formsByWs = new Map<string, DeptForm[]>();
+    const brandingByWs = new Map<string, PublicBrandingSnapshot>();
+    const formEntryById = new Map<string, StoredPublicFormEntry>();
+
+    for (const fEntry of Object.values(this.state.forms)) {
+      if (!fEntry?.form?.id) continue;
+      formEntryById.set(fEntry.form.id, fEntry);
+      const list = formsByWs.get(fEntry.workspaceId) || [];
+      list.push(fEntry.form);
+      formsByWs.set(fEntry.workspaceId, list);
+      if (!brandingByWs.has(fEntry.workspaceId)) {
+        brandingByWs.set(fEntry.workspaceId, fEntry.branding);
+      }
+    }
+
+    const recordsByWs = new Map<string, FormRecord[]>();
+    for (const sub of this.state.submissions) {
+      if (!sub?.record?.id) continue;
+      const list = recordsByWs.get(sub.workspaceId) || [];
+      list.push(sub.record);
+      recordsByWs.set(sub.workspaceId, list);
+    }
+
+    const sources: StudentPortalWorkspaceSource[] = Array.from(
+      new Set([...formsByWs.keys(), ...recordsByWs.keys()])
+    ).map((wsId) => {
+      const b = brandingByWs.get(wsId);
+      const wsSettings = {
+        ...DEFAULT_SETTINGS,
+        ...(b || {}),
+      };
+      return {
+        workspaceId: wsId,
+        portalLabel: wsSettings.departmentName || wsSettings.universityName || 'University Portal',
+        settings: wsSettings,
+        forms: formsByWs.get(wsId) || [],
+        records: recordsByWs.get(wsId) || [],
+      };
+    });
+
+    const matched = findStudentRegistrations({
+      query: rawQuery,
+      sources,
+      origin,
+    });
+
+    return matched.slice(0, 40).map((item) => {
+      const storedForm = formEntryById.get(item.formId);
+      return {
+        entry: buildCloudEntryFromPortalItem(item),
+        form: storedForm?.form || item.form,
+        branding: storedForm?.branding || {
+          universityName: item.settings.universityName,
+          departmentName: item.settings.departmentName,
+          tagline: item.settings.tagline,
+          address: item.settings.address,
+          logoDataUrl: '',
+          universityLogoDataUrl: '',
+          refPrefix: item.settings.refPrefix,
+          accentColor: item.settings.accentColor,
+        },
+      };
+    });
   }
 }

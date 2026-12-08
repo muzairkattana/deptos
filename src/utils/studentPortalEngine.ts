@@ -143,9 +143,84 @@ function extractSemesterForStudent(record: FormRecord, form?: DeptForm | null): 
   return (record.data.semester || record.data.Semester || '').trim();
 }
 
+const SENSITIVE_LOOKUP_KEY_RE =
+  /(?:^|[\s_-])(cnic|nic|national[\s_-]?id|b[\s_-]?form|passport|password|passcode|pin)(?:$|[\s_-])/i;
+const CNIC_VALUE_RE = /^\d{5}-?\d{7}-?\d$/;
+const CUSTOM_ID_KEY_RE =
+  /(?:^|[\s_-])(reg|registration|roll|cms|student[\s_-]?id|student[\s_-]?no|student[\s_-]?number|uni[\s_-]?id|university[\s_-]?id|seat[\s_-]?no|id[\s_-]?no|id[\s_-]?number|emp|employee[\s_-]?id)(?:$|[\s_-])/i;
+
+/**
+ * Extracts all privacy-safe exact lookup identifiers (email, reg/roll/CMS ID, verification code,
+ * and exact custom non-CNIC identifiers) for a student record so custom Form Builder fields
+ * never miss an exact Email or Registration Number lookup.
+ */
+export function extractAllStudentLookupTokens(
+  record: Pick<FormRecord, 'id' | 'formId' | 'data' | 'verificationCode' | 'lastEmailRecipient'>,
+  form?: Pick<DeptForm, 'fields'> | null,
+  refPrefix = 'ORG/2026'
+): {
+  email: string;
+  regNo: string;
+  verificationCode: string;
+  emails: string[];
+  idTokens: string[];
+} {
+  const email = extractRecordEmail(record);
+  let regNo = extractParticipantRegNo(record, form);
+  const verificationCode = getRecordVerificationCode(record, refPrefix);
+
+  const emailSet = new Set<string>();
+  const idTokenSet = new Set<string>();
+
+  if (email) emailSet.add(email.trim().toLowerCase());
+  if (regNo) idTokenSet.add(regNo.trim());
+  if (verificationCode) idTokenSet.add(verificationCode.trim());
+
+  const fieldLabelById = new Map<string, string>();
+  if (form?.fields) {
+    for (const f of form.fields) {
+      fieldLabelById.set(f.id, `${f.id} ${f.label || ''}`);
+    }
+  }
+
+  for (const [key, rawVal] of Object.entries(record.data || {})) {
+    if (key.startsWith('__')) continue;
+    const sig = fieldLabelById.get(key) || key;
+    if (SENSITIVE_LOOKUP_KEY_RE.test(sig)) continue;
+    const val = String(rawVal ?? '').trim();
+    if (!val || val.startsWith('data:') || CNIC_VALUE_RE.test(val)) continue;
+
+    if (EMAIL_LOOKUP_REGEX.test(val)) {
+      emailSet.add(val.toLowerCase());
+      continue;
+    }
+
+    const compact = normalizeLookupToken(val);
+    if (compact.length >= 4 && compact.length <= 48) {
+      // Custom Registration / Roll / CMS / Student ID field fallback
+      if (!regNo && CUSTOM_ID_KEY_RE.test(sig)) {
+        regNo = val;
+      }
+      // Include exact identifier-like values (contains at least one digit or explicit ID key)
+      // so arbitrary custom ID field names match exact queries without matching plain words like "Computer Science"
+      if (CUSTOM_ID_KEY_RE.test(sig) || /\d/.test(compact)) {
+        idTokenSet.add(val);
+      }
+    }
+  }
+
+  return {
+    email: email || Array.from(emailSet)[0] || '',
+    regNo,
+    verificationCode,
+    emails: Array.from(emailSet),
+    idTokens: Array.from(idTokenSet),
+  };
+}
+
 /**
  * Privacy-filtered student lookup: returns ONLY records whose exact Registration No,
- * exact Email, or exact Verification Code matches the student's query.
+ * exact Email, exact Verification Code, or exact custom student ID matches the query.
  * Strips CNIC fields and internal admin notes from projected summary fields.
  */
 export function findStudentRegistrations(params: {
@@ -162,35 +237,52 @@ export function findStudentRegistrations(params: {
   const origin =
     params.origin || (typeof window !== 'undefined' ? window.location.origin : 'https://deptos.app');
 
+  // Build a global cross-workspace form map so records stored in one workspace snapshot
+  // are never skipped if their parent form lives in another department/workspace snapshot.
+  const globalFormMap = new Map<string, DeptForm>();
+  for (const src of params.sources) {
+    for (const f of src.forms) {
+      if (f?.id && !globalFormMap.has(f.id)) {
+        globalFormMap.set(f.id, f);
+      }
+    }
+  }
+
   const results: StudentPortalRegistrationItem[] = [];
   const seenKeys = new Set<string>();
 
   for (const src of params.sources) {
-    const formMap = new Map(src.forms.map((f) => [f.id, f]));
+    const localFormMap = new Map(src.forms.map((f) => [f.id, f]));
     const refPrefix = src.settings.refPrefix || 'ORG/2026';
 
     for (const rec of src.records) {
-      const form = formMap.get(rec.formId);
-      if (!form) continue;
+      const form: DeptForm = localFormMap.get(rec.formId) ||
+        globalFormMap.get(rec.formId) || {
+          id: rec.formId,
+          workspaceId: src.workspaceId,
+          title: 'Registered Event',
+          category: 'Event',
+          description: '',
+          venue: src.settings.departmentName || 'Campus Venue',
+          deadline: '',
+          status: 'Active',
+          createdAt: rec.submittedAt,
+          announcements: { formal: '', friendly: '', urgent: '' },
+          fields: [],
+        };
 
-      const regNo = extractParticipantRegNo(rec, form);
-      const email = extractRecordEmail(rec);
-      const verificationCode = getRecordVerificationCode(rec, refPrefix);
+      const extracted = extractAllStudentLookupTokens(rec, form, refPrefix);
+      const { regNo, email, verificationCode } = extracted;
 
       const matchesEmail =
-        check.kind === 'email' && Boolean(email) && email.trim().toLowerCase() === normalizedEmailQuery;
-      const matchesReg =
+        check.kind === 'email' && extracted.emails.includes(normalizedEmailQuery);
+      const matchesToken =
         check.kind === 'reg_or_code' &&
-        Boolean(regNo) &&
-        normalizeLookupToken(regNo) === normalizedTokenQuery;
-      const matchesCode =
-        check.kind === 'reg_or_code' &&
-        Boolean(verificationCode) &&
-        normalizeLookupToken(verificationCode) === normalizedTokenQuery;
+        extracted.idTokens.some((tok) => normalizeLookupToken(tok) === normalizedTokenQuery);
 
-      if (!matchesEmail && !matchesReg && !matchesCode) continue;
+      if (!matchesEmail && !matchesToken) continue;
 
-      const dedupeKey = `${src.workspaceId}:${form.id}:${rec.id}`;
+      const dedupeKey = `${form.id}:${rec.id}`;
       if (seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);
 

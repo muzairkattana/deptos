@@ -166,3 +166,79 @@ test('findStudentRegistrations matches strictly exact student, strips admin note
   assert.equal(summary!.overallAttendancePct, 100);
   assert.equal(summary!.feesPaidCount, 1);
 });
+
+test('findStudentRegistrations matches custom Form Builder field IDs and cross-workspace forms while blocking CNIC lookups', () => {
+  const customForm: DeptForm = {
+    id: 'form-custom-welcome',
+    title: 'Welcome Seminar Registration',
+    description: 'Annual welcome event',
+    category: 'Seminar',
+    status: 'Active',
+    deadline: '2026-12-30',
+    venue: 'CS Hall',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    fields: [
+      { id: 'f_101', label: 'Participant Name', type: 'text', required: true },
+      { id: 'f_102', label: 'CMS / University ID', type: 'text', required: true },
+      { id: 'f_103', label: 'Personal Email Address', type: 'email', required: true },
+      { id: 'f_104', label: 'CNIC Number', type: 'text', required: false },
+    ],
+    announcements: { formal: '', friendly: '', urgent: '' },
+  };
+
+  const customRec: FormRecord = {
+    id: 'rec-uzair-1',
+    formId: 'form-custom-welcome',
+    submittedAt: '2026-12-05T10:00:00.000Z',
+    status: 'Verified',
+    syncState: 'Synced',
+    data: {
+      f_101: 'Uzair Khan',
+      f_102: '23MDBCS-468',
+      f_103: 'kmuzairkhan123@gmail.com',
+      f_104: '16101-9876543-1',
+    },
+  };
+
+  // Deliberately put the form in workspace A and the record in workspace B to test cross-workspace form resolution!
+  const sources = [
+    {
+      workspaceId: 'ws-central',
+      portalLabel: 'University Central',
+      settings: SETTINGS,
+      forms: [customForm],
+      records: [],
+    },
+    {
+      workspaceId: 'ws-cs',
+      portalLabel: 'Department of Computer Science',
+      settings: SETTINGS,
+      forms: [],
+      records: [customRec],
+    },
+  ];
+
+  const byEmail = findStudentRegistrations({
+    query: 'kmuzairkhan123@gmail.com',
+    sources,
+  });
+  assert.equal(byEmail.length, 1);
+  assert.equal(byEmail[0].formTitle, 'Welcome Seminar Registration');
+  assert.equal(byEmail[0].studentName, 'Uzair Khan');
+  assert.equal(byEmail[0].regNo, '23MDBCS-468');
+
+  const byRegNo = findStudentRegistrations({
+    query: '23mdbcs468',
+    sources,
+  });
+  assert.equal(byRegNo.length, 1);
+  assert.equal(byRegNo[0].email, 'kmuzairkhan123@gmail.com');
+
+  // Searching by CNIC must NEVER match (privacy protection)
+  const byCnic = findStudentRegistrations({
+    query: '16101-9876543-1',
+    sources,
+  });
+  assert.equal(byCnic.length, 0);
+});
+

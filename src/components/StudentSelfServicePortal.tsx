@@ -23,7 +23,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { DeptSettings } from '../types';
+import type { DeptForm, DeptSettings } from '../types';
 import {
   computeStudentPortalSummary,
   findStudentRegistrations,
@@ -38,8 +38,10 @@ import {
   mergeStudentPortalItems,
   readStudentPortalCache,
   saveStudentPortalCache,
+  type StudentPortalCloudEntry,
 } from '../utils/studentPortalCache';
 import { fetchStudentPortalRecordsFromFirestore } from '../services/firestoreSync';
+import type { PublicBrandingSnapshot } from '../utils/formSync';
 import { isFirestoreConfigured } from '../firebase';
 import { formatSessionWindow } from '../utils/attendanceSessions';
 import {
@@ -55,6 +57,7 @@ interface StudentSelfServicePortalProps {
   universityLogoUrl?: string;
   appShortName: string;
   sources: StudentPortalWorkspaceSource[];
+  isLoadingSources?: boolean;
   initialQuery?: string;
   onExitToLogin?: () => void;
   onToast?: (message: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
@@ -67,6 +70,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   universityLogoUrl,
   appShortName,
   sources,
+  isLoadingSources = false,
   initialQuery = '',
   onExitToLogin,
   onToast,
@@ -124,10 +128,11 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       .map((entry) => hydratePortalItemFromCloudEntry({ entry, origin }));
   }, [submittedQuery, cachedSession]);
 
-  // Layer 3: Live Firestore cloud lookup (/publicForms/stuidx_<sha256>) so ANY student phone works without login
+  // Layers 3 & 4: Parallel Live Firestore Cloud Lookup (public stuidx_ + authenticated fallback)
+  // AND Privacy-Safe Server API Lookup (/api/student-portal/lookup) so ANY phone/device works online!
   useEffect(() => {
     const q = submittedQuery.trim();
-    if (!q || !isFirestoreConfigured || isOffline) {
+    if (!q || isOffline) {
       setCloudItems([]);
       setCloudLoading(false);
       setCloudCheckedQuery(q);
@@ -135,20 +140,58 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     }
 
     let active = true;
+    const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     setCloudLoading(true);
     setCloudItems([]);
 
-    const timeoutPromise = new Promise<StudentPortalRegistrationItem[]>((resolve) =>
-      window.setTimeout(() => resolve([]), 5000)
-    );
+    const origin = window.location.origin;
 
-    Promise.race([
-      fetchStudentPortalRecordsFromFirestore(q, window.location.origin),
-      timeoutPromise,
-    ])
-      .then((items) => {
+    const firestorePromise: Promise<StudentPortalRegistrationItem[]> = isFirestoreConfigured
+      ? Promise.race([
+          fetchStudentPortalRecordsFromFirestore(q, origin).catch(() => []),
+          new Promise<StudentPortalRegistrationItem[]>((resolve) =>
+            window.setTimeout(() => resolve([]), 6000)
+          ),
+        ])
+      : Promise.resolve([]);
+
+    const serverPromise: Promise<StudentPortalRegistrationItem[]> = (async () => {
+      try {
+        const timer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 4000) : null;
+        const res = await fetch(
+          `/api/student-portal/lookup?q=${encodeURIComponent(q)}`,
+          abortCtrl ? { signal: abortCtrl.signal } : undefined
+        );
+        if (timer) window.clearTimeout(timer);
+        if (!res.ok) return [];
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          results?: Array<{
+            entry: StudentPortalCloudEntry;
+            form?: DeptForm;
+            branding?: Partial<PublicBrandingSnapshot>;
+          }>;
+        };
+        if (!Array.isArray(payload.results)) return [];
+        return payload.results
+          .filter((r) => r && r.entry && r.entry.recordId && r.entry.formId)
+          .map((r) =>
+            hydratePortalItemFromCloudEntry({
+              entry: r.entry,
+              liveForm: r.form || null,
+              liveBranding: r.branding || null,
+              origin,
+            })
+          );
+      } catch {
+        return [];
+      }
+    })();
+
+    Promise.all([firestorePromise, serverPromise])
+      .then(([fsItems, apiItems]) => {
         if (!active) return;
-        setCloudItems(items);
+        setCloudItems(mergeStudentPortalItems(apiItems, fsItems));
         setCloudCheckedQuery(q);
       })
       .catch(() => {
@@ -162,6 +205,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
 
     return () => {
       active = false;
+      abortCtrl?.abort();
     };
   }, [submittedQuery, isOffline]);
 
@@ -172,9 +216,13 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   }, [submittedQuery, offlineCachedItems, cloudItems, localMatchedItems]);
 
   // Persist matched results locally so student can reopen QR Passes & status offline at the event gate
+  const [hasSavedOfflinePass, setHasSavedOfflinePass] = useState<boolean>(
+    Boolean(initialCache && initialCache.entries.length > 0)
+  );
   useEffect(() => {
     if (!submittedQuery || matchedItems.length === 0) return;
     saveStudentPortalCache(submittedQuery, matchedItems);
+    setHasSavedOfflinePass(true);
   }, [submittedQuery, matchedItems]);
 
   const summary = useMemo(() => computeStudentPortalSummary(matchedItems), [matchedItems]);
@@ -235,6 +283,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
 
   const handleClearOfflineCache = () => {
     clearStudentPortalCache();
+    setHasSavedOfflinePass(false);
     setCacheVersion((v) => v + 1);
     setQueryInput('');
     setSubmittedQuery('');
@@ -310,7 +359,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   const waitingForFirstCloudLookup =
     Boolean(submittedQuery) &&
     matchedItems.length === 0 &&
-    (cloudLoading || (isFirestoreConfigured && !isOffline && cloudCheckedQuery !== submittedQuery));
+    (isLoadingSources || cloudLoading || (!isOffline && cloudCheckedQuery !== submittedQuery));
 
   const feeCount = useMemo(
     () => matchedItems.filter((i) => i.payment.feeRequired).length,
@@ -562,7 +611,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                   </p>
                 </div>
 
-                {cachedSession && cachedSession.entries.length > 0 && (
+                {hasSavedOfflinePass && (
                   <button
                     type="button"
                     data-testid="student-portal-clear-cache-btn"

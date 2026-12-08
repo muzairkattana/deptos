@@ -53,7 +53,39 @@ import brevoActionHandler from './api/brevo/[action].ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolveServerPort(): number {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port' || arg === '-p') {
+      const next = Number(args[i + 1]);
+      if (Number.isFinite(next) && next > 0) return next;
+    } else if (arg.startsWith('--port=')) {
+      const next = Number(arg.slice('--port='.length));
+      if (Number.isFinite(next) && next > 0) return next;
+    }
+  }
+  // In development inside container proxies (e.g. Cloud Run / AI Studio),
+  // process.env.PORT is often 8080 (already bound by nginx), while the app
+  // dev server must listen on port 3000 unless explicitly overridden via --port.
+  if (process.env.NODE_ENV !== 'production') {
+    return 3000;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+function resolveServerHost(): string {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--host' && args[i + 1]) return args[i + 1];
+    if (arg.startsWith('--host=')) return arg.slice('--host='.length) || '0.0.0.0';
+  }
+  return '0.0.0.0';
+}
+
+const PORT = resolveServerPort();
+const HOST = resolveServerHost();
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
@@ -2113,6 +2145,35 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     res.json({ ok: true, ...verified });
   });
 
+  // Privacy-safe exact-match student registration lookup for One-Tap Student Hub
+  const studentLookupHits = new Map<string, { count: number; resetAt: number }>();
+  app.get('/api/student-portal/lookup', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q || q.length > 160) {
+      return res.status(400).json({ ok: false, error: 'A valid Registration No, Email, or Pass ID is required.' });
+    }
+    const clientIp =
+      String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+        .split(',')[0]
+        .trim() || 'unknown';
+    const now = Date.now();
+    const bucket = studentLookupHits.get(clientIp);
+    if (bucket && now < bucket.resetAt) {
+      if (bucket.count >= 60) {
+        return res.status(429).json({ ok: false, error: 'Too many lookups. Please wait a minute and try again.' });
+      }
+      bucket.count += 1;
+    } else {
+      studentLookupHits.set(clientIp, { count: 1, resetAt: now + 60_000 });
+    }
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
+    const origin = `${proto}://${host}`;
+    const results = sharedFormStore.lookupStudentRegistrations(q, origin);
+    return res.json({ ok: true, results });
+  });
+
   // 10. Secure Google Form Public Schema Scraper & Google Sheet Responses Scraper
   const isAllowedGoogleScrapeRedirect = (targetUrl: string, allowGoogleUserContent = false): boolean => {
     try {
@@ -2289,7 +2350,10 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2445,7 +2509,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     });
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, HOST, () => {
     console.log(`DeptOS server running at http://localhost:${PORT}`);
   });
 }

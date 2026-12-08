@@ -45,7 +45,9 @@ export interface StudentPortalCachedSession {
   entries: StudentPortalCloudEntry[];
 }
 
-const SENSITIVE_FIELD_RE = /\b(cnic|nic|national[_\s-]?id|b[_\s-]?form|passport|password|passcode|pin)\b/i;
+const SENSITIVE_FIELD_RE =
+  /(?:^|[\s_-])(cnic|nic|national[\s_-]?id|b[\s_-]?form|passport|password|passcode|pin)(?:$|[\s_-])/i;
+const CNIC_VALUE_RE = /^\d{5}-?\d{7}-?\d$/;
 
 export function stripSensitiveRecordData(
   data: Record<string, string> | undefined
@@ -56,6 +58,7 @@ export function stripSensitiveRecordData(
     if (SENSITIVE_FIELD_RE.test(k)) continue;
     const cleanVal = String(v ?? '').trim();
     if (!cleanVal) continue;
+    if (CNIC_VALUE_RE.test(cleanVal)) continue;
     // Skip raw base64/data URIs in compact lookup records
     if (cleanVal.startsWith('data:')) continue;
     const maxLen = k === '__attendanceSessions' ? 4000 : 240;
@@ -234,14 +237,28 @@ export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery:
   const trimmed = String(rawQuery ?? '').trim();
   if (!trimmed) return false;
   if (trimmed.includes('@')) {
-    return Boolean(entry.email) && entry.email.trim().toLowerCase() === trimmed.toLowerCase();
+    const targetEmail = trimmed.toLowerCase();
+    if (entry.email && entry.email.trim().toLowerCase() === targetEmail) return true;
+    for (const val of Object.values(entry.safeData || {})) {
+      if (String(val || '').trim().toLowerCase() === targetEmail) return true;
+    }
+    return false;
   }
   const token = normalizeLookupToken(trimmed);
   if (token.length < 4) return false;
-  return (
+  if (
     (Boolean(entry.regNo) && normalizeLookupToken(entry.regNo) === token) ||
     (Boolean(entry.verificationCode) && normalizeLookupToken(entry.verificationCode) === token)
-  );
+  ) {
+    return true;
+  }
+  for (const [key, val] of Object.entries(entry.safeData || {})) {
+    if (key.startsWith('__') || SENSITIVE_FIELD_RE.test(key)) continue;
+    const cleanVal = String(val || '').trim();
+    if (!cleanVal || cleanVal.includes('@')) continue;
+    if (normalizeLookupToken(cleanVal) === token) return true;
+  }
+  return false;
 }
 
 /**

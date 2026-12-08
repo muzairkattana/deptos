@@ -81,7 +81,6 @@ import {
   buildVerificationBadgeAttachment,
   createBrevoCampaign,
   fetchBrevoStatus,
-  registerBrevoSender,
   sendBrevoBatchEmails,
   sendBrevoSingleEmail,
   testBrevoConnection,
@@ -173,8 +172,6 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [connectionTest, setConnectionTest] = useState<MailConnectionTestResponse | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
-  const [isRegisteringSender, setIsRegisteringSender] = useState(false);
-  const [senderVerifyNotice, setSenderVerifyNotice] = useState('');
   const [showDiagnosticsPanel, setShowDiagnosticsPanel] = useState(false);
   const [lastDispatchError, setLastDispatchError] = useState('');
   const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
@@ -478,39 +475,6 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
     setTestRecipientEmail((prev) => prev || st.defaultSenderEmail || st.accountEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
     setLoadingStatus(false);
   }, [onBrevoStatusChange, settings.departmentName]);
-
-  const handleRegisterSenderInBrevo = useCallback(
-    async (targetEmail: string) => {
-      const cleaned = targetEmail.trim().toLowerCase();
-      if (!isValidEmailAddress(cleaned)) {
-        onToast('Enter a valid email address to verify.', 'warning');
-        return;
-      }
-      setIsRegisteringSender(true);
-      setSenderVerifyNotice('');
-      try {
-        const result = await registerBrevoSender({
-          email: cleaned,
-          name: senderName.trim() || settings.departmentName || 'Department Portal',
-        });
-        if (result.ok) {
-          const msg =
-            result.message ||
-            `Verification link sent to ${cleaned}. Open that email, click Confirm, then click Refresh.`;
-          setSenderVerifyNotice(msg);
-          onToast(msg, 'success');
-          if (result.verified) {
-            void loadBrevoStatus(true);
-          }
-        } else {
-          onToast(result.error || 'Could not trigger sender verification.', 'error');
-        }
-      } finally {
-        setIsRegisteringSender(false);
-      }
-    },
-    [loadBrevoStatus, onToast, senderName, settings.departmentName]
-  );
 
   useEffect(() => {
     void loadBrevoStatus(false);
@@ -1970,64 +1934,6 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             >
               Diagnose
             </button>
-          </div>
-        )}
-
-        {!loadingStatus && brevoStatus?.connected && brevoStatus?.senderWarning && (
-          <div
-            data-testid="brevo-sender-warning"
-            className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 space-y-2.5"
-          >
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="min-w-0 space-y-1">
-                <div>
-                  <span className="font-semibold">Automatic Verified Sender Protection:</span>{' '}
-                  {brevoStatus.senderWarning}
-                </div>
-                <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                  <strong>What this means:</strong> Your mail provider requires ownership confirmation before sending directly from{' '}
-                  <span className="font-semibold">{brevoStatus.unverifiedRequestedEmail || replyToEmail}</span>. Until verified, outgoing messages are sent via{' '}
-                  <span className="font-semibold">{brevoStatus.defaultSenderEmail}</span> (which some student inboxes may filter under Gmail DMARC rules), while student replies still route to{' '}
-                  <span className="font-semibold">{brevoStatus.unverifiedRequestedEmail || replyToEmail}</span>.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pl-6">
-              {brevoStatus.unverifiedRequestedEmail && (
-                <button
-                  type="button"
-                  data-testid="verify-sender-btn"
-                  disabled={isRegisteringSender}
-                  onClick={() => void handleRegisterSenderInBrevo(brevoStatus.unverifiedRequestedEmail!)}
-                  className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
-                >
-                  {isRegisteringSender ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {isRegisteringSender
-                      ? 'Sending Verification Link…'
-                      : `Verify ${brevoStatus.unverifiedRequestedEmail} Now`}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void loadBrevoStatus(true)}
-                className="min-h-[34px] px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-[11px] font-semibold text-amber-950 inline-flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                I Clicked Confirm — Refresh
-              </button>
-            </div>
-            {senderVerifyNotice && (
-              <div className="ml-6 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 font-medium">
-                {senderVerifyNotice}
-              </div>
-            )}
           </div>
         )}
 

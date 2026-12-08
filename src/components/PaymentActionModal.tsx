@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FileImage,
   MessageSquare,
   RotateCcw,
   Sparkles,
@@ -149,6 +150,17 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const participantName = extractParticipantName(record, form);
   const participantPhone = extractRecordPhone(record, form);
   const regNo = record.data.regNo || record.id;
+
+  const proofAttachments = (record.attachments || []).filter(
+    (att) =>
+      att.kind === 'screenshot' ||
+      att.kind === 'photo' ||
+      att.dataUrl?.startsWith('data:image/') ||
+      /receipt|slip|proof|payment|fee|challan|screenshot/i.test(att.name || '')
+  );
+  const primaryImageProof = proofAttachments.find(
+    (att) => Boolean(att.dataUrl) && (att.dataUrl.startsWith('data:image/') || att.kind === 'screenshot' || att.kind === 'photo')
+  );
 
   const quickPresets = Array.from(
     new Set(
@@ -313,7 +325,7 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                 }`}
               >
                 <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-                Pay
+                Paid
               </button>
               <button
                 type="button"
@@ -326,7 +338,7 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                 }`}
               >
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                Repay
+                Refund
               </button>
               <button
                 type="button"
@@ -373,6 +385,33 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
                     </p>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Inline Payment Proof / Receipt Preview (verify slip right inside modal) */}
+            {primaryImageProof && (
+              <div
+                data-testid="modal-payment-proof-preview"
+                className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <FileImage className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                    <span className="truncate">Attached Slip: {primaryImageProof.name}</span>
+                  </span>
+                  <a
+                    href={primaryImageProof.dataUrl}
+                    download={primaryImageProof.name}
+                    className="text-[var(--brand-primary)] hover:underline shrink-0"
+                  >
+                    Download
+                  </a>
+                </div>
+                <img
+                  src={primaryImageProof.dataUrl}
+                  alt={`Payment proof uploaded by ${participantName}`}
+                  className="w-full max-h-40 object-contain rounded-lg border border-slate-200 bg-white"
+                />
               </div>
             )}
 

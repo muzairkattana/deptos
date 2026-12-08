@@ -6,13 +6,16 @@ import {
   Award,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   Edit3,
   Eye,
   FileArchive,
+  FileImage,
   ImagePlus,
   LayoutGrid,
   Mail,
+  MessageSquare,
   Plus,
   QrCode,
   RefreshCw,
@@ -44,6 +47,7 @@ import type {
 import {
   detectDuplicateRecords,
   extractParticipantName,
+  extractRecordPhone,
   filterAndSortRecords,
   isEmailFormField,
   isEmailValue,
@@ -71,6 +75,7 @@ import {
   type PaymentModalInitialMode,
 } from './PaymentActionModal';
 import {
+  buildPaymentWhatsAppNotice,
   computePaymentSummary,
   detectPaymentFromRecordData,
   formatMoney,
@@ -80,6 +85,7 @@ import {
   markRecordRefunded,
   normalizeFormPaymentConfig,
   PAYMENT_METHODS,
+  resetRecordUnpaid,
   resolveQuickPayParams,
   sanitizeAmount,
   sanitizeDecimalInput,
@@ -333,6 +339,16 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   const [bulkPaymentPanel, setBulkPaymentPanel] = useState<'pay' | 'repay' | null>(null);
   const [bulkPayMethod, setBulkPayMethod] = useState<PaymentMethod>('EasyPaisa');
   const [bulkPayAmountInput, setBulkPayAmountInput] = useState('');
+  const [quickPayMode, setQuickPayMode] = useState(false);
+  const [quickPayMethod, setQuickPayMethod] = useState<PaymentMethod>('Cash');
+
+  const refundModeActive = Boolean(
+    activeForm?.paymentConfig?.refundable === true || paymentSummary.refundedCount > 0
+  );
+  const collectionPercent =
+    paymentSummary.totalParticipants > 0
+      ? Math.round((paymentSummary.everPaidCount / paymentSummary.totalParticipants) * 100)
+      : 0;
 
   const visibleRecords = useMemo(() => {
     const base = filterAndSortRecords(formRecords, {
@@ -438,19 +454,88 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     }
   };
 
-  // 1-Tap Quick Pay (extracts amount/method/TID from student column or form fee automatically)
+  // 1-Tap Quick Pay (uses coordinator's chosen default method & form fee automatically)
   const handleQuickPayRecord = (rec: FormRecord) => {
-    const resolved = resolveQuickPayParams(rec, activeForm, suggestedFeeAmount, 'Cash');
+    const resolved = resolveQuickPayParams(rec, activeForm, suggestedFeeAmount, quickPayMethod);
     if (resolved.amountPaid <= 0 && !resolved.detected.detected) {
       setPaymentModalTarget({ recordId: rec.id, mode: 'pay' });
       return;
     }
     const next = markRecordPaid(rec.payment, {
       amountPaid: resolved.amountPaid,
-      method: resolved.method,
+      method: resolved.detected.method || quickPayMethod,
       reference: resolved.reference,
     });
     handleSaveRecordPayment(rec, next);
+  };
+
+  // 1-Tap Toggle Paid / Unpaid in Quick Pay Checklist mode
+  const handleToggleQuickPayStatus = (rec: FormRecord) => {
+    const eff = getEffectivePayment(rec);
+    if (eff.status === 'Paid') {
+      handleSaveRecordPayment(rec, resetRecordUnpaid());
+      return;
+    }
+    handleQuickPayRecord(rec);
+  };
+
+  // 1-Click Export Payment Sheet CSV
+  const handleExportPaymentsCsv = () => {
+    if (!activeForm || formRecords.length === 0) {
+      onToast('No participant records to export yet.', 'info');
+      return;
+    }
+    const esc = (v: unknown) => {
+      const s = String(v ?? '').replace(/"/g, '""');
+      return /[",\n]/.test(s) ? `"${s}"` : s;
+    };
+    const headers = [
+      'Participant Name',
+      'Reg No',
+      'Phone',
+      'Payment Status',
+      `Amount Paid (${activePaymentConfig.currency})`,
+      'Payment Method',
+      'Reference / Txn ID',
+      'Paid At',
+      ...(refundModeActive
+        ? [`Refund Amount (${activePaymentConfig.currency})`, 'Refund Method', 'Refunded At']
+        : []),
+    ];
+    const rows = visibleRecords.map((rec) => {
+      const eff = getEffectivePayment(rec);
+      const name = extractParticipantName(rec, activeForm);
+      const regNo = rec.data.regNo || rec.verificationCode || '';
+      const phone = extractRecordPhone(rec, activeForm) || '';
+      return [
+        name,
+        regNo,
+        phone,
+        eff.status === 'Refunded' ? 'Refunded' : eff.status,
+        eff.amountPaid || 0,
+        eff.paymentMethod || '',
+        eff.paymentReference || '',
+        eff.paidAt ? new Date(eff.paidAt).toLocaleString() : '',
+        ...(refundModeActive
+          ? [
+              eff.refundAmount ?? 0,
+              eff.refundMethod || '',
+              eff.refundedAt ? new Date(eff.refundedAt).toLocaleString() : '',
+            ]
+          : []),
+      ]
+        .map(esc)
+        .join(',');
+    });
+    const csv = `\uFEFF${[headers.map(esc).join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeForm.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-payments.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast(`Exported payment sheet (${visibleRecords.length} rows).`, 'success');
   };
 
   // 1-Tap Quick Repay (refunds full paid amount via original or default method immediately)
@@ -459,7 +544,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     const refundAmt = eff.amountPaid > 0 ? eff.amountPaid : suggestedFeeAmount;
     const next = markRecordRefunded(rec.payment, {
       refundAmount: refundAmt,
-      method: eff.paymentMethod || 'EasyPaisa',
+      method: eff.paymentMethod || quickPayMethod || 'EasyPaisa',
     });
     handleSaveRecordPayment(rec, next);
   };
@@ -1190,104 +1275,257 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           </div>
         )}
 
-        {/* Participant Payment & University Refund (Pay / Repay) Overview Strip */}
+        {/* Easy Payment Manager & Quick Pay Checklist Strip */}
         {activeForm && (
           <div
+            data-search-target="payment-manager"
             data-testid="records-payment-summary-strip"
-            className="rounded-2xl border border-slate-200/90 bg-slate-50/75 p-3 sm:p-3.5 space-y-2.5"
+            className="rounded-2xl border border-slate-200/90 bg-slate-50/75 p-3 sm:p-4 space-y-3"
           >
-            {/* Compact Header Row */}
+            {/* Header Row: Title, Fee, Quick Pay Checklist Toggle, Export CSV, Set Fee & Undo */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Wallet className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
-                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-xs font-bold text-slate-900">
-                    Payments &amp; Refunds
-                  </span>
-                  {suggestedFeeAmount > 0 && (
-                    <span className="text-[11px] font-mono-tabular font-semibold text-slate-600 whitespace-nowrap">
-                      {activePaymentConfig.amount > 0 ? 'Fee:' : 'Detected Fee:'}{' '}
-                      {formatMoney(suggestedFeeAmount, activePaymentConfig.currency)}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="text-xs sm:text-[13px] font-bold text-slate-900">
+                      Payment Manager
                     </span>
+                    <span className="text-[11px] font-mono-tabular font-semibold text-slate-600 whitespace-nowrap">
+                      {suggestedFeeAmount > 0
+                        ? `Fee: ${formatMoney(suggestedFeeAmount, activePaymentConfig.currency)}`
+                        : 'No fee set yet'}
+                    </span>
+                  </div>
+                  {paymentSummary.totalParticipants > 0 && (
+                    <div className="flex items-center gap-2 mt-1">
+                      <div className="w-24 sm:w-32 h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                          style={{ width: `${collectionPercent}%` }}
+                        />
+                      </div>
+                      <span className="text-[10.5px] font-mono-tabular text-slate-500 whitespace-nowrap">
+                        {paymentSummary.everPaidCount}/{paymentSummary.totalParticipants} paid ({collectionPercent}%)
+                      </span>
+                    </div>
                   )}
                 </div>
               </div>
 
-              {!readOnly && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {lastPaymentUndo && (
-                    <button
-                      type="button"
-                      data-testid="payment-undo-btn"
-                      onClick={handleUndoLastPaymentAction}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <RotateCcw className="w-3 h-3 shrink-0" />
-                      Undo
-                    </button>
-                  )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!readOnly && lastPaymentUndo && (
+                  <button
+                    type="button"
+                    data-testid="payment-undo-btn"
+                    onClick={handleUndoLastPaymentAction}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    Undo
+                  </button>
+                )}
 
-                  {onUpdateForm && (
-                    editingFeeInline ? (
-                      <div className="flex items-center gap-1.5 w-full sm:w-auto">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          value={inlineFeeInput}
-                          onChange={(e) => setInlineFeeInput(sanitizeDecimalInput(e.target.value))}
-                          placeholder={`Fee (${activePaymentConfig.currency})`}
-                          aria-label="Standard event fee amount"
-                          className="w-24 sm:w-28 min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono-tabular font-semibold text-slate-900"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextAmount = sanitizeAmount(inlineFeeInput);
-                            onUpdateForm({
-                              ...activeForm,
-                              paymentConfig: {
-                                ...activePaymentConfig,
-                                enabled: true,
-                                amount: nextAmount,
-                              },
-                            });
-                            setEditingFeeInline(false);
-                            onToast(
-                              `Updated event fee to ${formatMoney(nextAmount, activePaymentConfig.currency)}.`,
-                              'success'
-                            );
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[var(--brand-primary)] text-white text-[11px] font-semibold whitespace-nowrap"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingFeeInline(false)}
-                          className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 whitespace-nowrap"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
+                {!readOnly && formRecords.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="toggle-quick-pay-mode-btn"
+                    onClick={() => setQuickPayMode((prev) => !prev)}
+                    className={`min-h-[34px] px-3 rounded-lg border text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      quickPayMode
+                        ? 'bg-emerald-600 border-emerald-600 text-white shadow-2xs'
+                        : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                    {quickPayMode ? 'Exit Quick Pay' : 'Quick Pay Checklist'}
+                  </button>
+                )}
+
+                {formRecords.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="export-payments-csv-btn"
+                    onClick={handleExportPaymentsCsv}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3 shrink-0" />
+                    Export Sheet
+                  </button>
+                )}
+
+                {!readOnly && onUpdateForm && (
+                  <button
+                    type="button"
+                    data-testid="edit-fee-inline-btn"
+                    onClick={() => {
+                      setInlineFeeInput(
+                        suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : ''
+                      );
+                      setEditingFeeInline((prev) => !prev);
+                    }}
+                    className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      editingFeeInline
+                        ? 'bg-[var(--brand-primary)] border-[var(--brand-primary)] text-white'
+                        : 'bg-white border-slate-200 text-slate-700 hover:border-[var(--brand-primary)]'
+                    }`}
+                  >
+                    {activePaymentConfig.amount > 0 ? 'Fee Settings' : '+ Set Fee'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Easy 1-Step Fee & Refund Settings Drawer (Inline) */}
+            {!readOnly && onUpdateForm && editingFeeInline && (
+              <div
+                data-testid="inline-fee-setup-drawer"
+                className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-32">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 font-mono-tabular">
+                      {activePaymentConfig.currency}
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={inlineFeeInput}
+                      onChange={(e) => setInlineFeeInput(sanitizeDecimalInput(e.target.value))}
+                      placeholder="Amount"
+                      aria-label="Standard event fee amount"
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white pl-11 pr-2.5 text-xs font-mono-tabular font-bold text-slate-900"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[500, 1000, 1500, 2000].map((preset) => (
                       <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setInlineFeeInput(String(preset))}
+                        className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-mono-tabular font-semibold transition-colors ${
+                          sanitizeAmount(inlineFeeInput) === preset
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {preset.toLocaleString('en-US')}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="save-inline-fee-btn"
+                    onClick={() => {
+                      const nextAmount = sanitizeAmount(inlineFeeInput);
+                      onUpdateForm({
+                        ...activeForm,
+                        paymentConfig: {
+                          ...activePaymentConfig,
+                          enabled: nextAmount > 0,
+                          amount: nextAmount,
+                          refundable: activeForm.paymentConfig?.refundable === true,
+                        },
+                      });
+                      setEditingFeeInline(false);
+                      onToast(
+                        nextAmount > 0
+                          ? `Event fee set to ${formatMoney(nextAmount, activePaymentConfig.currency)}.`
+                          : 'Set event as Free (no registration fee).',
+                        'success'
+                      );
+                    }}
+                    className="min-h-[36px] px-3 rounded-lg bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    Save Fee
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingFeeInline(false)}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-600 whitespace-nowrap"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={activeForm?.paymentConfig?.refundable === true}
+                    onChange={(e) =>
+                      onUpdateForm({
+                        ...activeForm,
+                        paymentConfig: {
+                          ...activePaymentConfig,
+                          refundable: e.target.checked,
+                        },
+                      })
+                    }
+                    className="w-4 h-4 accent-sky-600"
+                  />
+                  <span>
+                    Enable Refund / Repay Mode (show Repay buttons when refunding students via university grant)
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {/* 1-Tap Default Payment Method Selector (used by every Quick Pay click) */}
+            {!readOnly && formRecords.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-0.5">
+                    1-Tap Pay Method:
+                  </span>
+                  {(['Cash', 'EasyPaisa', 'JazzCash', 'Bank Transfer'] as PaymentMethod[]).map((m) => {
+                    const active = quickPayMethod === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        data-testid={`quick-pay-method-${m.toLowerCase().replace(/\s+/g, '-')}`}
+                        onClick={() => setQuickPayMethod(m)}
+                        className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        {m === 'Bank Transfer' ? 'Bank' : m}
+                      </button>
+                    );
+                  })}
+                </div>
+                {suggestedFeeAmount === 0 && !editingFeeInline && onUpdateForm && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">Quick fee:</span>
+                    {[500, 1000, 1500].map((amt) => (
+                      <button
+                        key={amt}
                         type="button"
                         onClick={() => {
-                          setInlineFeeInput(
-                            suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : ''
-                          );
-                          setEditingFeeInline(true);
+                          onUpdateForm({
+                            ...activeForm,
+                            paymentConfig: {
+                              ...activePaymentConfig,
+                              enabled: true,
+                              amount: amt,
+                            },
+                          });
+                          onToast(`Fee set to ${formatMoney(amt, activePaymentConfig.currency)}.`, 'success');
                         }}
-                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:border-[var(--brand-primary)] text-[11px] font-semibold text-slate-700 transition-colors whitespace-nowrap"
+                        className="min-h-[28px] px-2 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-mono-tabular font-semibold"
                       >
-                        {activePaymentConfig.amount > 0 ? 'Edit Fee' : '+ Set Fee'}
+                        +{amt}
                       </button>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Auto-Detected Form Payments Banner (1-Click Confirm All!) */}
             {!readOnly && unpaidDetectedRecords.length > 0 && (
@@ -1300,10 +1538,10 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-amber-950 leading-snug">
                       {unpaidDetectedRecords.length} payment
-                      {unpaidDetectedRecords.length === 1 ? '' : 's'} auto-detected from form columns
+                      {unpaidDetectedRecords.length === 1 ? '' : 's'} auto-detected from form entries
                     </p>
                     <p className="text-[11px] text-amber-800 leading-snug">
-                      Extracted amount, method &amp; slip details — tap once to confirm without manual typing.
+                      Tap once to verify all detected slips &amp; amounts automatically.
                     </p>
                   </div>
                 </div>
@@ -1319,8 +1557,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               </div>
             )}
 
-            {/* 4 Clean Tap-to-Filter Stat Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            {/* Clean Tap-to-Filter Stat Cards (3 cards normally; 4th Refunded card only when Refund Mode is enabled) */}
+            <div className={`grid gap-2 ${refundModeActive ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-3'}`}>
               <button
                 type="button"
                 data-testid="payment-stat-unpaid"
@@ -1339,8 +1577,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 </p>
                 <p className="text-[10.5px] text-slate-500 font-mono-tabular truncate">
                   {suggestedFeeAmount > 0
-                    ? `Due ${formatMoney(paymentSummary.outstandingToCollect, paymentSummary.currency)}`
-                    : 'Not paid yet'}
+                    ? `Pending ${formatMoney(paymentSummary.outstandingToCollect, paymentSummary.currency)}`
+                    : 'Awaiting payment'}
                 </p>
               </button>
 
@@ -1355,38 +1593,40 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 }`}
               >
                 <p className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-wide text-emerald-700 truncate">
-                  Paid (To Repay)
+                  {refundModeActive ? 'Paid (To Repay)' : 'Paid'}
                 </p>
                 <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
                   {paymentSummary.paidCount}
                 </p>
                 <p className="text-[10.5px] text-emerald-700 font-mono-tabular font-semibold truncate">
-                  {formatMoney(paymentSummary.pendingRefundAmount, paymentSummary.currency)} held
+                  {formatMoney(paymentSummary.pendingRefundAmount, paymentSummary.currency)}
                 </p>
               </button>
 
-              <button
-                type="button"
-                data-testid="payment-stat-refunded"
-                onClick={() =>
-                  setPaymentFilter((prev) => (prev === 'Refunded' ? 'All' : 'Refunded'))
-                }
-                className={`rounded-xl border px-2.5 sm:px-3 py-2 text-left min-w-0 transition-all ${
-                  paymentFilter === 'Refunded'
-                    ? 'bg-sky-50 border-sky-400 ring-1 ring-sky-200'
-                    : 'bg-white border-slate-200/90 hover:border-sky-300'
-                }`}
-              >
-                <p className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-wide text-sky-700 truncate">
-                  Repaid
-                </p>
-                <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
-                  {paymentSummary.refundedCount}
-                </p>
-                <p className="text-[10.5px] text-sky-700 font-mono-tabular font-semibold truncate">
-                  {formatMoney(paymentSummary.totalRefunded, paymentSummary.currency)} sent
-                </p>
-              </button>
+              {refundModeActive && (
+                <button
+                  type="button"
+                  data-testid="payment-stat-refunded"
+                  onClick={() =>
+                    setPaymentFilter((prev) => (prev === 'Refunded' ? 'All' : 'Refunded'))
+                  }
+                  className={`rounded-xl border px-2.5 sm:px-3 py-2 text-left min-w-0 transition-all ${
+                    paymentFilter === 'Refunded'
+                      ? 'bg-sky-50 border-sky-400 ring-1 ring-sky-200'
+                      : 'bg-white border-slate-200/90 hover:border-sky-300'
+                  }`}
+                >
+                  <p className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-wide text-sky-700 truncate">
+                    Refunded
+                  </p>
+                  <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5">
+                    {paymentSummary.refundedCount}
+                  </p>
+                  <p className="text-[10.5px] text-sky-700 font-mono-tabular font-semibold truncate">
+                    {formatMoney(paymentSummary.totalRefunded, paymentSummary.currency)} sent
+                  </p>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1399,7 +1639,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                 }`}
               >
                 <p className="text-[10px] sm:text-[10.5px] font-semibold uppercase tracking-wide text-[var(--brand-text-on-soft)] truncate">
-                  Collected
+                  Total Collected
                 </p>
                 <p className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5 truncate">
                   {formatMoney(paymentSummary.totalCollected, paymentSummary.currency)}
@@ -1410,145 +1650,140 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
               </button>
             </div>
 
-            {/* Fast Bulk Pay / Bulk Repay Controls for Many Students */}
-            {!readOnly && (paymentSummary.unpaidCount > 1 || paidAwaitingRefundRecords.length > 0) && (
-              <div className="pt-1 space-y-2">
-                <div
-                  className={`grid gap-2 sm:flex sm:flex-wrap items-center ${
-                    paymentSummary.unpaidCount > 0 && paidAwaitingRefundRecords.length > 0
-                      ? 'grid-cols-2'
-                      : 'grid-cols-1'
-                  }`}
-                >
-                  {paymentSummary.unpaidCount > 0 && (
-                    <button
-                      type="button"
-                      data-testid="open-bulk-pay-btn"
-                      onClick={() => {
-                        setBulkPayAmountInput(suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : '');
-                        setBulkPayMethod('Cash');
-                        setBulkPaymentPanel((prev) => (prev === 'pay' ? null : 'pay'));
-                      }}
-                      className={`min-h-[38px] sm:min-h-[32px] px-3 rounded-xl sm:rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                        bulkPaymentPanel === 'pay'
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50'
-                      }`}
-                    >
-                      <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Bulk Pay ({paymentSummary.unpaidCount})</span>
-                    </button>
-                  )}
-
-                  {paidAwaitingRefundRecords.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="open-bulk-repay-btn"
-                      onClick={() => {
-                        setBulkPayMethod('EasyPaisa');
-                        setBulkPaymentPanel((prev) => (prev === 'repay' ? null : 'repay'));
-                      }}
-                      className={`min-h-[38px] sm:min-h-[32px] px-3 rounded-xl sm:rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                        bulkPaymentPanel === 'repay'
-                          ? 'bg-sky-600 border-sky-600 text-white'
-                          : 'bg-white border-sky-200 text-sky-800 hover:bg-sky-50'
-                      }`}
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Bulk Repay ({paidAwaitingRefundRecords.length})</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Inline 1-Step Bulk Confirm Strip (mobile-friendly, no heavy modal!) */}
-                {bulkPaymentPanel && (
-                  <div
-                    data-testid="bulk-payment-panel"
-                    className={`rounded-xl border p-3 space-y-2.5 ${
-                      bulkPaymentPanel === 'repay'
-                        ? 'bg-sky-50/90 border-sky-200'
-                        : 'bg-emerald-50/90 border-emerald-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-slate-900">
-                        {bulkPaymentPanel === 'repay'
-                          ? `Repay all ${paidAwaitingRefundRecords.length} paid student(s)`
-                          : `Mark all ${paymentSummary.unpaidCount} unpaid student(s) Paid`}
-                      </p>
+            {/* Fast Bulk Pay (and Bulk Repay ONLY when Refund Mode is enabled) */}
+            {!readOnly &&
+              (paymentSummary.unpaidCount > 1 ||
+                (refundModeActive && paidAwaitingRefundRecords.length > 0)) && (
+                <div className="pt-0.5 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {paymentSummary.unpaidCount > 1 && (
                       <button
                         type="button"
-                        onClick={() => setBulkPaymentPanel(null)}
-                        aria-label="Close bulk payment strip"
-                        className="p-1 rounded-lg text-slate-500 hover:bg-white/80"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                      {bulkPaymentPanel === 'pay' && (
-                        <div className="relative sm:w-36 shrink-0">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 font-mono-tabular">
-                            {activePaymentConfig.currency}
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={bulkPayAmountInput}
-                            onChange={(e) => setBulkPayAmountInput(sanitizeDecimalInput(e.target.value))}
-                            placeholder={suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : 'Amount'}
-                            aria-label="Bulk payment amount"
-                            className="w-full min-h-[38px] pl-11 pr-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold text-slate-900"
-                          />
-                        </div>
-                      )}
-
-                      <select
-                        aria-label="Bulk payment method"
-                        value={bulkPayMethod}
-                        onChange={(e) => setBulkPayMethod(e.target.value as PaymentMethod)}
-                        className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 sm:w-36"
-                      >
-                        {PAYMENT_METHODS.map((m) => (
-                          <option key={m} value={m}>
-                            Via {m}
-                          </option>
-                        ))}
-                      </select>
-
-                      <button
-                        type="button"
-                        data-testid="confirm-bulk-payment-btn"
+                        data-testid="open-bulk-pay-btn"
                         onClick={() => {
-                          if (bulkPaymentPanel === 'pay') {
-                            handleBulkPaymentAction(
-                              'pay',
-                              visibleRecords,
-                              bulkPayMethod,
-                              sanitizeAmount(bulkPayAmountInput)
-                            );
-                          } else {
-                            handleBulkPaymentAction('repay', paidAwaitingRefundRecords, bulkPayMethod);
-                          }
+                          setBulkPayAmountInput(suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : '');
+                          setBulkPayMethod(quickPayMethod);
+                          setBulkPaymentPanel((prev) => (prev === 'pay' ? null : 'pay'));
                         }}
-                        className={`min-h-[38px] px-3.5 rounded-lg text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-2xs ${
-                          bulkPaymentPanel === 'repay'
-                            ? 'bg-sky-600 hover:bg-sky-700'
-                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                          bulkPaymentPanel === 'pay'
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50'
                         }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        {bulkPaymentPanel === 'repay'
-                          ? `Repay All (${paidAwaitingRefundRecords.length})`
-                          : `Confirm All Unpaid`}
+                        <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                        <span>Mark All Unpaid Paid ({paymentSummary.unpaidCount})</span>
                       </button>
-                    </div>
+                    )}
+
+                    {refundModeActive && paidAwaitingRefundRecords.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="open-bulk-repay-btn"
+                        onClick={() => {
+                          setBulkPayMethod('EasyPaisa');
+                          setBulkPaymentPanel((prev) => (prev === 'repay' ? null : 'repay'));
+                        }}
+                        className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                          bulkPaymentPanel === 'repay'
+                            ? 'bg-sky-600 border-sky-600 text-white'
+                            : 'bg-white border-sky-200 text-sky-800 hover:bg-sky-50'
+                        }`}
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                        <span>Bulk Refund ({paidAwaitingRefundRecords.length})</span>
+                      </button>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+
+                  {bulkPaymentPanel && (
+                    <div
+                      data-testid="bulk-payment-panel"
+                      className={`rounded-xl border p-3 space-y-2.5 ${
+                        bulkPaymentPanel === 'repay'
+                          ? 'bg-sky-50/90 border-sky-200'
+                          : 'bg-emerald-50/90 border-emerald-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-900">
+                          {bulkPaymentPanel === 'repay'
+                            ? `Refund all ${paidAwaitingRefundRecords.length} paid student(s)`
+                            : `Mark all ${paymentSummary.unpaidCount} unpaid student(s) Paid`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setBulkPaymentPanel(null)}
+                          aria-label="Close bulk payment strip"
+                          className="p-1 rounded-lg text-slate-500 hover:bg-white/80"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        {bulkPaymentPanel === 'pay' && (
+                          <div className="relative sm:w-36 shrink-0">
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400 font-mono-tabular">
+                              {activePaymentConfig.currency}
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              autoComplete="off"
+                              value={bulkPayAmountInput}
+                              onChange={(e) => setBulkPayAmountInput(sanitizeDecimalInput(e.target.value))}
+                              placeholder={suggestedFeeAmount > 0 ? String(suggestedFeeAmount) : 'Amount'}
+                              aria-label="Bulk payment amount"
+                              className="w-full min-h-[38px] pl-11 pr-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold text-slate-900"
+                            />
+                          </div>
+                        )}
+
+                        <select
+                          aria-label="Bulk payment method"
+                          value={bulkPayMethod}
+                          onChange={(e) => setBulkPayMethod(e.target.value as PaymentMethod)}
+                          className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 sm:w-36"
+                        >
+                          {PAYMENT_METHODS.map((m) => (
+                            <option key={m} value={m}>
+                              Via {m}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          data-testid="confirm-bulk-payment-btn"
+                          onClick={() => {
+                            if (bulkPaymentPanel === 'pay') {
+                              handleBulkPaymentAction(
+                                'pay',
+                                visibleRecords,
+                                bulkPayMethod,
+                                sanitizeAmount(bulkPayAmountInput)
+                              );
+                            } else {
+                              handleBulkPaymentAction('repay', paidAwaitingRefundRecords, bulkPayMethod);
+                            }
+                          }}
+                          className={`min-h-[38px] px-3.5 rounded-lg text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-2xs ${
+                            bulkPaymentPanel === 'repay'
+                              ? 'bg-sky-600 hover:bg-sky-700'
+                              : 'bg-emerald-600 hover:bg-emerald-700'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          {bulkPaymentPanel === 'repay'
+                            ? `Refund All (${paidAwaitingRefundRecords.length})`
+                            : `Confirm All Paid`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
         )}
 
@@ -1583,25 +1818,27 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   data-testid="bulk-bar-mark-paid-btn"
                   onClick={() => {
                     const picked = formRecords.filter((r) => selectedIds.includes(r.id));
-                    handleBulkPaymentAction('pay', picked, 'Cash', suggestedFeeAmount);
+                    handleBulkPaymentAction('pay', picked, quickPayMethod, suggestedFeeAmount);
                   }}
                   className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Mark Paid ({selectedIds.length})</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="bulk-bar-mark-repaid-btn"
-                  onClick={() => {
-                    const picked = formRecords.filter((r) => selectedIds.includes(r.id));
-                    handleBulkPaymentAction('repay', picked, 'EasyPaisa');
-                  }}
-                  className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Mark Repaid ({selectedIds.length})</span>
-                </button>
+                {refundModeActive && (
+                  <button
+                    type="button"
+                    data-testid="bulk-bar-mark-repaid-btn"
+                    onClick={() => {
+                      const picked = formRecords.filter((r) => selectedIds.includes(r.id));
+                      handleBulkPaymentAction('repay', picked, 'EasyPaisa');
+                    }}
+                    className="min-h-[40px] sm:min-h-[34px] px-3 py-1.5 rounded-xl sm:rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Mark Refunded ({selectedIds.length})</span>
+                  </button>
+                )}
               </>
             )}
             <button
@@ -1682,6 +1919,164 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             Add First Record
           </button>
         </div>
+      ) : quickPayMode ? (
+        /* Dedicated 1-Tap Quick Pay Checklist Mode (super fast student fee check-off) */
+        <section
+          data-testid="quick-pay-checklist-panel"
+          aria-label="Quick Pay Checklist"
+          className="rounded-2xl bg-white border border-slate-200 overflow-hidden"
+        >
+          <div className="px-4 py-3 border-b border-slate-100 bg-emerald-50/50 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                Quick Pay Checklist — Tap any student to mark Paid via {quickPayMethod}
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Showing {paginatedRecords.length} of {visibleRecords.length} participants · Tap Details for custom amount or slip preview.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuickPayMode(false)}
+              className="min-h-[32px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+            >
+              Back to Full Records
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {paginatedRecords.map((rec) => {
+              const primary = extractParticipantName(rec, activeForm);
+              const regVal = rec.data.regNo || rec.verificationCode || '';
+              const phone = extractRecordPhone(rec, activeForm);
+              const effPay = getEffectivePayment(rec);
+              const det = detectedPaymentsById.get(rec.id);
+              const payCur = det?.currency || activePaymentConfig.currency;
+              const quickAmt = det && det.amount > 0 ? det.amount : suggestedFeeAmount;
+              const hasProof =
+                Boolean(det?.hasProofAttachment) ||
+                (rec.attachments || []).some(
+                  (a) =>
+                    a.kind === 'screenshot' ||
+                    a.kind === 'photo' ||
+                    a.dataUrl?.startsWith('data:image/')
+                );
+              const waUrl = phone
+                ? buildPaymentWhatsAppNotice({
+                    phone,
+                    participantName: primary,
+                    formTitle: activeForm.title,
+                    departmentName: settings.departmentName,
+                    payment: effPay,
+                    feeAmount: quickAmt,
+                    currency: payCur,
+                  })
+                : null;
+
+              return (
+                <div
+                  key={rec.id}
+                  data-testid={`quick-pay-row-${rec.id}`}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-slate-50/70 transition-colors"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900 truncate">{primary}</span>
+                      {regVal && (
+                        <span className="text-[11px] font-mono-tabular text-slate-500">
+                          {regVal}
+                        </span>
+                      )}
+                      {hasProof && (
+                        <button
+                          type="button"
+                          onClick={() => setPaymentModalTarget({ recordId: rec.id, mode: 'pay' })}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
+                        >
+                          <FileImage className="w-3 h-3" />
+                          View Slip
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11.5px] text-slate-500 mt-0.5 font-mono-tabular">
+                      {effPay.status === 'Paid'
+                        ? `Paid ${formatMoney(effPay.amountPaid, payCur)}${effPay.paymentMethod ? ` via ${effPay.paymentMethod}` : ''}${effPay.paymentReference ? ` · Ref: ${effPay.paymentReference}` : ''}`
+                        : effPay.status === 'Refunded'
+                          ? `Refunded ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
+                          : quickAmt > 0
+                            ? `Fee due: ${formatMoney(quickAmt, payCur)}`
+                            : 'Tap Mark Paid to record amount'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {effPay.status === 'Paid' ? (
+                      <button
+                        type="button"
+                        data-testid={`quick-pay-toggle-${rec.id}`}
+                        onClick={() => handleToggleQuickPayStatus(rec)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        Paid ✓
+                      </button>
+                    ) : effPay.status === 'Refunded' ? (
+                      <span className="min-h-[38px] px-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-800 text-xs font-bold inline-flex items-center">
+                        Refunded
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`quick-pay-toggle-${rec.id}`}
+                        onClick={() => handleQuickPayRecord(rec)}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xs active:scale-[0.98] transition-all whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        {quickAmt > 0 ? `Mark Paid (${quickAmt.toLocaleString('en-US')})` : 'Mark Paid'}
+                      </button>
+                    )}
+
+                    {refundModeActive && effPay.status === 'Paid' && (
+                      <button
+                        type="button"
+                        onClick={() => handleQuickRepayRecord(rec)}
+                        className="min-h-[38px] px-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Refund
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPaymentModalTarget({
+                          recordId: rec.id,
+                          mode: effPay.status === 'Refunded' ? 'repay' : 'pay',
+                        })
+                      }
+                      className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap"
+                    >
+                      Details
+                    </button>
+
+                    {waUrl && (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={effPay.status === 'Paid' ? 'Send WhatsApp receipt' : 'Send WhatsApp fee reminder'}
+                        aria-label={`Send WhatsApp payment message to ${primary}`}
+                        className="min-h-[38px] min-w-[38px] rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 inline-flex items-center justify-center transition-colors"
+                      >
+                        <MessageSquare className="w-4 h-4" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : viewMode === 'table' ? (() => {
         const tableColSpan =
           activeForm.fields.length +
@@ -1763,7 +2158,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         onClick={() =>
                           setPaymentModalTarget({
                             recordId: rec.id,
-                            mode: effPay.status === 'Paid' ? 'repay' : 'pay',
+                            mode: effPay.status === 'Refunded' ? 'repay' : 'pay',
                           })
                         }
                         data-testid={`table-payment-badge-${rec.id}`}
@@ -1779,7 +2174,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         }`}
                       >
                         {effPay.status === 'Refunded'
-                          ? `Repaid · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
+                          ? `Refunded · ${formatMoney(effPay.refundAmount ?? effPay.amountPaid, payCur)}`
                           : effPay.status === 'Paid'
                             ? `Paid · ${formatMoney(effPay.amountPaid, payCur)}`
                             : hasDetectedUnconfirmed
@@ -1796,7 +2191,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           onClick={() => handleQuickPayRecord(rec)}
                           title={
                             quickAmt > 0
-                              ? `1-Click Confirm Paid (${formatMoney(quickAmt, payCur)}${det?.method ? ` via ${det.method}` : ''})`
+                              ? `1-Click Mark Paid (${formatMoney(quickAmt, payCur)} via ${det?.method || quickPayMethod})`
                               : 'Record payment'
                           }
                           className="min-h-[28px] px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
@@ -1810,16 +2205,16 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         </button>
                       )}
 
-                      {!readOnly && effPay.status === 'Paid' && (
+                      {!readOnly && refundModeActive && effPay.status === 'Paid' && (
                         <button
                           type="button"
                           data-testid={`table-repay-btn-${rec.id}`}
                           onClick={() => handleQuickRepayRecord(rec)}
-                          title="1-Click Mark Repaid / Refunded"
+                          title="1-Click Mark Refunded"
                           className="min-h-[28px] px-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap"
                         >
                           <ArrowUpRight className="w-3 h-3 shrink-0" />
-                          Repay
+                          Refund
                         </button>
                       )}
                     </div>
@@ -2355,22 +2750,27 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                           )}
                           {effPay.status === 'Paid' && (
                             <>
-                              <button
-                                type="button"
-                                data-testid={`card-repay-btn-${rec.id}`}
-                                onClick={() => handleQuickRepayRecord(rec)}
-                                className="min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-2xs active:scale-[0.98] transition-all whitespace-nowrap"
-                              >
-                                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                                Repay
-                              </button>
+                              {refundModeActive && (
+                                <button
+                                  type="button"
+                                  data-testid={`card-repay-btn-${rec.id}`}
+                                  onClick={() => handleQuickRepayRecord(rec)}
+                                  className="min-h-[36px] px-2.5 sm:px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-2xs active:scale-[0.98] transition-all whitespace-nowrap"
+                                >
+                                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                                  Refund
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 data-testid={`card-repay-edit-btn-${rec.id}`}
-                                aria-label={`Edit refund details for ${primary}`}
-                                title="Custom refund method, partial amount or WhatsApp"
+                                aria-label={`Edit payment details for ${primary}`}
+                                title="Edit payment receipt, method or send WhatsApp"
                                 onClick={() =>
-                                  setPaymentModalTarget({ recordId: rec.id, mode: 'repay' })
+                                  setPaymentModalTarget({
+                                    recordId: rec.id,
+                                    mode: refundModeActive ? 'repay' : 'pay',
+                                  })
                                 }
                                 className="min-h-[36px] min-w-[34px] rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 inline-flex items-center justify-center transition-colors"
                               >

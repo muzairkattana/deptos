@@ -40,14 +40,8 @@ import {
 } from '../utils/linkShortener';
 import { QrVerificationScanner } from './QrVerificationScanner';
 import { LivePageDataScanner } from './LivePageDataScanner';
-import {
-  BrevoEmailBroadcastHub,
-  type BulkEmailInitialScope,
-} from './BrevoEmailBroadcastHub';
-import type { FormEmailThread } from '../utils/formEmailInbox';
-import type { BrevoStatusResponse } from '../services/brevoClient';
 
-export type ToolSubTab = 'bulk-email' | 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
+export type ToolSubTab = 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
@@ -59,13 +53,6 @@ interface ToolsViewProps {
   settings: DeptSettings;
   selectedFormId?: string;
   onSelectForm?: (formId: string) => void;
-  formEmailThreads?: FormEmailThread[];
-  onUpsertFormEmailThread?: (thread: FormEmailThread, isNew?: boolean) => Promise<void> | void;
-  onDeleteFormEmailThread?: (threadId: string) => Promise<void> | void;
-  onClearFormEmailThreads?: (scope: 'sent' | 'resolved' | 'all') => Promise<number | void> | number | void;
-  onBrevoStatusChange?: (status: BrevoStatusResponse | null) => void;
-  bulkEmailInitialScope?: BulkEmailInitialScope | null;
-  onUpdateRecord?: (recordId: string, patch: Partial<FormRecord>) => void;
   onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
   onCommitNewTable: (form: DeptForm, records: FormRecord[]) => void;
   onAppendToExistingForm: (formId: string, records: FormRecord[]) => void;
@@ -96,13 +83,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   settings,
   selectedFormId,
   onSelectForm,
-  formEmailThreads,
-  onUpsertFormEmailThread,
-  onDeleteFormEmailThread,
-  onClearFormEmailThreads,
-  onBrevoStatusChange,
-  bulkEmailInitialScope,
-  onUpdateRecord,
   onOpenScannedRecord,
   onCommitNewTable,
   onAppendToExistingForm,
@@ -325,7 +305,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Bulk email &amp; campaign studio, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
+              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
             </p>
           </div>
           <div
@@ -334,7 +314,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             className="grid grid-cols-2 sm:inline-flex flex-wrap items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
           >
             {[
-              { id: 'bulk-email', label: 'Bulk Email', icon: Mail },
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
               { id: 'page-scanner', label: 'Page Scanner', icon: ScanText },
               { id: 'contacts', label: 'Contacts & Share', icon: Users },
@@ -363,26 +342,6 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         </div>
       </section>
-
-      {/* === MODULE 0: BREVO BULK EMAIL & PARTICIPANT BROADCAST STUDIO === */}
-      {activeSubTab === 'bulk-email' && (
-        <BrevoEmailBroadcastHub
-          forms={forms}
-          records={records}
-          contacts={contacts}
-          settings={settings}
-          selectedFormId={selectedFormId}
-          onSelectForm={onSelectForm}
-          externalThreads={formEmailThreads}
-          onUpsertExternalThread={onUpsertFormEmailThread}
-          onDeleteExternalThread={onDeleteFormEmailThread}
-          onClearExternalThreads={onClearFormEmailThreads}
-          onBrevoStatusChange={onBrevoStatusChange}
-          initialScope={bulkEmailInitialScope}
-          onUpdateRecord={onUpdateRecord}
-          onToast={onToast}
-        />
-      )}
 
       {/* === MODULE 1: LIVE CAMERA QR VERIFICATION SCANNER === */}
       {activeSubTab === 'qr-scanner' && (

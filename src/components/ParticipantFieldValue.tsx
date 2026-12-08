@@ -9,6 +9,7 @@ import {
   isLikelyPhoneValue,
   isPhoneFormField,
 } from '../utils/deptLogic';
+import { formatCellValueForDisplay } from '../utils/importTimestampParser';
 
 interface ParticipantFieldValueProps {
   field: Pick<FormField, 'id' | 'label' | 'type'>;
@@ -17,7 +18,7 @@ interface ParticipantFieldValueProps {
 }
 
 const NON_PHONE_FIELD_RE =
-  /\b(reg|registration|roll|cnic|seat|room|semester|cgpa|gpa|fee|amount|age|year|id)\b/i;
+  /\b(reg|registration|roll|cnic|seat|room|semester|cgpa|gpa|fee|amount|age|year|id|timestamp|date|time)\b/i;
 
 export const ParticipantFieldValue: React.FC<ParticipantFieldValueProps> = ({
   field,
@@ -27,10 +28,13 @@ export const ParticipantFieldValue: React.FC<ParticipantFieldValueProps> = ({
   const trimmed = String(value ?? '').trim();
   if (!trimmed) return <>—</>;
 
+  const formattedValue = formatCellValueForDisplay(trimmed, field);
+  const isFormattedTimestamp = formattedValue !== trimmed;
+
   const fieldText = `${field.id} ${field.label}`;
   const isNonPhoneField = field.type !== 'phone' && NON_PHONE_FIELD_RE.test(fieldText);
 
-  if (!isNonPhoneField && (isPhoneFormField(field) || isLikelyPhoneValue(trimmed))) {
+  if (!isFormattedTimestamp && !isNonPhoneField && (isPhoneFormField(field) || isLikelyPhoneValue(trimmed))) {
     const waUrl = buildWhatsAppChatUrl(trimmed);
     if (waUrl) {
       return (
@@ -49,7 +53,7 @@ export const ParticipantFieldValue: React.FC<ParticipantFieldValueProps> = ({
     }
   }
 
-  if (isEmailFormField(field) || isEmailValue(trimmed)) {
+  if (!isFormattedTimestamp && (isEmailFormField(field) || isEmailValue(trimmed))) {
     const mailtoUrl = buildParticipantMailtoUrl(trimmed);
     if (mailtoUrl) {
       return (
@@ -66,5 +70,9 @@ export const ParticipantFieldValue: React.FC<ParticipantFieldValueProps> = ({
     }
   }
 
-  return <>{trimmed}</>;
+  if (isFormattedTimestamp || field.type === 'datetime' || field.type === 'date' || field.type === 'time') {
+    return <span className={`font-mono-tabular whitespace-nowrap ${className}`}>{formattedValue}</span>;
+  }
+
+  return <>{formattedValue}</>;
 };

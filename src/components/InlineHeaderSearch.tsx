@@ -26,6 +26,7 @@ import {
   UserCheck,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   DepartmentPortalAccount,
@@ -41,6 +42,7 @@ import {
   runWorkspaceSearch,
   type SearchResultItem,
   type SearchScope,
+  type WorkspaceFeatureItem,
 } from '../utils/workspaceSearch';
 
 export interface InlineHeaderSearchProps {
@@ -51,12 +53,14 @@ export interface InlineHeaderSearchProps {
   shortcutLabel: string;
   workspaceId: string;
   portalLabel: string;
+  features?: WorkspaceFeatureItem[];
   forms: DeptForm[];
   records: FormRecord[];
   contacts: DeptContact[];
   notes: DeptNote[];
   departments?: DepartmentPortalAccount[];
   isUniversityAdmin?: boolean;
+  onSelectFeature?: (feature: WorkspaceFeatureItem) => void;
   onSelectForm: (formId: string, targetTab?: 'forms' | 'records') => void;
   onSelectRecord: (record: FormRecord) => void;
   onSelectContact: (contact: DeptContact) => void;
@@ -159,6 +163,7 @@ function ResultTypeIcon({
 
   return (
     <span className={baseClass} aria-hidden="true">
+      {kind === 'feature' && <Zap className="w-4 h-4" />}
       {kind === 'form' && <FileText className="w-4 h-4" />}
       {kind === 'record' && <UserCheck className="w-4 h-4" />}
       {kind === 'contact' && <Users className="w-4 h-4" />}
@@ -183,12 +188,14 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
   shortcutLabel,
   workspaceId,
   portalLabel,
+  features = [],
   forms,
   records,
   contacts,
   notes,
   departments = [],
   isUniversityAdmin = false,
+  onSelectFeature,
   onSelectForm,
   onSelectRecord,
   onSelectContact,
@@ -279,6 +286,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
       runWorkspaceSearch({
         query,
         scope,
+        features,
         forms,
         records,
         contacts,
@@ -286,7 +294,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
         departments,
         includeDepartments: isUniversityAdmin && departments.length > 0,
       }),
-    [query, scope, forms, records, contacts, notes, departments, isUniversityAdmin]
+    [query, scope, features, forms, records, contacts, notes, departments, isUniversityAdmin]
   );
 
   const hasQuery = searchResult.tokens.length > 0;
@@ -294,6 +302,17 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
   // Allow browsing items inside any chosen category tab even before typing
   const browseScopeItems = useMemo<SearchResultItem[]>(() => {
     if (hasQuery || scope === 'all') return [];
+    if (scope === 'features') {
+      return features.map((feature) => ({
+        kind: 'feature',
+        id: feature.id,
+        title: feature.title,
+        subtitle: feature.subtitle,
+        meta: feature.locationLabel || feature.category,
+        score: 1,
+        feature,
+      }));
+    }
     if (scope === 'departments' && isUniversityAdmin) {
       return departments.map((dept) => ({
         kind: 'department',
@@ -381,6 +400,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
   }, [
     contacts,
     departments,
+    features,
     forms,
     hasQuery,
     isUniversityAdmin,
@@ -542,7 +562,9 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
       if (query.trim().length >= 2) {
         rememberQuery(query);
       }
-      if (item.kind === 'form') {
+      if (item.kind === 'feature') {
+        onSelectFeature?.(item.feature);
+      } else if (item.kind === 'form') {
         onSelectForm(item.form.id, formTargetTab);
       } else if (item.kind === 'record') {
         onSelectRecord(item.record);
@@ -559,6 +581,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
       closeSearch,
       onSelectContact,
       onSelectDepartment,
+      onSelectFeature,
       onSelectForm,
       onSelectNote,
       onSelectRecord,
@@ -640,9 +663,11 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
 
   const scopeTabs = useMemo(() => {
     const deptCount = isUniversityAdmin ? departments.length : 0;
-    const idleTotal = forms.length + records.length + contacts.length + notes.length + deptCount;
+    const idleTotal =
+      features.length + forms.length + records.length + contacts.length + notes.length + deptCount;
     const base: Array<{ id: SearchScope; label: string; count: number }> = [
       { id: 'all', label: 'All', count: hasQuery ? searchResult.counts.all : idleTotal },
+      { id: 'features', label: 'Features', count: hasQuery ? searchResult.counts.features : features.length },
       { id: 'forms', label: 'Forms', count: hasQuery ? searchResult.counts.forms : forms.length },
       { id: 'records', label: 'Records', count: hasQuery ? searchResult.counts.records : records.length },
       { id: 'contacts', label: 'Contacts', count: hasQuery ? searchResult.counts.contacts : contacts.length },
@@ -659,6 +684,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
   }, [
     contacts.length,
     departments.length,
+    features.length,
     forms.length,
     hasQuery,
     isUniversityAdmin,
@@ -784,7 +810,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
             aria-expanded={open}
             aria-controls="inline-header-search-dropdown"
             aria-autocomplete="list"
-            aria-label="Search forms, participant records, contacts, and notes"
+            aria-label="Search records, forms, features, tools, and settings"
             value={query}
             onFocus={() => onOpenChange(true)}
             onClick={() => onOpenChange(true)}
@@ -793,7 +819,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
               if (!open) onOpenChange(true);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder="Search forms, participants, or contacts…"
+            placeholder="Search records, forms, features, or settings…"
             className="search-command-input flex-1 min-w-0 bg-transparent text-[13.5px] font-medium text-slate-900 placeholder:text-slate-400 placeholder:font-normal"
           />
           {query.length > 0 ? (
@@ -856,11 +882,11 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
               role="combobox"
               aria-expanded={open}
               aria-controls="inline-header-search-dropdown"
-              aria-label="Search forms, participant records, contacts, and notes"
+              aria-label="Search records, forms, features, tools, and settings"
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               onKeyDown={handleInputKeyDown}
-              placeholder="Search forms, IDs, contacts…"
+              placeholder="Search records, forms, features, settings…"
               className="search-command-input flex-1 min-w-0 bg-transparent text-[15px] font-medium text-slate-900 placeholder:text-slate-400 placeholder:font-normal"
             />
             {query.length > 0 && (
@@ -954,13 +980,15 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
                     {renderGroup(
                       scope === 'departments'
                         ? 'Department Portals'
-                        : scope === 'forms'
-                          ? 'All Forms'
-                          : scope === 'records'
-                            ? 'Recent Participant Records'
-                            : scope === 'contacts'
-                              ? 'Directory Contacts'
-                              : 'Workspace Notes',
+                        : scope === 'features'
+                          ? 'Features, Tools & Settings'
+                          : scope === 'forms'
+                            ? 'All Forms'
+                            : scope === 'records'
+                              ? 'Recent Participant Records'
+                              : scope === 'contacts'
+                                ? 'Directory Contacts'
+                                : 'Workspace Notes',
                       browseScopeItems
                     )}
                   </div>
@@ -1139,6 +1167,7 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
               ) : searchResult.flat.length > 0 ? (
                 <div className="space-y-2 pb-1.5">
                   {renderGroup('Department Portals', searchResult.departments)}
+                  {renderGroup('Features, Tools & Settings', searchResult.features)}
                   {renderGroup('Forms', searchResult.forms)}
                   {renderGroup('Participant Records', searchResult.records)}
                   {renderGroup('Contacts', searchResult.contacts)}
@@ -1201,15 +1230,17 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
                       <ResultTypeIcon kind={activeResult.kind} active />
                       <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-semibold text-[var(--brand-text-on-soft)]">
-                          {activeResult.kind === 'form'
-                            ? 'Department Form'
-                            : activeResult.kind === 'record'
-                              ? 'Participant Record'
-                              : activeResult.kind === 'contact'
-                                ? 'Directory Contact'
-                                : activeResult.kind === 'note'
-                                  ? 'Workspace Note'
-                                  : 'Department Portal'}
+                          {activeResult.kind === 'feature'
+                            ? `${activeResult.feature.category} · ${activeResult.feature.locationLabel}`
+                            : activeResult.kind === 'form'
+                              ? 'Department Form'
+                              : activeResult.kind === 'record'
+                                ? 'Participant Record'
+                                : activeResult.kind === 'contact'
+                                  ? 'Directory Contact'
+                                  : activeResult.kind === 'note'
+                                    ? 'Workspace Note'
+                                    : 'Department Portal'}
                         </p>
                         <h4 className="font-display text-[15px] font-bold text-slate-900 leading-snug mt-0.5 break-words">
                           {activeResult.title}
@@ -1218,6 +1249,27 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
                     </div>
 
                     <div className="space-y-2 pt-3 border-t border-slate-200/80 text-[12px]">
+                      {activeResult.kind === 'feature' && (
+                        <div className="space-y-2.5">
+                          <p className="text-slate-600 leading-relaxed">
+                            {activeResult.feature.subtitle}
+                          </p>
+                          <div className="space-y-1.5 pt-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500">Section</span>
+                              <span className="font-semibold text-slate-900">
+                                {activeResult.feature.locationLabel}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-500">Type</span>
+                              <span className="font-medium text-slate-800">
+                                {activeResult.feature.category}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                       {activeResult.kind === 'form' && (
                         <>
                           {activeResult.form.description && (
@@ -1415,15 +1467,17 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>
-                        {activeResult.kind === 'form'
-                          ? 'Open Form Builder'
-                          : activeResult.kind === 'record'
-                            ? 'Open in Records'
-                            : activeResult.kind === 'contact'
-                              ? 'Open in Directory'
-                              : activeResult.kind === 'note'
-                                ? 'Open in Notes'
-                                : 'Switch to Department Portal'}
+                        {activeResult.kind === 'feature'
+                          ? activeResult.feature.actionLabel || `Open ${activeResult.feature.title}`
+                          : activeResult.kind === 'form'
+                            ? 'Open Form Builder'
+                            : activeResult.kind === 'record'
+                              ? 'Open Participant Details'
+                              : activeResult.kind === 'contact'
+                                ? 'Open in Directory'
+                                : activeResult.kind === 'note'
+                                  ? 'Open in Notes'
+                                  : 'Switch to Department Portal'}
                       </span>
                     </button>
 

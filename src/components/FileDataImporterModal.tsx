@@ -35,7 +35,9 @@ const COLUMN_TYPES: Array<{ value: FieldType; label: string }> = [
   { value: 'number', label: 'Number' },
   { value: 'email', label: 'Email' },
   { value: 'phone', label: 'Phone' },
+  { value: 'datetime', label: 'Timestamp (Date & Time)' },
   { value: 'date', label: 'Date' },
+  { value: 'time', label: 'Time' },
   { value: 'location', label: 'Venue / Room' },
   { value: 'file', label: 'File Upload' },
 ];

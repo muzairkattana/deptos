@@ -371,7 +371,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* 1. Organization & Branding + Auto-Adaptive Logo-to-Theme Engine */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
+      <section data-search-target="settings-branding" className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-base font-bold text-slate-900">
@@ -834,7 +834,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 2. Live Cloud Workspace & Admin Session */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
+      <section data-search-target="settings-cloud-session" className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
         <div className="border-b border-slate-100 pb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -895,6 +895,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* 3. App Lock — Self-Configured PIN & Fingerprint Biometric Security */}
       <section
+        data-search-target="settings-app-lock"
         data-testid="app-lock-settings-section"
         className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5"
       >
@@ -1147,22 +1148,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* 4. Delegated Staff Roles & Portal Access */}
       {onSaveStaffAccounts && (
-        <StaffAccessManager
-          accounts={staffAccounts}
-          forms={forms}
-          activeDevices={activeStaffDevices}
-          isRefreshingDevices={isRefreshingDevices}
-          onRefreshDevices={onRefreshStaffDevices}
-          onRevokeDevice={onRevokeStaffDevice}
-          onRevokeAllDevices={onRevokeAllStaffDevices}
-          onSaveAccounts={onSaveStaffAccounts}
-          onOpenStaffLoginPreview={onOpenStaffLoginPreview}
-          onToast={onToast}
-        />
+        <div data-search-target="settings-staff-access">
+          <StaffAccessManager
+            accounts={staffAccounts}
+            forms={forms}
+            activeDevices={activeStaffDevices}
+            isRefreshingDevices={isRefreshingDevices}
+            onRefreshDevices={onRefreshStaffDevices}
+            onRevokeDevice={onRevokeStaffDevice}
+            onRevokeAllDevices={onRevokeAllStaffDevices}
+            onSaveAccounts={onSaveStaffAccounts}
+            onOpenStaffLoginPreview={onOpenStaffLoginPreview}
+            onToast={onToast}
+          />
+        </div>
       )}
 
       {/* 5. Announcements & Signature Defaults */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+      <section data-search-target="settings-announcements" className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Sliders className="w-4 h-4 text-[var(--brand-primary)]" />
           <h2 className="text-base font-bold text-slate-900">5. Announcements &amp; Defaults</h2>
@@ -1187,7 +1190,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 6. Data & IndexedDB Storage Management */}
-      <section className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
+      <section data-search-target="settings-backup" className="rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="border-b border-slate-100 pb-3 flex items-center gap-2">
           <Shield className="w-4 h-4 text-[var(--brand-primary)]" />
           <h2 className="text-base font-bold text-slate-900">6. Data &amp; IndexedDB Backup</h2>
@@ -1232,38 +1235,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* 7. Offline Storage, Logs Clearing & Cache Manager */}
-      <StorageOfflinePanel
-        activityLogsCount={activityLogsCount}
-        emailThreadsCount={emailThreadsCount}
-        sentEmailCount={sentEmailCount}
-        resolvedQueryCount={resolvedQueryCount}
-        formsCount={forms.length}
-        recordsCount={recordsCount}
-        onClearActivityLogs={onClearActivityLogs}
-        onClearEmailThreads={onClearEmailThreads}
-        onSaveOfflineSnapshotNow={
-          onSaveOfflineSnapshotNow ||
-          (async () => {
-            onToast('Offline workspace snapshot saved locally.', 'success');
-          })
-        }
-        onSyncOfflineQueuesNow={
-          onSyncOfflineQueuesNow ||
-          (async () => {
-            onToast('Offline sync queue checked.', 'info');
-          })
-        }
-        onToast={onToast}
-      />
+      <div data-search-target="settings-storage-logs">
+        <StorageOfflinePanel
+          activityLogsCount={activityLogsCount}
+          emailThreadsCount={emailThreadsCount}
+          sentEmailCount={sentEmailCount}
+          resolvedQueryCount={resolvedQueryCount}
+          formsCount={forms.length}
+          recordsCount={recordsCount}
+          onClearActivityLogs={onClearActivityLogs}
+          onClearEmailThreads={onClearEmailThreads}
+          onSaveOfflineSnapshotNow={
+            onSaveOfflineSnapshotNow ||
+            (async () => {
+              onToast('Offline workspace snapshot saved locally.', 'success');
+            })
+          }
+          onSyncOfflineQueuesNow={
+            onSyncOfflineQueuesNow ||
+            (async () => {
+              onToast('Offline sync queue checked.', 'info');
+            })
+          }
+          onToast={onToast}
+        />
+      </div>
 
       {/* 8. App & Device — Install Mobile App & Offline PWA */}
-      <AppDeviceInstallCard
-        appShortName={appShortName}
-        universityName={settings.universityName}
-        departmentName={settings.departmentName}
-        logoUrl={universityLogoUrl}
-        onToast={onToast}
-      />
+      <div data-search-target="settings-install-app">
+        <AppDeviceInstallCard
+          appShortName={appShortName}
+          universityName={settings.universityName}
+          departmentName={settings.departmentName}
+          logoUrl={universityLogoUrl}
+          onToast={onToast}
+        />
+      </div>
     </div>
   );
 };

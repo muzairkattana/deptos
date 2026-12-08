@@ -218,3 +218,49 @@ test('pushRecentSearch deduplicates case-insensitively and enforces limit', () =
   const capped = pushRecentSearch(['q1', 'q2', 'q3', 'q4'], 'q5', 4);
   assert.deepEqual(capped, ['q5', 'q1', 'q2', 'q3']);
 });
+
+test('runWorkspaceSearch finds features, actions, and settings by title or keyword', () => {
+  const sampleFeatures = [
+    {
+      id: 'feat-payment-manager',
+      title: 'Payment Manager & Quick Pay',
+      subtitle: 'Collect fees, mark students paid in 1 tap, and export payment sheet',
+      category: 'Feature' as const,
+      locationLabel: 'Records',
+      keywords: ['payment', 'fee', 'paid', 'unpaid', 'refund', 'easypaisa', 'jazzcash'],
+    },
+    {
+      id: 'feat-storage-logs',
+      title: 'Storage, Clear Logs & Offline Cache',
+      subtitle: 'Clear activity logs, email history, and save offline snapshot',
+      category: 'Setting' as const,
+      locationLabel: 'Settings',
+      keywords: ['storage', 'clear logs', 'cache', 'offline', 'quota'],
+    },
+  ];
+
+  const payRes = runWorkspaceSearch({
+    query: 'easypaisa',
+    scope: 'all',
+    features: sampleFeatures,
+    forms: sampleForms,
+    records: sampleRecords,
+    contacts: sampleContacts,
+    notes: sampleNotes,
+  });
+  assert.equal(payRes.counts.features, 1);
+  assert.equal(payRes.features[0].id, 'feat-payment-manager');
+
+  const logRes = runWorkspaceSearch({
+    query: 'clear logs',
+    scope: 'features',
+    features: sampleFeatures,
+    forms: sampleForms,
+    records: sampleRecords,
+    contacts: sampleContacts,
+    notes: sampleNotes,
+  });
+  assert.equal(logRes.counts.features, 1);
+  assert.equal(logRes.features[0].id, 'feat-storage-logs');
+  assert.equal(logRes.flat.length, 1);
+});

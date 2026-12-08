@@ -50,7 +50,6 @@ import {
 } from '../utils/certificateEngine';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
 import { StudioCreditBadge } from './StudioCreditBadge';
-import { PWAInstallBanner } from './PWAInstallUI';
 
 interface StudentSelfServicePortalProps {
   universityName: string;
@@ -452,13 +451,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        <PWAInstallBanner
-          appShortName={appShortName}
-          universityName={universityName}
-          logoUrl={universityLogoUrl || '/pwa-192x192.png'}
-          onToast={onToast}
-        />
-
         {/* Hero Lookup Sanctuary */}
         <section className="rounded-[24px] bg-luminous-banner border border-[var(--brand-border)]/80 p-5 sm:p-7 shadow-[0_8px_28px_-14px_rgba(15,23,42,0.12)]">
           <div className="max-w-2xl space-y-2">

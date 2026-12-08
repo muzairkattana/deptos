@@ -10,6 +10,14 @@ import {
   selectTrueHeaderRowIndex,
   type ExtractionProgressCallback,
 } from './localOcrTableEngine';
+import {
+  detectColumnDayFirst,
+  extractRowTimestampIso,
+  isDateOnlyColumnHeader,
+  isTimeOnlyColumnHeader,
+  isTimestampColumnHeader,
+  parseImportedDateTimeValue,
+} from './importTimestampParser';
 
 export type { ExtractionProgressCallback };
 
@@ -49,13 +57,26 @@ export function inferColumnType(header: string, sampleValues: string[]): FieldTy
   const h = header.toLowerCase();
   if (/email|e-mail|mail/.test(h)) return 'email';
   if (/phone|whatsapp|mobile|cell|contact|tel/.test(h)) return 'phone';
-  if (/date|dob|deadline|submitted/.test(h)) return 'date';
+  if (isTimestampColumnHeader(header)) return 'datetime';
+  if (isTimeOnlyColumnHeader(header)) return 'time';
+  if (isDateOnlyColumnHeader(header) || /deadline/.test(h)) return 'date';
   if (/venue|room|hall|location|address|campus/.test(h)) return 'location';
 
   const nonEmpty = sampleValues.map((v) => v.trim()).filter(Boolean).slice(0, 25);
   if (nonEmpty.length > 0) {
     const emailRatio = nonEmpty.filter((v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)).length / nonEmpty.length;
     if (emailRatio >= 0.7) return 'email';
+
+    const dayFirst = detectColumnDayFirst(nonEmpty);
+    const parsedDates = nonEmpty.map((v) =>
+      parseImportedDateTimeValue(v, { headerHint: header, preferredDayFirst: dayFirst })
+    );
+    const detectedDates = parsedDates.filter((p) => p.detected);
+    if (detectedDates.length / nonEmpty.length >= 0.7) {
+      if (detectedDates.some((p) => p.kind === 'datetime')) return 'datetime';
+      if (detectedDates.every((p) => p.kind === 'time')) return 'time';
+      return 'date';
+    }
 
     const phoneRatio =
       nonEmpty.filter((v) => /^[+]?[\d\s\-()]{8,18}$/.test(v) && !/^\d{4}-\d{2}-\d{2}$/.test(v)).length /
@@ -125,35 +146,111 @@ function normalizeGridRows(rawGrid: string[][]): { columns: ExtractedColumn[]; r
     }
   }
 
-  const columns: ExtractedColumn[] = rawHeaders.slice(0, activeColCount).map((label, cIdx) => ({
-    label: label.slice(0, 120),
+  const activeHeaders = rawHeaders.slice(0, activeColCount).map((label) => label.slice(0, 120));
+  const rawTrimmedRows = dataRows.map((r) => r.slice(0, activeColCount));
+
+  // Auto-detect date order per column and normalize Excel serials / timestamps / dates
+  const colDayFirst = activeHeaders.map((_, cIdx) =>
+    detectColumnDayFirst(rawTrimmedRows.map((r) => r[cIdx] || ''))
+  );
+
+  const normalizedRows = rawTrimmedRows.map((row) =>
+    row.map((cellVal, cIdx) => {
+      if (!cellVal) return '';
+      const parsed = parseImportedDateTimeValue(cellVal, {
+        headerHint: activeHeaders[cIdx],
+        preferredDayFirst: colDayFirst[cIdx],
+      });
+      return parsed.detected ? parsed.display : cellVal;
+    })
+  );
+
+  const columns: ExtractedColumn[] = activeHeaders.map((label, cIdx) => ({
+    label,
     type: inferColumnType(
       label,
-      dataRows.map((r) => r[cIdx] || '')
+      normalizedRows.map((r) => r[cIdx] || '')
     ),
   }));
 
-  const trimmedRows = dataRows.map((r) => r.slice(0, activeColCount));
-  return { columns, rows: trimmedRows };
+  return { columns, rows: normalizedRows };
 }
 
 async function extractSpreadsheetFile(file: File): Promise<ExtractedTableDataset> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array', raw: false });
+  const workbook = XLSX.read(buffer, { type: 'array', cellNF: true, cellDates: false });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) {
     throw new Error('The uploaded spreadsheet has no readable sheets.');
   }
   const sheet = workbook.Sheets[sheetName];
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
+  const grid: string[][] = [];
 
-  const grid: string[][] = aoa.map((row) =>
-    Array.isArray(row) ? row.map((cell) => String(cell ?? '').trim()) : []
-  );
+  if (sheet['!ref']) {
+    const range = XLSX.utils.decode_range(sheet['!ref']);
+    const maxRow = Math.min(range.e.r, range.s.r + 550);
+    const maxCol = Math.min(range.e.c, range.s.c + 50);
+
+    // First pass: collect raw header candidates to guide serial detection
+    for (let r = range.s.r; r <= maxRow; r += 1) {
+      const rowCells: string[] = [];
+      let hasAnyValue = false;
+      for (let c = range.s.c; c <= maxCol; c += 1) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = sheet[addr];
+        if (!cell || cell.v === undefined || cell.v === null) {
+          rowCells.push('');
+          continue;
+        }
+
+        let cellText = '';
+        const isDateFormatted =
+          cell.t === 'd' ||
+          (cell.t === 'n' &&
+            typeof cell.z === 'string' &&
+            cell.z.length > 0 &&
+            typeof XLSX.SSF?.is_date === 'function' &&
+            XLSX.SSF.is_date(cell.z));
+
+        if (cell.t === 'n' && typeof cell.v === 'number') {
+          const parsed = parseImportedDateTimeValue(cell.v, {
+            isExcelDateFormat: isDateFormatted,
+          });
+          if (parsed.detected) {
+            cellText = parsed.display;
+          } else if (isDateFormatted && typeof cell.w === 'string' && cell.w.trim()) {
+            const parsedW = parseImportedDateTimeValue(cell.w.trim(), { isExcelDateFormat: true });
+            cellText = parsedW.detected ? parsedW.display : cell.w.trim();
+          } else {
+            cellText = String(cell.v).trim();
+          }
+        } else if (cell.t === 'd' && cell.v instanceof Date) {
+          const parsed = parseImportedDateTimeValue(cell.v, { isExcelDateFormat: true });
+          cellText = parsed.detected ? parsed.display : String(cell.w ?? cell.v).trim();
+        } else {
+          cellText = String(cell.w ?? cell.v ?? '').trim();
+        }
+
+        if (cellText.length > 0) hasAnyValue = true;
+        rowCells.push(cellText);
+      }
+      if (hasAnyValue) {
+        grid.push(rowCells);
+      }
+    }
+  } else {
+    const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      blankrows: false,
+      raw: false,
+    });
+    for (const row of aoa) {
+      if (Array.isArray(row)) {
+        grid.push(row.map((cell) => String(cell ?? '').trim()));
+      }
+    }
+  }
 
   const { columns, rows } = normalizeGridRows(grid);
   if (columns.length === 0) {
@@ -689,16 +786,27 @@ export function buildFormAndRecordsFromExtractedTable(
   };
 
   const baseTs = Date.now();
+  const columnLabels = dataset.columns.map((c) => c.label);
+  const colDayFirst = columnLabels.map((_, cIdx) =>
+    detectColumnDayFirst(dataset.rows.map((r) => r[cIdx] || ''))
+  );
+
   const records: FormRecord[] = dataset.rows.map((row, rIdx) => {
     const recId = `rec-${baseTs}-${rIdx}-${Math.random().toString(36).slice(2, 5)}`;
     const data: Record<string, string> = {};
     fields.forEach((f, cIdx) => {
-      data[f.id] = (row[cIdx] ?? '').trim();
+      const rawCell = (row[cIdx] ?? '').trim();
+      const parsed = parseImportedDateTimeValue(rawCell, {
+        headerHint: f.label,
+        preferredDayFirst: colDayFirst[cIdx],
+      });
+      data[f.id] = parsed.detected ? parsed.display : rawCell;
     });
+    const detectedIso = extractRowTimestampIso(columnLabels, row, colDayFirst);
     return {
       id: recId,
       formId,
-      submittedAt: new Date(baseTs - rIdx * 1000).toISOString(),
+      submittedAt: detectedIso || new Date(baseTs - rIdx * 1000).toISOString(),
       status: 'Verified',
       syncState: 'Synced',
       source: 'scanner',
@@ -732,6 +840,11 @@ export function mapExtractedRowsToExistingForm(
     return targetForm.fields[cIdx]?.id || null;
   });
 
+  const columnLabels = dataset.columns.map((c) => c.label);
+  const colDayFirst = columnLabels.map((_, cIdx) =>
+    detectColumnDayFirst(dataset.rows.map((r) => r[cIdx] || ''))
+  );
+
   return dataset.rows.map((row, rIdx) => {
     const recId = `rec-${baseTs}-${rIdx}-${Math.random().toString(36).slice(2, 5)}`;
     const data: Record<string, string> = {};
@@ -741,13 +854,19 @@ export function mapExtractedRowsToExistingForm(
     row.forEach((cellVal, cIdx) => {
       const targetFieldId = fieldIndexByCol[cIdx];
       if (targetFieldId) {
-        data[targetFieldId] = (cellVal ?? '').trim();
+        const rawCell = (cellVal ?? '').trim();
+        const parsed = parseImportedDateTimeValue(rawCell, {
+          headerHint: columnLabels[cIdx],
+          preferredDayFirst: colDayFirst[cIdx],
+        });
+        data[targetFieldId] = parsed.detected ? parsed.display : rawCell;
       }
     });
+    const detectedIso = extractRowTimestampIso(columnLabels, row, colDayFirst);
     return {
       id: recId,
       formId: targetForm.id,
-      submittedAt: new Date(baseTs - rIdx * 1000).toISOString(),
+      submittedAt: detectedIso || new Date(baseTs - rIdx * 1000).toISOString(),
       status: 'Verified',
       syncState: 'Synced',
       source: 'scanner',

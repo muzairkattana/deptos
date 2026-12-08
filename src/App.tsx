@@ -217,7 +217,7 @@ import type { ToolSubTab } from './components/ToolsView';
 import type { BulkEmailInitialScope } from './components/BrevoEmailBroadcastHub';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate, type LoginPortalSection } from './components/SignInGate';
-import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallUI';
+import { OfflineIndicator } from './components/PWAInstallUI';
 import { NotificationCenter } from './components/NotificationCenter';
 import {
   readPersistedSelectedFormId,
@@ -256,6 +256,7 @@ import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
 import { SectionLoadingCard, SystemLoadingScreen } from './components/SystemLoadingScreen';
 import { resolveBootLoadingMode } from './utils/loadingScreen';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
+import type { WorkspaceFeatureItem } from './utils/workspaceSearch';
 import { computeUniversityShortName } from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
 import type { AttendanceMarkedEvent } from './components/AttendanceView';
@@ -327,6 +328,8 @@ const loadStudentSelfServicePortal = () =>
   import('./components/StudentSelfServicePortal').then((m) => ({ default: m.StudentSelfServicePortal }));
 const loadFormEmailInboxPanel = () =>
   import('./components/FormEmailInboxPanel').then((m) => ({ default: m.FormEmailInboxPanel }));
+const loadBrevoEmailBroadcastHub = () =>
+  import('./components/BrevoEmailBroadcastHub').then((m) => ({ default: m.BrevoEmailBroadcastHub }));
 
 const UniversityAdminView = lazy(loadUniversityAdminView);
 const FormsView = lazy(loadFormsView);
@@ -340,6 +343,7 @@ const FileDataImporterModal = lazy(loadFileDataImporterModal);
 const PublicQueryPortal = lazy(loadPublicQueryPortal);
 const StudentSelfServicePortal = lazy(loadStudentSelfServicePortal);
 const FormEmailInboxPanel = lazy(loadFormEmailInboxPanel);
+const BrevoEmailBroadcastHub = lazy(loadBrevoEmailBroadcastHub);
 
 const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
@@ -450,7 +454,8 @@ export default function App() {
   }, []);
   const [formsLaunchTab, setFormsLaunchTab] = useState<FormsLaunchTab>('preview');
   const [formsLaunchTrigger, setFormsLaunchTrigger] = useState<number>(0);
-  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('bulk-email');
+  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('qr-scanner');
+  const [queriesSubTab, setQueriesSubTab] = useState<'inbox' | 'broadcast'>('inbox');
   const [bulkEmailScope, setBulkEmailScope] = useState<BulkEmailInitialScope | null>(null);
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
   const [externalAttendanceFilter, setExternalAttendanceFilter] =
@@ -5722,8 +5727,8 @@ export default function App() {
         return;
       }
       if (item.target === 'bulk_email') {
-        setToolsSubTab('bulk-email');
-        navigateTab('tools');
+        setQueriesSubTab('broadcast');
+        navigateTab('queries');
         return;
       }
       if (item.target === 'settings') {
@@ -5731,6 +5736,345 @@ export default function App() {
       }
     },
     [forms, navigateTab, setSelectedFormId]
+  );
+
+  // Smoothly scroll and momentarily highlight any navigated feature or setting section
+  const scrollToSearchTarget = useCallback((targetKey: string) => {
+    const attemptScroll = (retriesLeft: number) => {
+      const el = document.querySelector<HTMLElement>(`[data-search-target="${targetKey}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('ring-2', 'ring-[var(--brand-primary)]', 'ring-offset-2', 'transition-shadow');
+        window.setTimeout(() => {
+          el.classList.remove('ring-2', 'ring-[var(--brand-primary)]', 'ring-offset-2');
+        }, 1800);
+        return;
+      }
+      if (retriesLeft > 0) {
+        window.setTimeout(() => attemptScroll(retriesLeft - 1), 120);
+      }
+    };
+    window.setTimeout(() => attemptScroll(6), 140);
+  }, []);
+
+  // Searchable catalog of every app feature, tool, action button, and Settings section
+  const workspaceSearchFeatures = useMemo<WorkspaceFeatureItem[]>(() => {
+    const items: WorkspaceFeatureItem[] = [
+      {
+        id: 'feature-payment-manager',
+        title: 'Payment Manager & Quick Pay',
+        subtitle: 'Set event fee, 1-tap Mark Paid checklist, EasyPaisa/JazzCash/Cash, proof review & export',
+        category: 'Feature',
+        locationLabel: 'Records → Payment Manager',
+        keywords: [
+          'payment',
+          'fee',
+          'fees',
+          'paid',
+          'unpaid',
+          'refund',
+          'easypaisa',
+          'jazzcash',
+          'cash',
+          'bank',
+          'slip',
+          'receipt',
+          'quick pay',
+          'pkr',
+          'money',
+          'collection',
+        ],
+      },
+      {
+        id: 'feature-create-form',
+        title: 'Form Builder & Field Editor',
+        subtitle: 'Create or customize registration forms, fields, payment fee settings, and quotas',
+        category: 'Feature',
+        locationLabel: 'Forms → Editor',
+        keywords: ['create form', 'new form', 'builder', 'fields', 'editor', 'registration form', 'quota'],
+      },
+      {
+        id: 'feature-certificates',
+        title: 'Certificate Studio & Verification',
+        subtitle: 'Design event certificates, upload templates, and batch export or dispatch PDFs',
+        category: 'Feature',
+        locationLabel: 'Forms → Certificates',
+        keywords: ['certificate', 'certificates', 'pdf', 'template', 'award', 'badge', 'diploma', 'verify'],
+      },
+      {
+        id: 'feature-import-file',
+        title: 'Import Excel, CSV, PDF or Google Form',
+        subtitle: 'Auto-detect columns and timestamps from Excel spreadsheets, CSV files, or Google Forms',
+        category: 'Action',
+        locationLabel: 'Universal File Importer',
+        keywords: [
+          'import',
+          'upload',
+          'excel',
+          'xlsx',
+          'csv',
+          'google form',
+          'sheet',
+          'spreadsheet',
+          'timestamp',
+          'migrate',
+        ],
+      },
+      {
+        id: 'feature-export-report',
+        title: 'Export Sheet, PDF Report & Attendance List',
+        subtitle: 'Download participant records as Excel, CSV, printable PDF, or payment sheet',
+        category: 'Action',
+        locationLabel: 'Export Center',
+        keywords: ['export', 'download', 'pdf', 'excel', 'report', 'sheet', 'print', 'csv'],
+      },
+      {
+        id: 'feature-attendance',
+        title: 'Attendance Sessions & Check-In',
+        subtitle: 'Create sessions, mark Present/Absent/Late, and scan QR codes at the gate',
+        category: 'Feature',
+        locationLabel: 'Attendance Tab',
+        keywords: ['attendance', 'present', 'absent', 'late', 'check in', 'checkin', 'session', 'roll call'],
+      },
+      {
+        id: 'feature-queries-inbox',
+        title: 'Student Queries & Support Inbox',
+        subtitle: 'Read and reply to student messages submitted via ?query= links',
+        category: 'Feature',
+        locationLabel: 'Queries Tab',
+        keywords: ['query', 'queries', 'inbox', 'messages', 'student question', 'support', 'reply', 'helpdesk'],
+      },
+      {
+        id: 'feature-email-broadcast',
+        title: 'Email Broadcast & Participant Announcements',
+        subtitle: 'Send announcements, QR passes, certificates, or reminders to form participants',
+        category: 'Feature',
+        locationLabel: 'Queries → Email Broadcast',
+        keywords: ['email', 'broadcast', 'send email', 'mail', 'newsletter', 'announcement', 'bulk email'],
+      },
+      {
+        id: 'feature-qr-scanner',
+        title: 'QR Verification Scanner',
+        subtitle: 'Scan participant QR entry passes with live camera for instant verification',
+        category: 'Tool',
+        locationLabel: 'Tools → QR Scanner',
+        keywords: ['qr', 'scan', 'scanner', 'camera', 'verify', 'pass', 'ticket', 'gate'],
+      },
+      {
+        id: 'feature-page-scanner',
+        title: 'Camera Page-to-Table Scanner',
+        subtitle: 'Capture printed attendance or registration sheets with camera OCR',
+        category: 'Tool',
+        locationLabel: 'Tools → Page Scanner',
+        keywords: ['ocr', 'page scanner', 'paper', 'sheet scanner', 'photo', 'camera table'],
+      },
+      {
+        id: 'feature-contacts',
+        title: 'Contacts & Share Directory',
+        subtitle: 'Manage department contacts, phone numbers, WhatsApp links, and share cards',
+        category: 'Tool',
+        locationLabel: 'Tools → Contacts & Share',
+        keywords: ['contacts', 'phone', 'whatsapp', 'directory', 'share', 'faculty', 'staff numbers'],
+      },
+      {
+        id: 'feature-notes',
+        title: 'Quick Admin Notes & Checklists',
+        subtitle: 'Pinned department notes, event checklists, and quick reminders',
+        category: 'Tool',
+        locationLabel: 'Tools → Quick Notes',
+        keywords: ['notes', 'checklist', 'memo', 'todo', 'reminder', 'scratchpad'],
+      },
+      {
+        id: 'feature-logs',
+        title: 'Activity Logs, Audit Trail & Devices',
+        subtitle: 'Inspect login history, active devices, and staff actions across the portal',
+        category: 'Feature',
+        locationLabel: 'Logs Tab',
+        keywords: ['logs', 'audit', 'activity', 'history', 'devices', 'sessions', 'security log'],
+      },
+      {
+        id: 'setting-branding',
+        title: 'University & Department Branding, Logo & Theme',
+        subtitle: 'Customize university name, department title, official logo, and accent color',
+        category: 'Setting',
+        locationLabel: 'Settings → Branding',
+        keywords: ['branding', 'logo', 'theme', 'color', 'accent', 'university name', 'department name', 'appearance'],
+      },
+      {
+        id: 'setting-cloud-session',
+        title: 'Cloud Sync & Account Session',
+        subtitle: 'Check Firestore cloud sync status, force refresh, or sign out',
+        category: 'Setting',
+        locationLabel: 'Settings → Cloud & Session',
+        keywords: ['cloud', 'sync', 'firestore', 'account', 'session', 'sign out', 'logout'],
+      },
+      {
+        id: 'setting-app-lock',
+        title: 'App Lock, Security PIN & Biometrics',
+        subtitle: 'Enable 4-digit PIN lock or fingerprint/face unlock for admin privacy',
+        category: 'Setting',
+        locationLabel: 'Settings → App Lock',
+        keywords: ['pin', 'lock', 'password', 'security', 'fingerprint', 'biometric', 'privacy'],
+      },
+      {
+        id: 'setting-staff-access',
+        title: 'Delegated Staff Access & Roles',
+        subtitle: 'Create Attendance, Form Creator, or Coordinator staff accounts and access codes',
+        category: 'Setting',
+        locationLabel: 'Settings → Staff Access',
+        keywords: ['staff', 'roles', 'delegate', 'permissions', 'team', 'coordinator', 'sub admin'],
+      },
+      {
+        id: 'setting-announcements',
+        title: 'Global Department Announcements',
+        subtitle: 'Post pinned notices and updates visible on department dashboards',
+        category: 'Setting',
+        locationLabel: 'Settings → Announcements',
+        keywords: ['announcement', 'notice', 'banner', 'bulletin'],
+      },
+      {
+        id: 'setting-backup',
+        title: 'JSON Backup & Workspace Restore',
+        subtitle: 'Download complete JSON backup or restore all forms and records from file',
+        category: 'Setting',
+        locationLabel: 'Settings → Backup & Restore',
+        keywords: ['backup', 'restore', 'json', 'export data', 'recovery', 'archive'],
+      },
+      {
+        id: 'setting-storage-logs',
+        title: 'Storage Manager, Clear Logs & Offline Cache',
+        subtitle: 'View device storage usage, clear old logs or email inbox threads, and save offline snapshot',
+        category: 'Setting',
+        locationLabel: 'Settings → Storage & Offline',
+        keywords: ['storage', 'clear logs', 'clear inbox', 'cleanup', 'cache', 'offline', 'quota', 'delete logs', 'memory'],
+      },
+      {
+        id: 'setting-install-app',
+        title: 'Install Mobile App & Offline Mode (PWA)',
+        subtitle: 'Install DeptOS on phone or desktop home screen for full offline data access',
+        category: 'Setting',
+        locationLabel: 'Settings → Mobile App Install',
+        keywords: ['install', 'pwa', 'mobile app', 'phone', 'android', 'ios', 'home screen', 'offline app'],
+      },
+    ];
+
+    if (!staffSession && !departmentSession) {
+      items.push({
+        id: 'feature-university-portals',
+        title: 'University Department Portals & Executive Hub',
+        subtitle: 'Create, inspect, and switch across all university department portals',
+        category: 'Feature',
+        locationLabel: 'University Tab',
+        keywords: ['university', 'departments', 'portals', 'super admin', 'campus', 'executive'],
+      });
+    }
+
+    return items;
+  }, [departmentSession, staffSession]);
+
+  const handleSelectSearchFeature = useCallback(
+    (feature: WorkspaceFeatureItem) => {
+      switch (feature.id) {
+        case 'feature-payment-manager':
+          if (!selectedFormId && forms[0]) setSelectedFormId(forms[0].id);
+          setExternalRecordFilter(null);
+          navigateTab('records');
+          scrollToSearchTarget('payment-manager');
+          break;
+        case 'feature-create-form':
+          setFormsLaunchTab('editor');
+          setFormsLaunchTrigger((n) => n + 1);
+          navigateTab('forms');
+          break;
+        case 'feature-certificates':
+          setFormsLaunchTab('certificates');
+          setFormsLaunchTrigger((n) => n + 1);
+          navigateTab('forms');
+          break;
+        case 'feature-import-file':
+          setFileImporterOpen(true);
+          break;
+        case 'feature-export-report': {
+          const targetFormId = selectedFormId || forms[0]?.id || null;
+          if (targetFormId) {
+            setExportFormId(targetFormId);
+          } else {
+            showToast('Create or import a form first to export reports.', 'info');
+            navigateTab('forms');
+          }
+          break;
+        }
+        case 'feature-attendance':
+          navigateTab('attendance');
+          break;
+        case 'feature-queries-inbox':
+          setQueriesSubTab('inbox');
+          navigateTab('queries');
+          break;
+        case 'feature-email-broadcast':
+          setQueriesSubTab('broadcast');
+          navigateTab('queries');
+          break;
+        case 'feature-qr-scanner':
+          setToolsSubTab('qr-scanner');
+          navigateTab('tools');
+          break;
+        case 'feature-page-scanner':
+          setToolsSubTab('page-scanner');
+          navigateTab('tools');
+          break;
+        case 'feature-contacts':
+          setToolsSubTab('contacts');
+          navigateTab('tools');
+          break;
+        case 'feature-notes':
+          setToolsSubTab('notes');
+          navigateTab('tools');
+          break;
+        case 'feature-logs':
+          navigateTab('logs');
+          break;
+        case 'feature-university-portals':
+          navigateTab('university');
+          break;
+        case 'setting-branding':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-branding');
+          break;
+        case 'setting-cloud-session':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-cloud-session');
+          break;
+        case 'setting-app-lock':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-app-lock');
+          break;
+        case 'setting-staff-access':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-staff-access');
+          break;
+        case 'setting-announcements':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-announcements');
+          break;
+        case 'setting-backup':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-backup');
+          break;
+        case 'setting-storage-logs':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-storage-logs');
+          break;
+        case 'setting-install-app':
+          navigateTab('settings');
+          scrollToSearchTarget('settings-install-app');
+          break;
+        default:
+          navigateTab('home');
+          break;
+      }
+    },
+    [forms, navigateTab, scrollToSearchTarget, selectedFormId, setSelectedFormId, showToast]
   );
 
   const handleSaveOfflineSnapshotNow = useCallback(async () => {
@@ -8107,6 +8451,7 @@ export default function App() {
                   contacts={contacts}
                   notes={notes}
                   departments={isUniversityAdmin ? universityRegistry.departments : []}
+                  features={workspaceSearchFeatures}
                   isUniversityAdmin={isUniversityAdmin}
                   onSelectForm={(formId, targetTab = 'forms') => {
                     setSelectedFormId(formId);
@@ -8114,6 +8459,8 @@ export default function App() {
                   }}
                   onSelectRecord={(rec) => {
                     setSelectedFormId(rec.formId);
+                    setExternalRecordFilter(null);
+                    setFocusedRecordId(rec.id);
                     navigateTab('records');
                   }}
                   onSelectContact={() => {
@@ -8127,6 +8474,7 @@ export default function App() {
                   onSelectDepartment={(dept) => {
                     void handleOpenDepartmentPortal(dept.id, 'home');
                   }}
+                  onSelectFeature={handleSelectSearchFeature}
                   onNavigateTab={navigateTab}
                   onOpenQrScanner={() => {
                     setToolsSubTab('qr-scanner');
@@ -8191,18 +8539,6 @@ export default function App() {
               </div>
             </div>
           </header>
-
-          {/* Installable Offline Mobile App Banner (auto-hides once installed or dismissed) */}
-          {!isStaffPortal && (
-            <div className="w-full max-w-[1360px] mx-auto">
-              <PWAInstallBanner
-                appShortName={appShortName}
-                universityName={settings.universityName}
-                logoUrl={universityLogoUrl}
-                onToast={showToast}
-              />
-            </div>
-          )}
 
           {/* Main Workspace Content (Supports Left/Right Touch Swipe Page Switching) */}
           <main
@@ -8680,8 +9016,8 @@ export default function App() {
                       selectedRecordIds,
                       nonce: Date.now(),
                     });
-                    setToolsSubTab('bulk-email');
-                    navigateTab('tools');
+                    setQueriesSubTab('broadcast');
+                    navigateTab('queries');
                   }}
                   onOpenFileImporter={() => setFileImporterOpen(true)}
                   onOpenPageScanner={() => {
@@ -8729,49 +9065,90 @@ export default function App() {
                         )}
                       </h1>
                       <p className="text-xs text-slate-600 mt-1">
-                        View and reply directly to all student queries submitted via <span className="font-mono-tabular">?query=...</span> links, manage sent broadcasts, or clear old inbox logs.
+                        View and reply directly to student queries submitted via <span className="font-mono-tabular">?query=...</span> links, send participant announcements, or clear old inbox logs.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setToolsSubTab('bulk-email');
-                        navigateTab('tools');
-                      }}
-                      className="min-h-[40px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs"
-                    >
-                      <Mail className="w-4 h-4" />
-                      Bulk Email Studio
-                    </button>
+                    <div className="inline-flex rounded-xl bg-white/90 border border-slate-200 p-1 shrink-0 self-start sm:self-center shadow-2xs">
+                      <button
+                        type="button"
+                        data-testid="queries-tab-inbox-btn"
+                        onClick={() => setQueriesSubTab('inbox')}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                          queriesSubTab === 'inbox'
+                            ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Inbox className="w-3.5 h-3.5" />
+                        Queries Inbox
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="queries-tab-broadcast-btn"
+                        onClick={() => setQueriesSubTab('broadcast')}
+                        className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                          queriesSubTab === 'broadcast'
+                            ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Compose Email
+                      </button>
+                    </div>
                   </section>
 
-                  <FormEmailInboxPanel
-                    forms={forms}
-                    settings={settings}
-                    threads={formEmailThreads}
-                    defaultFormId={selectedFormId || 'ALL'}
-                    initialThreadId={focusedQueryThreadId}
-                    onSelectForm={(fid) => {
-                      if (fid && fid !== 'ALL') setSelectedFormId(fid);
-                    }}
-                    senderName={
-                      brevoStatusSummary?.defaultSenderName ||
-                      settings.departmentName ||
-                      'Department Portal'
-                    }
-                    senderEmail={
-                      brevoStatusSummary?.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL
-                    }
-                    replyToEmail={
-                      brevoStatusSummary?.suggestedReplyTo ||
-                      DEFAULT_UNIVERSITY_SENDER_EMAIL
-                    }
-                    mailConnected={Boolean(brevoStatusSummary?.configured)}
-                    onUpsertThread={handleUpsertFormEmailThread}
-                    onDeleteThread={handleDeleteFormEmailThread}
-                    onClearThreads={handleClearFormEmailThreads}
-                    onToast={showToast}
-                  />
+                  {queriesSubTab === 'inbox' ? (
+                    <FormEmailInboxPanel
+                      forms={forms}
+                      settings={settings}
+                      threads={formEmailThreads}
+                      defaultFormId={selectedFormId || 'ALL'}
+                      initialThreadId={focusedQueryThreadId}
+                      onSelectForm={(fid) => {
+                        if (fid && fid !== 'ALL') setSelectedFormId(fid);
+                      }}
+                      senderName={
+                        brevoStatusSummary?.defaultSenderName ||
+                        settings.departmentName ||
+                        'Department Portal'
+                      }
+                      senderEmail={
+                        brevoStatusSummary?.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL
+                      }
+                      replyToEmail={
+                        brevoStatusSummary?.suggestedReplyTo ||
+                        DEFAULT_UNIVERSITY_SENDER_EMAIL
+                      }
+                      mailConnected={Boolean(brevoStatusSummary?.configured)}
+                      onUpsertThread={handleUpsertFormEmailThread}
+                      onDeleteThread={handleDeleteFormEmailThread}
+                      onClearThreads={handleClearFormEmailThreads}
+                      onToast={showToast}
+                    />
+                  ) : (
+                    <BrevoEmailBroadcastHub
+                      forms={forms}
+                      records={records}
+                      contacts={contacts}
+                      settings={settings}
+                      selectedFormId={selectedFormId}
+                      onSelectForm={setSelectedFormId}
+                      initialScope={bulkEmailScope}
+                      externalThreads={formEmailThreads}
+                      onUpsertExternalThread={handleUpsertFormEmailThread}
+                      onDeleteExternalThread={handleDeleteFormEmailThread}
+                      onClearExternalThreads={handleClearFormEmailThreads}
+                      onBrevoStatusChange={setBrevoStatusSummary}
+                      onUpdateRecord={(recordId, patch) => {
+                        const existing = records.find((r) => r.id === recordId);
+                        if (existing) {
+                          handleUpdateRecord({ ...existing, ...patch });
+                        }
+                      }}
+                      onToast={showToast}
+                    />
+                  )}
                 </div>
               )}
 
@@ -8786,18 +9163,6 @@ export default function App() {
                   settings={settings}
                   selectedFormId={selectedFormId}
                   onSelectForm={setSelectedFormId}
-                  formEmailThreads={formEmailThreads}
-                  onUpsertFormEmailThread={handleUpsertFormEmailThread}
-                  onDeleteFormEmailThread={handleDeleteFormEmailThread}
-                  onClearFormEmailThreads={handleClearFormEmailThreads}
-                  onBrevoStatusChange={setBrevoStatusSummary}
-                  bulkEmailInitialScope={bulkEmailScope}
-                  onUpdateRecord={(recordId, patch) => {
-                    const existing = records.find((r) => r.id === recordId);
-                    if (existing) {
-                      handleUpdateRecord({ ...existing, ...patch });
-                    }
-                  }}
                   onOpenScannedRecord={(record) => {
                     setSelectedFormId(record.formId);
                     setExternalRecordFilter(null);

@@ -6,9 +6,35 @@ import type {
   FormRecord,
 } from '../types';
 
-export type SearchScope = 'all' | 'forms' | 'records' | 'contacts' | 'notes' | 'departments';
+export type SearchScope =
+  | 'all'
+  | 'features'
+  | 'forms'
+  | 'records'
+  | 'contacts'
+  | 'notes'
+  | 'departments';
+
+export interface WorkspaceFeatureItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: 'Feature' | 'Setting' | 'Action' | 'Tool' | 'Portal';
+  locationLabel: string;
+  keywords: string[];
+  actionLabel?: string;
+}
 
 export type SearchResultItem =
+  | {
+      kind: 'feature';
+      id: string;
+      title: string;
+      subtitle: string;
+      meta: string;
+      score: number;
+      feature: WorkspaceFeatureItem;
+    }
   | {
       kind: 'form';
       id: string;
@@ -63,6 +89,7 @@ export type SearchResultItem =
 export interface WorkspaceSearchInput {
   query: string;
   scope: SearchScope;
+  features?: WorkspaceFeatureItem[];
   forms: DeptForm[];
   records: FormRecord[];
   contacts: DeptContact[];
@@ -74,6 +101,7 @@ export interface WorkspaceSearchInput {
 
 export interface WorkspaceSearchCounts {
   all: number;
+  features: number;
   forms: number;
   records: number;
   contacts: number;
@@ -85,6 +113,7 @@ export interface WorkspaceSearchResponse {
   query: string;
   tokens: string[];
   counts: WorkspaceSearchCounts;
+  features: Extract<SearchResultItem, { kind: 'feature' }>[];
   forms: Extract<SearchResultItem, { kind: 'form' }>[];
   records: Extract<SearchResultItem, { kind: 'record' }>[];
   contacts: Extract<SearchResultItem, { kind: 'contact' }>[];
@@ -231,6 +260,7 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
   const tokens = tokenizeSearchQuery(input.query);
   const emptyCounts: WorkspaceSearchCounts = {
     all: 0,
+    features: 0,
     forms: 0,
     records: 0,
     contacts: 0,
@@ -243,6 +273,7 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
       query: input.query.trim(),
       tokens: [],
       counts: emptyCounts,
+      features: [],
       forms: [],
       records: [],
       contacts: [],
@@ -396,13 +427,38 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
     allDepartments.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
   }
 
+  const allFeatures: Extract<SearchResultItem, { kind: 'feature' }>[] = [];
+  if (Array.isArray(input.features)) {
+    for (const feature of input.features) {
+      const score = scoreSearchMatch(
+        tokens,
+        [feature.title, feature.locationLabel],
+        [feature.subtitle, feature.category, ...feature.keywords]
+      );
+      if (score > 0) {
+        allFeatures.push({
+          kind: 'feature',
+          id: feature.id,
+          title: feature.title,
+          subtitle: feature.subtitle,
+          meta: feature.locationLabel || feature.category,
+          score,
+          feature,
+        });
+      }
+    }
+    allFeatures.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+  }
+
   const counts: WorkspaceSearchCounts = {
     all:
+      allFeatures.length +
       allForms.length +
       allRecords.length +
       allContacts.length +
       allNotes.length +
       allDepartments.length,
+    features: allFeatures.length,
     forms: allForms.length,
     records: allRecords.length,
     contacts: allContacts.length,
@@ -410,6 +466,8 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
     departments: allDepartments.length,
   };
 
+  const features =
+    input.scope === 'all' || input.scope === 'features' ? allFeatures.slice(0, limit) : [];
   const forms =
     input.scope === 'all' || input.scope === 'forms' ? allForms.slice(0, limit) : [];
   const records =
@@ -423,6 +481,7 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
 
   const flat: SearchResultItem[] = [
     ...departments,
+    ...features,
     ...forms,
     ...records,
     ...contacts,
@@ -433,6 +492,7 @@ export function runWorkspaceSearch(input: WorkspaceSearchInput): WorkspaceSearch
     query: input.query.trim(),
     tokens,
     counts,
+    features,
     forms,
     records,
     contacts,

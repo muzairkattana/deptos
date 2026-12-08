@@ -1,5 +1,10 @@
 import type { FieldType, FormField } from '../types';
 import type { TitledExternalResponse } from './formSync';
+import {
+  detectColumnDayFirst,
+  isTimestampColumnHeader,
+  parseImportedDateTimeValue,
+} from './importTimestampParser';
 
 export interface ValidatedGoogleFormUrl {
   ok: boolean;
@@ -482,10 +487,14 @@ export function parseCsvToTitledResponses(csvText: string): TitledExternalRespon
   if (rows.length < 2) return [];
 
   const headers = rows[0].map((h) => h.trim());
+  const dataRows = rows.slice(1);
+  const colDayFirst = headers.map((_, cIdx) =>
+    detectColumnDayFirst(dataRows.map((r) => r[cIdx] || ''))
+  );
   const results: TitledExternalResponse[] = [];
 
-  for (let r = 1; r < rows.length; r += 1) {
-    const cells = rows[r];
+  for (let r = 0; r < dataRows.length; r += 1) {
+    const cells = dataRows[r];
     const answers: Record<string, string> = {};
     let submittedAt: string | undefined;
     let respondentEmail: string | undefined;
@@ -494,17 +503,29 @@ export function parseCsvToTitledResponses(csvText: string): TitledExternalRespon
       const value = (cells[cIdx] ?? '').trim();
       if (!header || !value) return;
       const lower = header.toLowerCase();
-      if (lower === 'timestamp' || lower === 'submitted at' || lower === 'submission time') {
-        const parsedDate = Date.parse(value);
-        if (!Number.isNaN(parsedDate)) {
-          submittedAt = new Date(parsedDate).toISOString();
+      if (isTimestampColumnHeader(header) || lower === 'timestamp' || lower === 'submitted at' || lower === 'submission time') {
+        const parsed = parseImportedDateTimeValue(value, {
+          headerHint: header,
+          preferredDayFirst: colDayFirst[cIdx],
+        });
+        if (parsed.detected && parsed.iso) {
+          submittedAt = parsed.iso;
+        } else {
+          const fallbackMs = Date.parse(value);
+          if (!Number.isNaN(fallbackMs)) {
+            submittedAt = new Date(fallbackMs).toISOString();
+          }
         }
         return;
       }
       if (lower === 'email address' || lower === 'email') {
         respondentEmail = value;
       }
-      answers[header] = value;
+      const parsedCell = parseImportedDateTimeValue(value, {
+        headerHint: header,
+        preferredDayFirst: colDayFirst[cIdx],
+      });
+      answers[header] = parsedCell.detected ? parsedCell.display : value;
     });
 
     if (Object.keys(answers).length === 0) continue;

@@ -126,10 +126,20 @@ export function isLegacySampleId(id: string | undefined): boolean {
  * from previously cached local workspaces so the live production system stays 100% clean.
  */
 export function stripLegacySampleData(data: WorkspacePersistedData): WorkspacePersistedData {
-  const cleanForms = (data.forms || []).filter((f) => !f.isSample && !isLegacySampleId(f.id));
   const cleanRecords = (data.records || []).filter(
     (r) => !r.isSample && !isLegacySampleId(r.id) && !isLegacySampleId(r.formId)
   );
+  const formIdsWithRecords = new Set(cleanRecords.map((r) => r.formId));
+  const cleanForms = (data.forms || []).filter((f) => {
+    if (f.isSample || isLegacySampleId(f.id)) return false;
+    // Remove untouched auto-created system default welcome form (only when it has 0 real submissions)
+    const isAutoWelcomeForm =
+      f.id.endsWith('-welcome') &&
+      f.title.trim() === 'General Event & Program Registration' &&
+      !formIdsWithRecords.has(f.id);
+    if (isAutoWelcomeForm) return false;
+    return true;
+  });
   const cleanContacts = (data.contacts || []).filter(
     (c) => !c.isSample && !isLegacySampleId(c.id)
   );
@@ -201,7 +211,7 @@ export function createBlankWorkspaceData(
   }
 ): WorkspacePersistedData {
   const settings = createDefaultSettings(params);
-  if (params.includeStarterForm === false) {
+  if (params.includeStarterForm !== true) {
     return {
       workspaceId,
       forms: [],

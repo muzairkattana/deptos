@@ -8,8 +8,6 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
@@ -197,17 +195,3 @@ export async function signOutFirebaseUser(): Promise<void> {
   await firebaseSignOut(auth);
 }
 
-// Startup Firestore connectivity validation check (only when browser is online)
-async function testConnection(): Promise<void> {
-  if (!db) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch {
-    // Offline persistence seamlessly serves cached local data when server is unreachable
-  }
-}
-
-if (typeof window !== 'undefined' && isFirestoreConfigured) {
-  void testConnection();
-}

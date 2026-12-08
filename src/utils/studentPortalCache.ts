@@ -1,6 +1,8 @@
 import type { DeptForm, DeptSettings, FormRecord, RecordStatus } from '../types';
 import {
+  extractEmailLocalIdToken,
   normalizeLookupToken,
+  normalizePhoneLookupToken,
   type StudentPortalRegistrationItem,
 } from './studentPortalEngine';
 import { evaluateParticipantEligibility } from './attendanceSessions';
@@ -245,18 +247,26 @@ export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery:
     return false;
   }
   const token = normalizeLookupToken(trimmed);
+  const phoneTok = normalizePhoneLookupToken(trimmed);
   if (token.length < 4) return false;
   if (
     (Boolean(entry.regNo) && normalizeLookupToken(entry.regNo) === token) ||
-    (Boolean(entry.verificationCode) && normalizeLookupToken(entry.verificationCode) === token)
+    (Boolean(entry.verificationCode) && normalizeLookupToken(entry.verificationCode) === token) ||
+    (Boolean(entry.recordId) && normalizeLookupToken(entry.recordId) === token) ||
+    (Boolean(entry.email) && extractEmailLocalIdToken(entry.email) === token)
   ) {
     return true;
   }
   for (const [key, val] of Object.entries(entry.safeData || {})) {
     if (key.startsWith('__') || SENSITIVE_FIELD_RE.test(key)) continue;
     const cleanVal = String(val || '').trim();
-    if (!cleanVal || cleanVal.includes('@')) continue;
+    if (!cleanVal) continue;
+    if (cleanVal.includes('@')) {
+      if (extractEmailLocalIdToken(cleanVal) === token) return true;
+      continue;
+    }
     if (normalizeLookupToken(cleanVal) === token) return true;
+    if (phoneTok && normalizePhoneLookupToken(cleanVal) === phoneTok) return true;
   }
   return false;
 }

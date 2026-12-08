@@ -58,6 +58,8 @@ interface StudentSelfServicePortalProps {
   appShortName: string;
   sources: StudentPortalWorkspaceSource[];
   isLoadingSources?: boolean;
+  firebaseAuthReady?: boolean;
+  firebaseUserId?: string | null;
   initialQuery?: string;
   onExitToLogin?: () => void;
   onToast?: (message: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
@@ -71,6 +73,8 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   appShortName,
   sources,
   isLoadingSources = false,
+  firebaseAuthReady = true,
+  firebaseUserId = null,
   initialQuery = '',
   onExitToLogin,
   onToast,
@@ -128,14 +132,20 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       .map((entry) => hydratePortalItemFromCloudEntry({ entry, origin }));
   }, [submittedQuery, cachedSession]);
 
-  // Layers 3 & 4: Parallel Live Firestore Cloud Lookup (public stuidx_ + authenticated fallback)
+  const activeLookupKey = submittedQuery.trim()
+    ? `${submittedQuery.trim()}::${firebaseUserId || 'anon'}`
+    : '';
+
+  // Layers 3 & 4: Parallel Live Firestore Cloud Lookup (public stuidx_ + authenticated cross-department fallback)
   // AND Privacy-Safe Server API Lookup (/api/student-portal/lookup) so ANY phone/device works online!
+  // Re-runs automatically if Firebase Auth finishes restoring a signed-in admin session after mount.
   useEffect(() => {
     const q = submittedQuery.trim();
+    const lookupKey = q ? `${q}::${firebaseUserId || 'anon'}` : '';
     if (!q || isOffline) {
       setCloudItems([]);
       setCloudLoading(false);
-      setCloudCheckedQuery(q);
+      setCloudCheckedQuery(lookupKey);
       return;
     }
 
@@ -145,19 +155,27 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     setCloudItems([]);
 
     const origin = window.location.origin;
+    let latestFsItems: StudentPortalRegistrationItem[] = [];
+    let latestApiItems: StudentPortalRegistrationItem[] = [];
 
     const firestorePromise: Promise<StudentPortalRegistrationItem[]> = isFirestoreConfigured
       ? Promise.race([
           fetchStudentPortalRecordsFromFirestore(q, origin).catch(() => []),
           new Promise<StudentPortalRegistrationItem[]>((resolve) =>
-            window.setTimeout(() => resolve([]), 6000)
+            window.setTimeout(() => resolve([]), 12000)
           ),
-        ])
+        ]).then((items) => {
+          if (active && items.length > 0) {
+            latestFsItems = items;
+            setCloudItems(mergeStudentPortalItems(latestApiItems, latestFsItems));
+          }
+          return items;
+        })
       : Promise.resolve([]);
 
     const serverPromise: Promise<StudentPortalRegistrationItem[]> = (async () => {
       try {
-        const timer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 4000) : null;
+        const timer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 5000) : null;
         const res = await fetch(
           `/api/student-portal/lookup?q=${encodeURIComponent(q)}`,
           abortCtrl ? { signal: abortCtrl.signal } : undefined
@@ -173,7 +191,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           }>;
         };
         if (!Array.isArray(payload.results)) return [];
-        return payload.results
+        const hydrated = payload.results
           .filter((r) => r && r.entry && r.entry.recordId && r.entry.formId)
           .map((r) =>
             hydratePortalItemFromCloudEntry({
@@ -183,6 +201,11 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               origin,
             })
           );
+        if (active && hydrated.length > 0) {
+          latestApiItems = hydrated;
+          setCloudItems(mergeStudentPortalItems(latestApiItems, latestFsItems));
+        }
+        return hydrated;
       } catch {
         return [];
       }
@@ -192,12 +215,12 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       .then(([fsItems, apiItems]) => {
         if (!active) return;
         setCloudItems(mergeStudentPortalItems(apiItems, fsItems));
-        setCloudCheckedQuery(q);
+        setCloudCheckedQuery(lookupKey);
       })
       .catch(() => {
         if (!active) return;
         setCloudItems([]);
-        setCloudCheckedQuery(q);
+        setCloudCheckedQuery(lookupKey);
       })
       .finally(() => {
         if (active) setCloudLoading(false);
@@ -207,7 +230,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       active = false;
       abortCtrl?.abort();
     };
-  }, [submittedQuery, isOffline]);
+  }, [submittedQuery, isOffline, firebaseUserId]);
 
   // Merge all 3 layers (Local + Cloud + Offline Cache) with deduplication
   const matchedItems = useMemo(() => {
@@ -359,7 +382,10 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   const waitingForFirstCloudLookup =
     Boolean(submittedQuery) &&
     matchedItems.length === 0 &&
-    (isLoadingSources || cloudLoading || (!isOffline && cloudCheckedQuery !== submittedQuery));
+    (isLoadingSources ||
+      (!isOffline && !firebaseAuthReady) ||
+      cloudLoading ||
+      (!isOffline && cloudCheckedQuery !== activeLookupKey));
 
   const feeCount = useMemo(
     () => matchedItems.filter((i) => i.payment.feeRequired).length,
@@ -444,7 +470,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               Check Registrations, QR Entry Passes, Attendance &amp; Certificates
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Enter your exact Registration Number, University Email, or Verification Code to view your personal event status, save QR passes offline, and download verified certificates.
+              Enter your exact Registration Number, Email address, Phone/WhatsApp, or Verification Code to view your personal event status, save QR passes offline, and download verified certificates.
             </p>
           </div>
 
@@ -463,8 +489,8 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                   setQueryInput(e.target.value);
                   if (queryError) setQueryError(null);
                 }}
-                placeholder="Enter Registration No (e.g. CS-2026-042) or Email address…"
-                aria-label="Student Registration Number or Email"
+                placeholder="Enter Registration No (e.g. 23mdbcs468), Email, Phone, or Pass ID…"
+                aria-label="Student Registration Number, Email, Phone, or Pass ID"
                 className="w-full min-h-[46px] pl-10 pr-10 rounded-xl border border-slate-300/90 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15"
               />
               {queryInput && (
@@ -562,7 +588,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
               {isOffline
                 ? 'You are currently offline and no pass for this ID is saved on this device yet. Connect once to sync your records for offline access.'
-                : 'Double-check your exact Registration Number, University Email, or Pass ID used when submitting the event form. If you just registered, ask your coordinator to sync or try again shortly.'}
+                : 'Double-check your exact Registration Number, Email, Phone/WhatsApp, or Pass ID used on the form. For existing cloud registrations, ask your coordinator to sign in once or tap Sync Cloud so all departments are published to the Student Portal.'}
             </p>
           </section>
         )}

@@ -94,17 +94,69 @@ export interface StudentPortalProfileSummary {
 }
 
 const EMAIL_LOOKUP_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMBEDDED_EMAIL_REGEX = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/;
 
 export function normalizeLookupToken(raw: string): string {
   return String(raw ?? '')
     .trim()
     .toLowerCase()
-    .replace(/[\s_-]+/g, '');
+    .replace(/[\s_\-/.]+/g, '');
+}
+
+/**
+ * Normalizes local or international mobile numbers (e.g. 0343-3885835, +92 343 3885835, 923433885835)
+ * to a canonical subscriber key (`phone:<last10digits>`) so students can also look up their record
+ * by their registered phone/WhatsApp number, while strictly rejecting 13-digit CNIC numbers.
+ */
+export function normalizePhoneLookupToken(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed.includes('@')) return '';
+  // Never treat 13-digit CNIC patterns (e.g. 16101-1234567-1 or 1610112345671) as phone numbers
+  if (CNIC_VALUE_RE.test(trimmed)) return '';
+  // Reject strings containing letters (those are RegNos / Pass Codes, not phone numbers)
+  if (/[a-zA-Z]/.test(trimmed)) return '';
+  const digits = trimmed.replace(/\D+/g, '');
+  if (digits.length === 13 && !trimmed.startsWith('+') && !digits.startsWith('0092')) {
+    return '';
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return `phone:${digits.slice(1)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('92')) {
+    return `phone:${digits.slice(2)}`;
+  }
+  if (digits.length === 14 && digits.startsWith('0092')) {
+    return `phone:${digits.slice(4)}`;
+  }
+  if (digits.length === 10 && digits.startsWith('3')) {
+    return `phone:${digits}`;
+  }
+  if (digits.length >= 10 && digits.length <= 15 && (trimmed.startsWith('+') || digits.startsWith('00'))) {
+    return `phone:${digits.slice(-10)}`;
+  }
+  return '';
+}
+
+/**
+ * Extracts a university registration ID embedded as the local-part of an email address
+ * (e.g. `23mdbcs468` from `23mdbcs468@uetmardan.edu.pk`), ONLY when it looks like a real
+ * alphanumeric student ID (contains both letters and digits, length 5..32) so plain names
+ * like `ali@gmail.com` are never misindexed as IDs.
+ */
+export function extractEmailLocalIdToken(email: string): string {
+  const clean = String(email ?? '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return '';
+  const localPart = clean.slice(0, atIdx);
+  const compact = normalizeLookupToken(localPart);
+  if (compact.length < 5 || compact.length > 32) return '';
+  if (!/[a-z]/.test(compact) || !/\d/.test(compact)) return '';
+  return compact;
 }
 
 /**
  * Prevents broad wildcard or single-character scraping of other students' registrations.
- * Requires either a full email address or a Registration / Roll / Verification ID (>= 4 alphanumeric chars).
+ * Requires either a full email address or a Registration / Roll / Phone / Verification ID (>= 4 chars).
  */
 export function validateStudentLookupQuery(raw: string): {
   valid: boolean;
@@ -113,7 +165,7 @@ export function validateStudentLookupQuery(raw: string): {
 } {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) {
-    return { valid: false, error: 'Enter your Registration No, Email address, or Verification Code.' };
+    return { valid: false, error: 'Enter your Registration No, Email address, Phone, or Verification Code.' };
   }
   if (trimmed.includes('@')) {
     if (!EMAIL_LOOKUP_REGEX.test(trimmed)) {
@@ -125,7 +177,7 @@ export function validateStudentLookupQuery(raw: string): {
   if (compact.length < 4) {
     return {
       valid: false,
-      error: 'Enter your full Registration No or Verification Code (at least 4 characters).',
+      error: 'Enter your full Registration No, Phone, or Verification Code (at least 4 characters).',
     };
   }
   return { valid: true, kind: 'reg_or_code' };
@@ -136,23 +188,24 @@ function extractSemesterForStudent(record: FormRecord, form?: DeptForm | null): 
     const semField = form.fields.find((f) =>
       /\b(semester|sem|batch|session|year)\b/i.test(`${f.id} ${f.label}`)
     );
-    if (semField && record.data[semField.id]?.trim()) {
-      return record.data[semField.id].trim();
+    if (semField && String(record.data[semField.id] ?? '').trim()) {
+      return String(record.data[semField.id]).trim();
     }
   }
-  return (record.data.semester || record.data.Semester || '').trim();
+  return String(record.data.semester || record.data.Semester || '').trim();
 }
 
 const SENSITIVE_LOOKUP_KEY_RE =
   /(?:^|[\s_-])(cnic|nic|national[\s_-]?id|b[\s_-]?form|passport|password|passcode|pin)(?:$|[\s_-])/i;
-const CNIC_VALUE_RE = /^\d{5}-?\d{7}-?\d$/;
+const CNIC_VALUE_RE = /^\d{5}[-\s]?\d{7}[-\s]?\d$/;
 const CUSTOM_ID_KEY_RE =
   /(?:^|[\s_-])(reg|registration|roll|cms|student[\s_-]?id|student[\s_-]?no|student[\s_-]?number|uni[\s_-]?id|university[\s_-]?id|seat[\s_-]?no|id[\s_-]?no|id[\s_-]?number|emp|employee[\s_-]?id)(?:$|[\s_-])/i;
 
 /**
  * Extracts all privacy-safe exact lookup identifiers (email, reg/roll/CMS ID, verification code,
- * and exact custom non-CNIC identifiers) for a student record so custom Form Builder fields
- * never miss an exact Email or Registration Number lookup.
+ * university email local-part IDs, phone/WhatsApp subscriber tokens, and exact custom non-CNIC
+ * identifiers) for a student record so custom Form Builder & Google Form fields never miss
+ * an exact Email, Registration Number, Phone, or Pass ID lookup.
  */
 export function extractAllStudentLookupTokens(
   record: Pick<FormRecord, 'id' | 'formId' | 'data' | 'verificationCode' | 'lastEmailRecipient'>,
@@ -172,9 +225,22 @@ export function extractAllStudentLookupTokens(
   const emailSet = new Set<string>();
   const idTokenSet = new Set<string>();
 
-  if (email) emailSet.add(email.trim().toLowerCase());
+  const addEmailWithLocalId = (rawEmail: string) => {
+    const clean = rawEmail.trim().toLowerCase();
+    if (!clean || !EMAIL_LOOKUP_REGEX.test(clean)) return;
+    emailSet.add(clean);
+    const localId = extractEmailLocalIdToken(clean);
+    if (localId) {
+      idTokenSet.add(localId);
+    }
+  };
+
+  if (email) addEmailWithLocalId(email);
   if (regNo) idTokenSet.add(regNo.trim());
   if (verificationCode) idTokenSet.add(verificationCode.trim());
+  if (record.id && String(record.id).trim().length >= 4) {
+    idTokenSet.add(String(record.id).trim());
+  }
 
   const fieldLabelById = new Map<string, string>();
   if (form?.fields) {
@@ -191,8 +257,18 @@ export function extractAllStudentLookupTokens(
     if (!val || val.startsWith('data:') || CNIC_VALUE_RE.test(val)) continue;
 
     if (EMAIL_LOOKUP_REGEX.test(val)) {
-      emailSet.add(val.toLowerCase());
+      addEmailWithLocalId(val);
       continue;
+    }
+
+    const embeddedEmail = val.match(EMBEDDED_EMAIL_REGEX);
+    if (embeddedEmail?.[1]) {
+      addEmailWithLocalId(embeddedEmail[1]);
+    }
+
+    const phoneTok = normalizePhoneLookupToken(val);
+    if (phoneTok) {
+      idTokenSet.add(phoneTok);
     }
 
     const compact = normalizeLookupToken(val);
@@ -220,7 +296,7 @@ export function extractAllStudentLookupTokens(
 
 /**
  * Privacy-filtered student lookup: returns ONLY records whose exact Registration No,
- * exact Email, exact Verification Code, or exact custom student ID matches the query.
+ * exact Email, exact Verification Code, exact Phone/WhatsApp, or exact custom student ID matches the query.
  * Strips CNIC fields and internal admin notes from projected summary fields.
  */
 export function findStudentRegistrations(params: {
@@ -234,6 +310,7 @@ export function findStudentRegistrations(params: {
   const trimmed = params.query.trim();
   const normalizedEmailQuery = trimmed.toLowerCase();
   const normalizedTokenQuery = normalizeLookupToken(trimmed);
+  const normalizedPhoneQuery = normalizePhoneLookupToken(trimmed);
   const origin =
     params.origin || (typeof window !== 'undefined' ? window.location.origin : 'https://deptos.app');
 
@@ -278,7 +355,14 @@ export function findStudentRegistrations(params: {
         check.kind === 'email' && extracted.emails.includes(normalizedEmailQuery);
       const matchesToken =
         check.kind === 'reg_or_code' &&
-        extracted.idTokens.some((tok) => normalizeLookupToken(tok) === normalizedTokenQuery);
+        extracted.idTokens.some((tok) => {
+          if (normalizedPhoneQuery && tok === normalizedPhoneQuery) return true;
+          if (normalizeLookupToken(tok) === normalizedTokenQuery) return true;
+          if (normalizedPhoneQuery && normalizePhoneLookupToken(tok) === normalizedPhoneQuery) {
+            return true;
+          }
+          return false;
+        });
 
       if (!matchesEmail && !matchesToken) continue;
 

@@ -137,3 +137,48 @@ test('SharedFormStore.lookupStudentRegistrations finds fresh public submissions 
   }
 });
 
+test('SharedFormStore.upsertStudentIndexEntries persists synced Admin/Department entries across reloads and matches email, regNo, and phone', async () => {
+  const os = await import('os');
+  const fs = await import('fs');
+  const path = await import('path');
+  const { SharedFormStore } = await import('./sharedFormStore');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deptos-student-sync-idx-'));
+  try {
+    const store1 = new SharedFormStore(tmpDir);
+    const upserted = store1.upsertStudentIndexEntries([
+      makeEntry({
+        recordId: 'rec-sync-1',
+        formId: 'form--4lvjx-welcome',
+        studentName: 'Uzair Khan',
+        regNo: '23/MDBCS/468',
+        email: 'uzairkattana@gmail.com',
+        safeData: {
+          fullName: 'Uzair Khan',
+          whatsapp: '+92 343 3885835',
+          cnic: '16101-1234567-1',
+        },
+      }),
+    ]);
+    assert.equal(upserted, 1);
+
+    // Reload from disk to prove persistence
+    const store2 = new SharedFormStore(tmpDir);
+    const byEmail = store2.lookupStudentRegistrations('uzairkattana@gmail.com');
+    assert.equal(byEmail.length, 1);
+    assert.equal('cnic' in byEmail[0].entry.safeData, false);
+
+    const byReg = store2.lookupStudentRegistrations('23mdbcs468');
+    assert.equal(byReg.length, 1);
+
+    const byPhone = store2.lookupStudentRegistrations('03433885835');
+    assert.equal(byPhone.length, 1);
+
+    // CNIC must remain stripped & unsearchable
+    assert.equal(store2.lookupStudentRegistrations('16101-1234567-1').length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

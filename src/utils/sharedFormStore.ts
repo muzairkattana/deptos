@@ -21,6 +21,8 @@ import {
 } from './studentPortalEngine.ts';
 import {
   buildCloudEntryFromPortalItem,
+  matchesCloudEntryQuery,
+  stripSensitiveRecordData,
   type StudentPortalCloudEntry,
 } from './studentPortalCache.ts';
 
@@ -40,12 +42,13 @@ interface PersistedSharedFormsFile {
   version: number;
   forms: Record<string, StoredPublicFormEntry>;
   submissions: StoredPublicSubmissionEntry[];
+  studentIndex?: Record<string, StudentPortalCloudEntry>;
 }
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 
 function createEmptyStore(): PersistedSharedFormsFile {
-  return { version: 1, forms: {}, submissions: [] };
+  return { version: 1, forms: {}, submissions: [], studentIndex: {} };
 }
 
 function isValidId(value: unknown): value is string {
@@ -89,6 +92,10 @@ export class SharedFormStore {
         version: 1,
         forms: parsed.forms && typeof parsed.forms === 'object' ? parsed.forms : {},
         submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+        studentIndex:
+          parsed.studentIndex && typeof parsed.studentIndex === 'object'
+            ? parsed.studentIndex
+            : {},
       };
     } catch {
       return createEmptyStore();
@@ -365,13 +372,98 @@ export class SharedFormStore {
    * Requires exact Email, Registration/Roll/CMS ID, or Verification Code (no directory listing),
    * and strips CNIC fields, base64 blobs, and internal admin notes.
    */
+  /**
+   * Upserts privacy-safe student self-service entries (CNIC & admin notes strictly stripped)
+   * so any student phone connected to the server can immediately find their registrations
+   * across all synced university and department workspaces.
+   */
+  upsertStudentIndexEntries(rawEntries: StudentPortalCloudEntry[]): number {
+    if (!Array.isArray(rawEntries) || rawEntries.length === 0) return 0;
+    if (!this.state.studentIndex || typeof this.state.studentIndex !== 'object') {
+      this.state.studentIndex = {};
+    }
+    let upserted = 0;
+    for (const raw of rawEntries.slice(0, 1000)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const recordId = String(raw.recordId || '').trim().slice(0, 120);
+      const formId = String(raw.formId || '').trim().slice(0, 120);
+      if (!isValidId(recordId) || !isValidId(formId)) continue;
+      const safeStatus: FormRecord['status'] =
+        raw.verificationStatus === 'Verified' || raw.verificationStatus === 'Flagged'
+          ? raw.verificationStatus
+          : 'Pending';
+      const cleanEntry: StudentPortalCloudEntry = {
+        recordId,
+        formId,
+        workspaceId: String(raw.workspaceId || 'ws-primary').trim().slice(0, 120),
+        portalLabel: String(raw.portalLabel || 'University Portal').trim().slice(0, 160),
+        formTitle: String(raw.formTitle || 'Registered Event').trim().slice(0, 200),
+        category: String(raw.category || 'Event').trim().slice(0, 80),
+        venue: String(raw.venue || 'Campus Venue').trim().slice(0, 200),
+        deadline: String(raw.deadline || '').trim().slice(0, 64),
+        submittedAt: String(raw.submittedAt || new Date().toISOString()).trim().slice(0, 64),
+        studentName: String(raw.studentName || 'Participant').trim().slice(0, 160),
+        regNo: String(raw.regNo || '').trim().slice(0, 80),
+        email: String(raw.email || '').trim().slice(0, 254),
+        department: String(raw.department || '').trim().slice(0, 160),
+        semester: String(raw.semester || '').trim().slice(0, 64),
+        verificationStatus: safeStatus,
+        verificationCode: String(raw.verificationCode || '').trim().slice(0, 80),
+        certificateId:
+          typeof raw.certificateId === 'string' && raw.certificateId.trim()
+            ? raw.certificateId.trim().slice(0, 120)
+            : undefined,
+        certificateSentAt:
+          typeof raw.certificateSentAt === 'string' && raw.certificateSentAt.trim()
+            ? raw.certificateSentAt.trim().slice(0, 64)
+            : undefined,
+        certificateStatus:
+          raw.certificateStatus === 'Sent' ||
+          raw.certificateStatus === 'Pending' ||
+          raw.certificateStatus === 'Failed' ||
+          raw.certificateStatus === 'Not Enabled'
+            ? raw.certificateStatus
+            : undefined,
+        payment: raw.payment && typeof raw.payment === 'object' ? raw.payment : undefined,
+        safeData: stripSensitiveRecordData(raw.safeData),
+      };
+      this.state.studentIndex[`${formId}:${recordId}`] = cleanEntry;
+      upserted += 1;
+    }
+
+    // Keep index bounded at 3,000 most recent entries to protect server disk/memory
+    const keys = Object.keys(this.state.studentIndex);
+    if (keys.length > 3000) {
+      const sorted = keys.sort((a, b) => {
+        const ta = this.state.studentIndex?.[a]?.submittedAt || '';
+        const tb = this.state.studentIndex?.[b]?.submittedAt || '';
+        return tb.localeCompare(ta);
+      });
+      const trimmed: Record<string, StudentPortalCloudEntry> = {};
+      for (const k of sorted.slice(0, 3000)) {
+        const entry = this.state.studentIndex[k];
+        if (entry) trimmed[k] = entry;
+      }
+      this.state.studentIndex = trimmed;
+    }
+
+    if (upserted > 0) {
+      this.persistToDisk();
+    }
+    return upserted;
+  }
+
+  /**
+   * Privacy-safe exact-match student lookup across all stored server forms, submissions,
+   * AND synced studentIndex entries. Strips CNIC fields and internal admin notes.
+   */
   lookupStudentRegistrations(
     rawQuery: string,
     origin?: string
   ): Array<{
     entry: StudentPortalCloudEntry;
-    form: DeptForm;
-    branding: PublicBrandingSnapshot;
+    form?: DeptForm;
+    branding?: PublicBrandingSnapshot;
   }> {
     const check = validateStudentLookupQuery(rawQuery);
     if (!check.valid) return [];
@@ -422,9 +514,18 @@ export class SharedFormStore {
       origin,
     });
 
-    return matched.slice(0, 40).map((item) => {
+    const byKey = new Map<
+      string,
+      {
+        entry: StudentPortalCloudEntry;
+        form?: DeptForm;
+        branding?: PublicBrandingSnapshot;
+      }
+    >();
+
+    for (const item of matched) {
       const storedForm = formEntryById.get(item.formId);
-      return {
+      byKey.set(`${item.formId}:${item.recordId}`, {
         entry: buildCloudEntryFromPortalItem(item),
         form: storedForm?.form || item.form,
         branding: storedForm?.branding || {
@@ -437,7 +538,26 @@ export class SharedFormStore {
           refPrefix: item.settings.refPrefix,
           accentColor: item.settings.accentColor,
         },
-      };
-    });
+      });
+    }
+
+    // Also search synced studentIndex entries (covers Admin/Department synced Firestore records)
+    for (const idxEntry of Object.values(this.state.studentIndex || {})) {
+      if (!idxEntry?.formId || !idxEntry?.recordId) continue;
+      if (!matchesCloudEntryQuery(idxEntry, rawQuery)) continue;
+      const key = `${idxEntry.formId}:${idxEntry.recordId}`;
+      const storedForm = formEntryById.get(idxEntry.formId);
+      if (!byKey.has(key)) {
+        byKey.set(key, {
+          entry: idxEntry,
+          form: storedForm?.form,
+          branding: storedForm?.branding,
+        });
+      }
+    }
+
+    return Array.from(byKey.values())
+      .sort((a, b) => (b.entry.submittedAt || '').localeCompare(a.entry.submittedAt || ''))
+      .slice(0, 40);
   }
 }

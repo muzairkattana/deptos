@@ -242,3 +242,75 @@ test('findStudentRegistrations matches custom Form Builder field IDs and cross-w
   assert.equal(byCnic.length, 0);
 });
 
+test('findStudentRegistrations matches slash/dot regNos, university email local-part IDs, and normalized phone numbers while blocking 13-digit CNICs', () => {
+  const rec: FormRecord = {
+    id: 'rec-uetm-468',
+    formId: 'form--4lvjx-welcome',
+    submittedAt: '2026-12-07T10:00:00.000Z',
+    status: 'Verified',
+    syncState: 'Synced',
+    verificationCode: 'UOEAT/2026-AB12CD',
+    data: {
+      fullName: 'Muhammad Uzair',
+      regNo: '', // Deliberately blank to test email local-part ID fallback
+      email: '23mdbcs468@uetmardan.edu.pk',
+      whatsapp: '+92 343 3885835',
+      field_mxc0rcf3_mf5: '1610112345671', // Raw 13-digit CNIC without dashes
+    },
+  };
+
+  const recSlash: FormRecord = {
+    id: 'rec-uetm-slash',
+    formId: 'form--4lvjx-welcome',
+    submittedAt: '2026-12-07T11:00:00.000Z',
+    status: 'Pending',
+    syncState: 'Synced',
+    data: {
+      fullName: 'Uzair Kattana',
+      regNo: '23/MDBCS/999',
+      email: 'uzairkattana@gmail.com',
+    },
+  };
+
+  const form: DeptForm = {
+    id: 'form--4lvjx-welcome',
+    title: 'General Event & Program Registration',
+    description: '',
+    category: 'General',
+    status: 'Active',
+    deadline: '2026-12-30',
+    venue: 'CS Hall',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    fields: [
+      { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+      { id: 'regNo', label: 'ID / Roll No', type: 'text', required: false },
+      { id: 'email', label: 'Email Address', type: 'email', required: true },
+      { id: 'whatsapp', label: 'Phone / WhatsApp', type: 'phone', required: false },
+      { id: 'field_mxc0rcf3_mf5', label: 'CNIC NUMBER', type: 'number', required: false },
+    ],
+    announcements: { formal: '', friendly: '', urgent: '' },
+  };
+
+  const sources = [
+    {
+      workspaceId: 'ws-primary',
+      portalLabel: 'Department of Computer Science',
+      settings: SETTINGS,
+      forms: [form],
+      records: [rec, recSlash],
+    },
+  ];
+
+  // Searching "23mdbcs468" matches university email local-part 23mdbcs468@uetmardan.edu.pk
+  assert.equal(findStudentRegistrations({ query: '23mdbcs468', sources }).length, 1);
+  // Searching local phone "0343-3885835" matches "+92 343 3885835"
+  assert.equal(findStudentRegistrations({ query: '0343-3885835', sources }).length, 1);
+  // Searching compact pass code without slash matches "UOEAT/2026-AB12CD"
+  assert.equal(findStudentRegistrations({ query: 'uoeat2026ab12cd', sources }).length, 1);
+  // Searching "23mdbcs999" matches slash-formatted "23/MDBCS/999"
+  assert.equal(findStudentRegistrations({ query: '23mdbcs999', sources }).length, 1);
+  // Raw 13-digit CNIC must NEVER match
+  assert.equal(findStudentRegistrations({ query: '1610112345671', sources }).length, 0);
+});
+
+

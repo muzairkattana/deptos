@@ -89,6 +89,7 @@ import {
   fetchPublicFormFromFirestore,
   fetchStaffPortalSnapshotFromFirestore,
   fetchVerificationPassFromFirestore,
+  mirrorStudentEntriesToServer,
   publishPublicFormToFirestore,
   revokeAllStaffDevicesInFirestore,
   revokeStaffDeviceInFirestore,
@@ -104,6 +105,7 @@ import {
   subscribeToUniversityRegistry,
   subscribeToWorkspaceConfig,
   submitPublicFormToFirestore,
+  syncAllFirestoreSubmissionsToStudentIndex,
   syncDepartmentAccessDocToFirestore,
   syncStaffAccountToFirestore,
   syncStaffPortalSnapshotToFirestore,
@@ -116,8 +118,13 @@ import {
 } from './services/firestoreSync';
 import {
   appendSubmittedEntryToStudentCache,
+  buildCloudEntryFromPortalItem,
   stripSensitiveRecordData,
 } from './utils/studentPortalCache';
+import {
+  extractAllStudentLookupTokens,
+  findStudentRegistrations,
+} from './utils/studentPortalEngine';
 import {
   collectCurrentDeviceTelemetry,
   generateStaffSessionId,
@@ -138,6 +145,7 @@ import {
 } from './utils/quickViewNavigation';
 import {
   buildContactFromRecord,
+  extractParticipantName,
   getRecordVerificationCode,
   normalizePhoneForWhatsApp,
   parseBackupJson,
@@ -610,6 +618,7 @@ export default function App() {
   const contactsRef = useRef<DeptContact[]>(contacts);
   const notesRef = useRef<DeptNote[]>(notes);
   const settingsRef = useRef<DeptSettings>(settings);
+  const studentPortalSourcesRef = useRef<StudentPortalWorkspaceSource[]>([]);
   recordsRef.current = records;
   formsRef.current = forms;
   contactsRef.current = contacts;
@@ -1475,6 +1484,17 @@ export default function App() {
             `${newlyArrivedCount} new live form ${newlyArrivedCount === 1 ? 'submission' : 'submissions'} received!`,
             'success'
           );
+          if (firebaseUser) {
+            void syncStudentPortalIndexToFirestore({
+              records: liveRecords.slice(0, 30),
+              forms: formsRef.current,
+              settings: settingsRef.current,
+              workspaceId: currentWsId,
+              portalLabel:
+                settingsRef.current.departmentName || settingsRef.current.universityName,
+              ownerId: firebaseUser.uid,
+            }).catch(() => {});
+          }
         }
       },
       handleListenerError('submissions'),
@@ -1853,11 +1873,19 @@ export default function App() {
           settings: settingsRef.current,
         }
       );
+      const indexStats = await syncAllFirestoreSubmissionsToStudentIndex(
+        firebaseUser.uid,
+        studentPortalSourcesRef.current
+      ).catch(() => null);
       setFirestorePermissionError(null);
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setLastFirestoreSyncLabel(timeLabel);
+      const studentIndexSuffix =
+        indexStats && indexStats.totalRecords > 0
+          ? ` · Student Portal indexed (${indexStats.totalRecords} records, ${indexStats.written} new cloud keys)`
+          : '';
       showToast(
-        `Synced ${result.formsSynced} form(s), ${result.recordsSynced} record(s), ${result.contactsSynced} contact(s), and ${result.notesSynced} note(s) to cloud.`,
+        `Synced ${result.formsSynced} form(s), ${result.recordsSynced} record(s), ${result.contactsSynced} contact(s), and ${result.notesSynced} note(s) to cloud${studentIndexSuffix}.`,
         'success'
       );
     } catch (err) {
@@ -2301,10 +2329,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (booting || staffSession) return;
+    if (
+      booting ||
+      staffSession ||
+      studentPortalOpen ||
+      publicParams ||
+      verifyParams ||
+      queryParams ||
+      (!firebaseUser && !departmentSession)
+    ) {
+      return;
+    }
     void handleRefreshAuditLogs();
     void handleRefreshStaffDevices();
-  }, [booting, staffSession, handleRefreshAuditLogs, handleRefreshStaffDevices]);
+  }, [
+    booting,
+    staffSession,
+    studentPortalOpen,
+    publicParams,
+    verifyParams,
+    queryParams,
+    firebaseUser,
+    departmentSession,
+    handleRefreshAuditLogs,
+    handleRefreshStaffDevices,
+  ]);
 
   // Keep Admin's active staff device list live while Settings tab is open (and on cross-tab storage changes)
   useEffect(() => {
@@ -3461,28 +3510,95 @@ export default function App() {
   }, [refreshCrossWorkspaceSnapshots]);
 
   const lastStudentIndexSigRef = useRef<string>('');
+  const globalCloudIndexedUidRef = useRef<string>('');
+
+  // Full cross-department Student Portal Cloud Backfill: runs automatically once per signed-in
+  // Firebase Admin session so ALL existing registrations across EVERY department in Firestore
+  // are immediately published to /publicForms/stuidx_<hash> for logged-out student phones!
   useEffect(() => {
     if (booting || !isFirestoreConfigured || !firebaseUser) return;
-    if (records.length === 0 || forms.length === 0) return;
+    if (publicParams || verifyParams || queryParams) return;
+    if (globalCloudIndexedUidRef.current === firebaseUser.uid) return;
+    const timer = window.setTimeout(() => {
+      globalCloudIndexedUidRef.current = firebaseUser.uid;
+      void syncAllFirestoreSubmissionsToStudentIndex(
+        firebaseUser.uid,
+        studentPortalSourcesRef.current
+      ).catch(() => {});
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, [
+    booting,
+    firebaseUser,
+    publicParams,
+    verifyParams,
+    queryParams,
+  ]);
+
+  // Keep active workspace records indexed in Firestore (Admin) AND mirrored to server lookup store (Admin & Department Portal)
+  useEffect(() => {
+    if (booting || publicParams || verifyParams || queryParams) return;
+    if (records.length === 0) return;
     const wsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
     const sig = `${wsId}:${forms.length}:${records.length}:${records
       .slice(0, 60)
-      .map((r) => `${r.id}:${r.status}:${r.verificationCode || ''}:${r.payment?.status || ''}:${r.data?.__attendanceStatus || ''}:${r.data?.__attendanceSessions || ''}`)
+      .map(
+        (r) =>
+          `${r.id}:${r.status}:${r.verificationCode || ''}:${r.payment?.status || ''}:${r.data?.__attendanceStatus || ''}:${r.data?.__attendanceSessions || ''}`
+      )
       .join('|')}`;
     if (lastStudentIndexSigRef.current === sig) return;
     const timer = window.setTimeout(() => {
       lastStudentIndexSigRef.current = sig;
-      void syncStudentPortalIndexToFirestore({
-        records: records.slice(0, 150),
-        forms: forms.slice(0, 50),
-        settings: settingsRef.current,
-        workspaceId: wsId,
-        portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
-        ownerId: firebaseUser.uid,
-      }).catch(() => {});
-    }, 2200);
+      if (isFirestoreConfigured && firebaseUser) {
+        void syncStudentPortalIndexToFirestore({
+          records,
+          forms,
+          settings: settingsRef.current,
+          workspaceId: wsId,
+          portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
+          ownerId: firebaseUser.uid,
+        }).catch(() => {});
+      } else if (departmentSession) {
+        // Department coordinators without Firebase Auth still mirror privacy-safe entries to the server lookup store
+        const wsSource = [
+          {
+            workspaceId: wsId,
+            portalLabel:
+              settingsRef.current.departmentName || settingsRef.current.universityName,
+            settings: settingsRef.current,
+            forms,
+            records,
+          },
+        ];
+        const mirroredEntries = [];
+        for (const rec of records.slice(0, 500)) {
+          const form = forms.find((f) => f.id === rec.formId);
+          const tokens = extractAllStudentLookupTokens(rec, form, settingsRef.current.refPrefix);
+          const seed = tokens.emails[0] || tokens.idTokens.find((t) => !t.startsWith('phone:')) || '';
+          if (!seed) continue;
+          const hit = findStudentRegistrations({ query: seed, sources: wsSource }).find(
+            (m) => m.recordId === rec.id && m.formId === rec.formId
+          );
+          if (hit) mirroredEntries.push(buildCloudEntryFromPortalItem(hit));
+        }
+        if (mirroredEntries.length > 0) {
+          void mirrorStudentEntriesToServer(mirroredEntries);
+        }
+      }
+    }, 1800);
     return () => window.clearTimeout(timer);
-  }, [booting, firebaseUser, session?.workspaceId, forms, records]);
+  }, [
+    booting,
+    firebaseUser,
+    departmentSession,
+    publicParams,
+    verifyParams,
+    queryParams,
+    session?.workspaceId,
+    forms,
+    records,
+  ]);
 
   const handleCloseStudentPortal = useCallback(() => {
     setStudentPortalOpen(false);
@@ -3647,6 +3763,7 @@ export default function App() {
     records,
     settings,
   ]);
+  studentPortalSourcesRef.current = studentPortalSources;
 
   const loadAndEnterDepartmentWorkspace = useCallback(
     async (
@@ -5713,6 +5830,8 @@ export default function App() {
             appShortName={portalShortName}
             sources={studentPortalSources}
             isLoadingSources={loadingCrossWorkspaces}
+            firebaseAuthReady={firebaseAuthReady}
+            firebaseUserId={firebaseUser?.uid || null}
             initialQuery={studentPortalInitialQuery}
             onExitToLogin={handleCloseStudentPortal}
             onToast={showToast}
@@ -6453,7 +6572,13 @@ export default function App() {
           instantCertificateClaim: activeClaimBehavior.certificateReady,
         });
 
-        // Save student's newly submitted pass to local offline cache so Student Portal shows it even offline
+        // Save student's newly submitted pass to local offline cache using smart field extraction so custom field IDs never miss lookup
+        const submittedTokens = extractAllStudentLookupTokens(
+          createdRecord,
+          latestFormForCheck,
+          publicSettings.refPrefix
+        );
+        const submittedName = extractParticipantName(createdRecord, latestFormForCheck);
         appendSubmittedEntryToStudentCache(
           {
             recordId: createdRecord.id,
@@ -6465,19 +6590,14 @@ export default function App() {
             venue: latestFormForCheck.venue || 'Campus Venue',
             deadline: latestFormForCheck.deadline || '',
             submittedAt: createdRecord.submittedAt,
-            studentName:
-              createdRecord.data.fullName ||
-              createdRecord.data.name ||
-              createdRecord.data.studentName ||
-              'Participant',
-            regNo:
-              createdRecord.data.regNo ||
-              createdRecord.data.reg_no ||
-              createdRecord.data.rollNo ||
+            studentName: submittedName || 'Participant',
+            regNo: submittedTokens.regNo || '',
+            email: submittedTokens.email || '',
+            department:
+              createdRecord.data.department ||
+              publicSettings.departmentName ||
               '',
-            email: createdRecord.data.email || createdRecord.data.Email || '',
-            department: createdRecord.data.department || '',
-            semester: createdRecord.data.semester || '',
+            semester: createdRecord.data.semester || createdRecord.data.Semester || '',
             verificationStatus: createdRecord.status,
             verificationCode,
             certificateId: createdRecord.certificateId || renderedCertBundle?.certificateId,
@@ -6486,7 +6606,7 @@ export default function App() {
             payment: createdRecord.payment,
             safeData: stripSensitiveRecordData(createdRecord.data),
           },
-          createdRecord.data.regNo || createdRecord.data.email || verificationCode
+          submittedTokens.regNo || submittedTokens.email || verificationCode
         );
 
         // For standard (non-instant-certificate-claim) forms, auto-download the official Verification Badge in PNG & PDF

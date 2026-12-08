@@ -2174,6 +2174,21 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return res.json({ ok: true, results });
   });
 
+  app.post('/api/student-portal/sync-index', (req, res) => {
+    const requestedWith = String(req.headers['x-requested-with'] || '');
+    if (requestedWith !== 'DeptOS-Admin') {
+      return res.status(403).json({ ok: false, error: 'Unauthorized student index sync request.' });
+    }
+    const body = req.body as { entries?: unknown };
+    if (!body || !Array.isArray(body.entries)) {
+      return res.status(400).json({ ok: false, error: 'entries array is required.' });
+    }
+    const upserted = sharedFormStore.upsertStudentIndexEntries(
+      body.entries as Parameters<typeof sharedFormStore.upsertStudentIndexEntries>[0]
+    );
+    return res.json({ ok: true, upserted });
+  });
+
   // 10. Secure Google Form Public Schema Scraper & Google Sheet Responses Scraper
   const isAllowedGoogleScrapeRedirect = (targetUrl: string, allowGoogleUserContent = false): boolean => {
     try {

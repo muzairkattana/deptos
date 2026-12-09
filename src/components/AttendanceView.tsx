@@ -63,6 +63,18 @@ import {
   groupRecordsByDepartment,
 } from '../utils/departmentAnalytics';
 import { DepartmentBreakdownPanel } from './DepartmentBreakdownPanel';
+import { ColumnFilterHeader } from './ColumnFilterHeader';
+import {
+  applyColumnFiltersAndSort,
+  countActiveColumnFilters,
+  getUniqueColumnValues,
+  inferColumnFilterKind,
+  type ColumnFilterMap,
+  type ColumnFilterRule,
+  type ColumnSortSpec,
+  type FilterableColumnDef,
+} from '../utils/tableColumnFilterEngine';
+import { preserveExactPhoneString } from '../utils/phoneFormat';
 import {
   applyRecordSessionAttendance,
   buildMultiSessionAttendanceCsv,
@@ -363,10 +375,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   }, [isOnline, forceOfflineMode, offlineQueue.length, isFlushingQueue, handleFlushOfflineQueue]);
 
-  // Clear reset confirmation, department filter, and cooldown map when switching forms
+  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>({});
+  const [columnSort, setColumnSort] = useState<ColumnSortSpec | null>(null);
+  const [exportScope, setExportScope] = useState<'filtered' | 'complete'>('complete');
+
+  // Clear reset confirmation, department filter, column filters, and cooldown map when switching forms
   // (preserve incoming quick-view externalFilter if it targets this exact form)
   useEffect(() => {
     setConfirmResetOpen(false);
+    setColumnFilters({});
+    setColumnSort(null);
     scanCooldownMapRef.current.clear();
     if (externalFilter && (!externalFilter.formId || externalFilter.formId === activeFormId)) {
       return;
@@ -894,44 +912,152 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onToast(`Reset attendance for ${toReset.length} participant(s).`, 'info');
   };
 
-  const handleExportPdf = async () => {
-    if (!activeForm || formRecords.length === 0 || exportingPdf) return;
-    setExportingPdf(true);
-    try {
-      const fileName = await downloadAttendancePdfSheet(activeForm, formRecords, settings);
-      onToast(`Attendance PDF downloaded (${fileName}).`, 'success');
-    } catch {
-      onToast('Could not generate the attendance PDF. Please try again.', 'error');
-    } finally {
-      setExportingPdf(false);
-    }
-  };
+  const sequenceNumberById = useMemo(() => {
+    const map = new Map<string, number>();
+    formRecords.forEach((rec, idx) => {
+      map.set(rec.id, idx + 1);
+    });
+    return map;
+  }, [formRecords]);
 
-  const handleExportExcel = async () => {
-    if (!activeForm || formRecords.length === 0 || exportingExcel) return;
-    setExportingExcel(true);
-    try {
-      const fileName = await downloadAttendanceExcelSheet(activeForm, formRecords, settings);
-      onToast(`Attendance Excel sheet downloaded (${fileName}).`, 'success');
-    } catch {
-      onToast('Could not generate the Excel workbook. Please try again.', 'error');
-    } finally {
-      setExportingExcel(false);
-    }
-  };
+  const attendanceFilterColumns = useMemo<FilterableColumnDef<FormRecord>[]>(() => {
+    const cols: FilterableColumnDef<FormRecord>[] = [
+      {
+        id: 'seq',
+        label: '#',
+        kind: 'sequence',
+        getValue: (rec, idx) => String(sequenceNumberById.get(rec.id) ?? idx + 1),
+        getNumericValue: (rec, idx) => sequenceNumberById.get(rec.id) ?? idx + 1,
+      },
+      {
+        id: 'name',
+        label: 'Name',
+        kind: 'text',
+        getValue: (rec) => extractParticipantName(rec, activeForm),
+      },
+      {
+        id: 'regNo',
+        label: 'Reg No',
+        kind: 'text',
+        getValue: (rec) =>
+          extractParticipantRegNo(rec, activeForm) ||
+          getRecordVerificationCode(rec, settings.refPrefix),
+      },
+      {
+        id: 'department',
+        label: 'Department',
+        kind: 'department',
+        getValue: (rec) => departmentSummary.recordDepartmentMap[rec.id]?.name || '',
+      },
+      {
+        id: 'status',
+        label: 'Attendance',
+        kind: 'status',
+        getValue: (rec) => getRecordSessionAttendance(rec, effectiveSessionId).status,
+      },
+      {
+        id: 'method',
+        label: 'Method',
+        kind: 'status',
+        getValue: (rec) => {
+          const att = getRecordSessionAttendance(rec, effectiveSessionId);
+          return att.method === 'qr' ? 'QR Scan' : att.method === 'manual' ? 'Manual' : '';
+        },
+      },
+      {
+        id: 'checkinDate',
+        label: 'Check-In Date',
+        kind: 'date',
+        getValue: (rec) => {
+          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
+          return ts ? new Date(ts).toLocaleDateString() : '';
+        },
+        getTimestamp: (rec) => {
+          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
+          if (!ts) return null;
+          const parsed = Date.parse(ts);
+          return Number.isNaN(parsed) ? null : parsed;
+        },
+      },
+      {
+        id: 'checkinTime',
+        label: 'Check-In Time',
+        kind: 'time',
+        getValue: (rec) => {
+          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
+          return ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+        },
+        getTimestamp: (rec) => {
+          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
+          if (!ts) return null;
+          const parsed = Date.parse(ts);
+          return Number.isNaN(parsed) ? null : parsed;
+        },
+      },
+    ];
 
-  const handleExportCsv = async () => {
-    if (!activeForm || formRecords.length === 0) return;
-    const csv = buildAttendanceCsv(activeForm, formRecords, settings.refPrefix);
-    const slug = activeForm.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_|_$/g, '')
-      .slice(0, 40);
-    const fileName = `${slug || 'event'}_attendance_${new Date().toISOString().slice(0, 10)}.csv`;
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    await saveOrShareBlob(blob, fileName);
-    onToast(`Exported attendance CSV (${formRecords.length} rows).`, 'success');
+    if (!restrictedMode) {
+      cols.push({
+        id: 'phone',
+        label: 'Phone',
+        kind: 'phone',
+        getValue: (rec) => preserveExactPhoneString(extractRecordPhone(rec, activeForm)),
+      });
+      if (activeForm) {
+        const coveredLabels = new Set(['name', 'full name', 'reg no', 'registration number', 'phone', 'whatsapp', 'department']);
+        for (const f of activeForm.fields) {
+          if (coveredLabels.has(f.label.trim().toLowerCase())) continue;
+          const samples = formRecords
+            .slice(0, 25)
+            .map((r) => String(r.data[f.id] ?? '').trim())
+            .filter(Boolean);
+          cols.push({
+            id: `field:${f.id}`,
+            label: f.label,
+            kind: inferColumnFilterKind(f.type, f.label, samples),
+            getValue: (rec) => String(rec.data[f.id] ?? '').trim(),
+          });
+        }
+      }
+    }
+
+    return cols;
+  }, [
+    activeForm,
+    formRecords,
+    sequenceNumberById,
+    departmentSummary.recordDepartmentMap,
+    effectiveSessionId,
+    restrictedMode,
+    settings.refPrefix,
+  ]);
+
+  const attendanceUniqueValuesMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const col of attendanceFilterColumns) {
+      map.set(col.id, getUniqueColumnValues(formRecords, col));
+    }
+    return map;
+  }, [attendanceFilterColumns, formRecords]);
+
+  const activeColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(columnFilters),
+    [columnFilters]
+  );
+
+  const handleChangeAttendanceColumnFilter = (
+    columnId: string,
+    nextRule: ColumnFilterRule | null
+  ) => {
+    setColumnFilters((prev) => {
+      const next = { ...prev };
+      if (!nextRule) {
+        delete next[columnId];
+      } else {
+        next[columnId] = nextRule;
+      }
+      return next;
+    });
   };
 
   const filteredRecords = useMemo(() => {
@@ -985,13 +1111,23 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             refPrefix: settings.refPrefix,
           });
 
+    const columnProcessed = applyColumnFiltersAndSort(
+      list,
+      attendanceFilterColumns,
+      columnFilters,
+      columnSort
+    );
+    if (columnSort) {
+      return columnProcessed;
+    }
+
     if (sortMode === 'name') {
-      return [...list].sort((a, b) =>
+      return [...columnProcessed].sort((a, b) =>
         extractParticipantName(a, activeForm).localeCompare(extractParticipantName(b, activeForm))
       );
     }
     if (sortMode === 'present-first') {
-      return [...list].sort((a, b) => {
+      return [...columnProcessed].sort((a, b) => {
         const aAtt = getRecordSessionAttendance(a, effectiveSessionId);
         const bAtt = getRecordSessionAttendance(b, effectiveSessionId);
         const aP = aAtt.status === 'Present' ? 0 : 1;
@@ -1001,7 +1137,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     if (sortMode === 'absent-first') {
-      return [...list].sort((a, b) => {
+      return [...columnProcessed].sort((a, b) => {
         const aA = getRecordSessionAttendance(a, effectiveSessionId).status === 'Absent' ? 0 : 1;
         const bA = getRecordSessionAttendance(b, effectiveSessionId).status === 'Absent' ? 0 : 1;
         if (aA !== bA) return aA - bA;
@@ -1011,13 +1147,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     if (attendanceFilter === 'present') {
-      return [...list].sort((a, b) => {
+      return [...columnProcessed].sort((a, b) => {
         const atA = getRecordSessionAttendance(a, effectiveSessionId).checkedInAt || '';
         const atB = getRecordSessionAttendance(b, effectiveSessionId).checkedInAt || '';
         return atB.localeCompare(atA);
       });
     }
-    return list;
+    return columnProcessed;
   }, [
     formRecords,
     selectedDepartmentKey,
@@ -1030,7 +1166,60 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     restrictedMode,
     settings.departmentName,
     settings.refPrefix,
+    attendanceFilterColumns,
+    columnFilters,
+    columnSort,
   ]);
+
+  const exportTargetRecords =
+    exportScope === 'filtered' ? filteredRecords : formRecords;
+
+  const handleExportPdf = async () => {
+    if (!activeForm || exportTargetRecords.length === 0 || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const fileName = await downloadAttendancePdfSheet(activeForm, exportTargetRecords, settings);
+      onToast(
+        `Attendance PDF downloaded (${exportTargetRecords.length} rows · ${fileName}).`,
+        'success'
+      );
+    } catch {
+      onToast('Could not generate the attendance PDF. Please try again.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (!activeForm || exportTargetRecords.length === 0 || exportingExcel) return;
+    setExportingExcel(true);
+    try {
+      const fileName = await downloadAttendanceExcelSheet(activeForm, exportTargetRecords, settings);
+      onToast(
+        `Attendance Excel sheet downloaded (${exportTargetRecords.length} rows · ${fileName}).`,
+        'success'
+      );
+    } catch {
+      onToast('Could not generate the Excel workbook. Please try again.', 'error');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    if (!activeForm || exportTargetRecords.length === 0) return;
+    const csv = buildAttendanceCsv(activeForm, exportTargetRecords, settings.refPrefix);
+    const slug = activeForm.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 40);
+    const scopeTag = exportScope === 'filtered' ? '_filtered' : '';
+    const fileName = `${slug || 'event'}_attendance${scopeTag}_${new Date().toISOString().slice(0, 10)}.csv`;
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    await saveOrShareBlob(blob, fileName);
+    onToast(`Exported attendance CSV (${exportTargetRecords.length} rows).`, 'success');
+  };
 
   const groupedFilteredRecords = useMemo(
     () => (groupByDepartment ? groupRecordsByDepartment(filteredRecords, activeForm) : []),
@@ -1090,11 +1279,42 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           {/* Primary Export & Utility Actions */}
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 shrink-0">
             {!restrictedMode && (
-              <div className="grid grid-cols-2 sm:flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="inline-flex p-0.5 rounded-xl bg-slate-100 border border-slate-200/80"
+                  role="group"
+                  aria-label="Attendance export scope"
+                >
+                  <button
+                    type="button"
+                    data-testid="attendance-export-scope-filtered"
+                    onClick={() => setExportScope('filtered')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      exportScope === 'filtered'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Filtered ({filteredRecords.length})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="attendance-export-scope-complete"
+                    onClick={() => setExportScope('complete')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      exportScope === 'complete'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Complete ({formRecords.length})
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => void handleExportPdf()}
-                  disabled={exportDisabled || exportingPdf}
+                  disabled={exportTargetRecords.length === 0 || exportingPdf}
                   aria-label="Download attendance sheet as PDF"
                   data-testid="download-attendance-pdf-btn"
                   className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1104,13 +1324,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   ) : (
                     <FileText className="w-4 h-4 shrink-0" />
                   )}
-                  <span>{exportingPdf ? 'Building PDF…' : 'Download PDF'}</span>
+                  <span>{exportingPdf ? 'Building PDF…' : 'PDF'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void handleExportExcel()}
-                  disabled={exportDisabled || exportingExcel}
+                  disabled={exportTargetRecords.length === 0 || exportingExcel}
                   aria-label="Download attendance sheet as Excel workbook"
                   data-testid="download-attendance-excel-btn"
                   className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1120,7 +1340,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   ) : (
                     <FileSpreadsheet className="w-4 h-4 shrink-0" />
                   )}
-                  <span>{exportingExcel ? 'Exporting…' : 'Download Excel'}</span>
+                  <span>{exportingExcel ? 'Exporting…' : 'XLSX'}</span>
                 </button>
               </div>
             )}
@@ -1169,9 +1389,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleExportCsv()}
-                  disabled={exportDisabled}
-                  aria-label="Download raw CSV"
-                  title="Download raw CSV file"
+                  disabled={!activeForm || exportTargetRecords.length === 0}
+                  aria-label="Download attendance CSV"
+                  title="Download attendance CSV file"
+                  data-testid="download-attendance-csv-btn"
                   className="min-h-[40px] px-2.5 sm:px-3 py-2 rounded-xl bg-white/95 border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] disabled:opacity-50 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
@@ -2004,6 +2225,48 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 );
               })}
             </div>
+
+            {/* Per-Column Filter & Sort Header Bar (every column filterable & sortable) */}
+            {formRecords.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div
+                  data-testid="attendance-column-filters-bar"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {attendanceFilterColumns.map((col, idx) => (
+                    <div
+                      key={col.id}
+                      className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/80"
+                    >
+                      <ColumnFilterHeader
+                        columnId={col.id}
+                        label={col.label}
+                        kind={col.kind}
+                        uniqueValues={attendanceUniqueValuesMap.get(col.id) || []}
+                        rule={columnFilters[col.id]}
+                        sort={columnSort}
+                        onChangeRule={handleChangeAttendanceColumnFilter}
+                        onChangeSort={setColumnSort}
+                        align={idx >= attendanceFilterColumns.length - 2 ? 'right' : 'left'}
+                      />
+                    </div>
+                  ))}
+                  {(activeColumnFilterCount > 0 || columnSort) && (
+                    <button
+                      type="button"
+                      data-testid="attendance-clear-column-filters-btn"
+                      onClick={() => {
+                        setColumnFilters({});
+                        setColumnSort(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 transition-colors"
+                    >
+                      Clear Column Filters ({activeColumnFilterCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Empty States */}

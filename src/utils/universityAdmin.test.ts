@@ -21,6 +21,7 @@ import {
   PRIMARY_DEPARTMENT_ID,
   PRIMARY_DEPT_WORKSPACE_ID,
   removeDepartmentFromRegistry,
+  stripCredentialsFromUniversityRegistry,
   UNIVERSITY_LEVEL_PORTAL_ID,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   verifyDepartmentPassword,
@@ -264,3 +265,37 @@ test('universityAdmin isolates forms, records, contacts, notes, and config IDs s
   assert.equal(belongsToWorkspaceScopedId(uniContactId, UNIVERSITY_LEVEL_WORKSPACE_ID), true);
 });
 
+test('stripCredentialsFromUniversityRegistry removes passwordHash and passwordSalt before local caching', () => {
+  const base = createDefaultUniversityRegistry(DEFAULT_SETTINGS);
+  const now = '2026-06-01T10:00:00.000Z';
+  const withSecrets = {
+    ...base,
+    departments: [
+      {
+        id: 'dept-cs',
+        workspaceId: 'ws-dept-cs',
+        departmentName: 'Computer Science',
+        shortCode: 'CS',
+        refPrefix: 'UETM-CS/2026',
+        hodName: 'Dr. Ali',
+        coordinatorName: 'Engr. Sara',
+        email: 'cs@uetm.edu.pk',
+        passwordHash: 'deadbeef1234',
+        passwordSalt: 'saltsalt5678',
+        credentialVersion: 2,
+        active: true,
+        logoDataUrl: '',
+        allowCustomDepartmentLogo: true,
+        isPrimary: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  const sanitized = stripCredentialsFromUniversityRegistry(withSecrets);
+  assert.equal(sanitized.departments.length, 1);
+  assert.equal(sanitized.departments[0].email, 'cs@uetm.edu.pk');
+  assert.equal(sanitized.departments[0].passwordHash, '');
+  assert.equal(sanitized.departments[0].passwordSalt, '');
+});

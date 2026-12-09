@@ -311,6 +311,11 @@ test('findStudentRegistrations matches slash/dot regNos, university email local-
   assert.equal(findStudentRegistrations({ query: '23mdbcs999', sources }).length, 1);
   // Raw 13-digit CNIC must NEVER match
   assert.equal(findStudentRegistrations({ query: '1610112345671', sources }).length, 0);
+  // Searching by international phone with leading '+' matches
+  assert.equal(findStudentRegistrations({ query: '+92 343 3885835', sources }).length, 1);
+  // Searching by student name MUST be rejected and return zero records
+  assert.equal(validateStudentLookupQuery('Ayesha Khan').valid, false);
+  assert.equal(validateStudentLookupQuery('Muhammad Uzair').valid, false);
+  assert.equal(findStudentRegistrations({ query: 'Muhammad Uzair', sources }).length, 0);
+  assert.equal(findStudentRegistrations({ query: 'Uzair Kattana', sources }).length, 0);
 });
-
-

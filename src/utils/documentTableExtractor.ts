@@ -18,6 +18,10 @@ import {
   isTimestampColumnHeader,
   parseImportedDateTimeValue,
 } from './importTimestampParser';
+import {
+  extractExactSpreadsheetCellString,
+  isPhoneColumnHeader,
+} from './phoneFormat';
 
 export type { ExtractionProgressCallback };
 
@@ -191,50 +195,66 @@ async function extractSpreadsheetFile(file: File): Promise<ExtractedTableDataset
     const maxRow = Math.min(range.e.r, range.s.r + 550);
     const maxCol = Math.min(range.e.c, range.s.c + 50);
 
-    // First pass: collect raw header candidates to guide serial detection
+    // Track detected phone column indices from the first non-empty header row
+    let phoneColIndices = new Set<number>();
+
+    // First pass: collect rows while preserving exact dates AND exact phone numbers (+ country codes)
     for (let r = range.s.r; r <= maxRow; r += 1) {
       const rowCells: string[] = [];
       let hasAnyValue = false;
       for (let c = range.s.c; c <= maxCol; c += 1) {
         const addr = XLSX.utils.encode_cell({ r, c });
         const cell = sheet[addr];
-        if (!cell || cell.v === undefined || cell.v === null) {
+        if (!cell || (cell.v === undefined && !cell.w) || (cell.v === null && !cell.w)) {
           rowCells.push('');
           continue;
         }
 
+        const isPhoneCol = phoneColIndices.has(c);
         let cellText = '';
         const isDateFormatted =
-          cell.t === 'd' ||
-          (cell.t === 'n' &&
-            typeof cell.z === 'string' &&
-            cell.z.length > 0 &&
-            typeof XLSX.SSF?.is_date === 'function' &&
-            XLSX.SSF.is_date(cell.z));
+          !isPhoneCol &&
+          (cell.t === 'd' ||
+            (cell.t === 'n' &&
+              typeof cell.z === 'string' &&
+              cell.z.length > 0 &&
+              typeof XLSX.SSF?.is_date === 'function' &&
+              XLSX.SSF.is_date(cell.z)));
 
         if (cell.t === 'n' && typeof cell.v === 'number') {
-          const parsed = parseImportedDateTimeValue(cell.v, {
-            isExcelDateFormat: isDateFormatted,
-          });
+          const parsed = isPhoneCol
+            ? { detected: false, display: '' }
+            : parseImportedDateTimeValue(cell.v, {
+                isExcelDateFormat: isDateFormatted,
+              });
           if (parsed.detected) {
             cellText = parsed.display;
           } else if (isDateFormatted && typeof cell.w === 'string' && cell.w.trim()) {
             const parsedW = parseImportedDateTimeValue(cell.w.trim(), { isExcelDateFormat: true });
             cellText = parsedW.detected ? parsedW.display : cell.w.trim();
           } else {
-            cellText = String(cell.v).trim();
+            cellText = extractExactSpreadsheetCellString(cell, { isPhoneColumn: isPhoneCol });
           }
         } else if (cell.t === 'd' && cell.v instanceof Date) {
           const parsed = parseImportedDateTimeValue(cell.v, { isExcelDateFormat: true });
           cellText = parsed.detected ? parsed.display : String(cell.w ?? cell.v).trim();
         } else {
-          cellText = String(cell.w ?? cell.v ?? '').trim();
+          cellText = extractExactSpreadsheetCellString(cell, { isPhoneColumn: isPhoneCol });
         }
 
         if (cellText.length > 0) hasAnyValue = true;
         rowCells.push(cellText);
       }
       if (hasAnyValue) {
+        if (grid.length === 0) {
+          const detectedPhones = new Set<number>();
+          rowCells.forEach((headerCell, colOffset) => {
+            if (isPhoneColumnHeader(headerCell)) {
+              detectedPhones.add(range.s.c + colOffset);
+            }
+          });
+          phoneColIndices = detectedPhones;
+        }
         grid.push(rowCells);
       }
     }

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -128,6 +129,8 @@ import { upsertImmutableCreatedAtDoc } from '../utils/firestoreWriteQueue';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 
 export const STUDENT_INDEX_DOC_PREFIX = 'stuidx_';
+export const DELETED_FORM_DOC_PREFIX = 'delform_';
+export const DELETED_FORM_CATEGORY = '__deleted_form__';
 
 export interface CloudChatThreadDoc {
   id: string;
@@ -428,6 +431,181 @@ export async function deletePublicFormFromFirestore(formId: string): Promise<voi
 }
 
 /**
+ * Permanently deletes a form and ALL associated submissions, verification passes,
+ * and student-portal index entries across Firestore, and writes a durable tombstone
+ * document (`publicForms/delform_<formId>`) so other devices/tabs/accounts immediately
+ * purge the form and never resurrect it via stale cache or reconnect sync.
+ */
+export async function cascadeDeleteFormFromFirestore(params: {
+  formId: string;
+  knownRecordIds?: string[];
+  workspaceId?: string;
+  ownerId?: string;
+}): Promise<{
+  deletedFormDoc: boolean;
+  wroteTombstone: boolean;
+  deletedSubmissions: number;
+  deletedPasses: number;
+  prunedStudentIndexDocs: number;
+}> {
+  const result = {
+    deletedFormDoc: false,
+    wroteTombstone: false,
+    deletedSubmissions: 0,
+    deletedPasses: 0,
+    prunedStudentIndexDocs: 0,
+  };
+  if (!isFirestoreConfigured || !db) return result;
+  const firestoreDb = db;
+  const rawFormId = params.formId.trim();
+  const safeFormId = sanitizeFirestoreId(rawFormId, 'form');
+  const safeWorkspaceId = sanitizeFirestoreId(params.workspaceId || 'ws-primary', 'ws-primary');
+  const safeOwnerId = sanitizeFirestoreId(params.ownerId || auth?.currentUser?.uid || 'admin', 'admin');
+  const targetFormIds = new Set<string>([rawFormId, safeFormId]);
+
+  // 1. Delete the live publicForms/{formId} document
+  try {
+    await deleteDoc(doc(firestoreDb, 'publicForms', safeFormId));
+    result.deletedFormDoc = true;
+  } catch {
+    // Continue cascade even if doc was already deleted
+  }
+
+  // 2. Write a durable tombstone doc so all connected & future clients permanently ignore this formId
+  try {
+    const tombstoneId = `${DELETED_FORM_DOC_PREFIX}${safeFormId}`.slice(0, 120);
+    await setDoc(doc(firestoreDb, 'publicForms', tombstoneId), {
+      formId: safeFormId,
+      ownerId: safeOwnerId,
+      workspaceId: safeWorkspaceId,
+      title: 'Deleted Form Tombstone',
+      description: '',
+      category: DELETED_FORM_CATEGORY,
+      status: 'Closed',
+      fields: [],
+      branding: {
+        __kind: 'deleted_form_tombstone_v1',
+        deletedFormId: rawFormId,
+        deletedSafeFormId: safeFormId,
+        deletedAt: new Date().toISOString(),
+      },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    result.wroteTombstone = true;
+  } catch {
+    // Non-fatal if rules/network reject; local & server tombstones still protect
+  }
+
+  // 3. Delete ALL submissions in /submissions matching formId + knownRecordIds
+  const submissionIdsToDelete = new Set<string>();
+  for (const recId of params.knownRecordIds || []) {
+    if (recId && recId.trim()) {
+      submissionIdsToDelete.add(sanitizeFirestoreId(recId, 'rec'));
+    }
+  }
+  for (const candidateFormId of targetFormIds) {
+    try {
+      const subsSnap = await getDocs(
+        query(collection(firestoreDb, 'submissions'), where('formId', '==', candidateFormId), limit(500))
+      );
+      for (const sDoc of subsSnap.docs) {
+        submissionIdsToDelete.add(sDoc.id);
+      }
+    } catch {
+      // Ignore query failures and still delete knownRecordIds
+    }
+  }
+
+  const subIdList = Array.from(submissionIdsToDelete);
+  const BATCH = 10;
+  for (let i = 0; i < subIdList.length; i += BATCH) {
+    const chunk = subIdList.slice(i, i + BATCH);
+    await Promise.all(
+      chunk.map(async (subId) => {
+        try {
+          await deleteDoc(doc(firestoreDb, 'submissions', subId));
+          result.deletedSubmissions += 1;
+        } catch {
+          // Ignore already-deleted docs
+        }
+        try {
+          await deleteDoc(doc(firestoreDb, 'verificationPasses', subId));
+          result.deletedPasses += 1;
+        } catch {
+          // Ignore already-deleted passes
+        }
+      })
+    );
+  }
+
+  // 4. Delete any remaining /verificationPasses docs matching formId
+  for (const candidateFormId of targetFormIds) {
+    try {
+      const passSnap = await getDocs(
+        query(collection(firestoreDb, 'verificationPasses'), where('formId', '==', candidateFormId), limit(500))
+      );
+      for (let i = 0; i < passSnap.docs.length; i += BATCH) {
+        const chunk = passSnap.docs.slice(i, i + BATCH);
+        await Promise.all(
+          chunk.map(async (pDoc) => {
+            try {
+              await deleteDoc(doc(firestoreDb, 'verificationPasses', pDoc.id));
+              result.deletedPasses += 1;
+            } catch {
+              // Ignore
+            }
+          })
+        );
+      }
+    } catch {
+      // Ignore query errors
+    }
+  }
+
+  // 5. Prune deleted form entries from /publicForms/stuidx_* documents so Student Portal never shows deleted forms
+  try {
+    const idxSnap = await getDocs(
+      query(collection(firestoreDb, 'publicForms'), where('category', '==', '__student_index__'), limit(500))
+    );
+    for (let i = 0; i < idxSnap.docs.length; i += BATCH) {
+      const chunk = idxSnap.docs.slice(i, i + BATCH);
+      await Promise.all(
+        chunk.map(async (idxDoc) => {
+          try {
+            const branding = idxDoc.data()?.branding as { entriesJson?: string } | undefined;
+            if (!branding?.entriesJson) return;
+            const entries = JSON.parse(branding.entriesJson) as StudentPortalCloudEntry[];
+            if (!Array.isArray(entries)) return;
+            const remaining = entries.filter((e) => !targetFormIds.has(String(e?.formId || '')));
+            if (remaining.length === entries.length) return;
+            if (remaining.length === 0) {
+              await deleteDoc(doc(firestoreDb, 'publicForms', idxDoc.id));
+            } else {
+              await updateDoc(doc(firestoreDb, 'publicForms', idxDoc.id), {
+                branding: {
+                  __kind: 'student_portal_index_v1',
+                  entriesJson: JSON.stringify(remaining),
+                  updatedAt: new Date().toISOString(),
+                },
+                updatedAt: serverTimestamp(),
+              });
+            }
+            result.prunedStudentIndexDocs += 1;
+          } catch {
+            // Ignore malformed index docs
+          }
+        })
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  return result;
+}
+
+/**
  * Publicly fetches a form schema & safe branding directly from Firestore (/publicForms/{formId})
  * so candidates on mobile phones or other devices can open and fill the form anywhere.
  */
@@ -442,7 +620,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
     safeFormId.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
     safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
     safeFormId.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
-    safeFormId.startsWith(STUDENT_INDEX_DOC_PREFIX)
+    safeFormId.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
+    safeFormId.startsWith(DELETED_FORM_DOC_PREFIX)
   ) {
     return null;
   }
@@ -454,7 +633,8 @@ export async function fetchPublicFormFromFirestore(formId: string): Promise<{
       d.category === '__staff_access__' ||
       d.category === '__staff_portal__' ||
       d.category === '__dept_access__' ||
-      d.category === '__student_index__'
+      d.category === '__student_index__' ||
+      d.category === DELETED_FORM_CATEGORY
     ) {
       return null;
     }
@@ -641,7 +821,8 @@ export async function fetchVerificationPassFromFirestore(
  */
 export function subscribeToLivePublicForms(
   onForms: (forms: DeptForm[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  onDeletedFormIds?: (deletedFormIds: string[]) => void
 ): Unsubscribe {
   if (!isFirestoreConfigured || !db) {
     return () => {};
@@ -650,23 +831,55 @@ export function subscribeToLivePublicForms(
   return onSnapshot(
     q,
     (snap) => {
+      const tombstonedIds = new Set<string>();
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX) || d?.category === DELETED_FORM_CATEGORY) {
+          const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+            string,
+            unknown
+          >;
+          const rawId = typeof b.deletedFormId === 'string' ? b.deletedFormId.trim() : '';
+          const safeId = typeof d?.formId === 'string' ? d.formId.trim() : '';
+          if (rawId) tombstonedIds.add(rawId);
+          if (safeId) tombstonedIds.add(safeId);
+          const suffix = docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
+            ? docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length)
+            : '';
+          if (suffix) tombstonedIds.add(suffix);
+        }
+      }
+      if (tombstonedIds.size > 0) {
+        onDeletedFormIds?.(Array.from(tombstonedIds));
+      }
+
       const items: DeptForm[] = snap.docs
         .filter((docSnap) => {
           if (
             docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
             docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
             docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
-            docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX)
+            docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
+            docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
           ) {
             return false;
           }
-          const cat = docSnap.data()?.category;
-          return (
-            cat !== '__staff_access__' &&
-            cat !== '__staff_portal__' &&
-            cat !== '__dept_access__' &&
-            cat !== '__student_index__'
-          );
+          const d = docSnap.data();
+          const cat = d?.category;
+          if (
+            cat === '__staff_access__' ||
+            cat === '__staff_portal__' ||
+            cat === '__dept_access__' ||
+            cat === '__student_index__' ||
+            cat === DELETED_FORM_CATEGORY
+          ) {
+            return false;
+          }
+          const candidateId = String(d?.formId || docSnap.id);
+          if (tombstonedIds.has(candidateId) || tombstonedIds.has(docSnap.id)) {
+            return false;
+          }
+          return true;
         })
         .map((docSnap) => {
           const d = docSnap.data();
@@ -2164,8 +2377,15 @@ export async function authenticateStaffViaFirestore(
   }
 
   try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        ok: false,
+        reason: 'unreachable',
+        error: 'An active internet connection is required to verify staff credentials with Firebase.',
+      };
+    }
     const accessId = await computeStaffAccessDocId(normalized);
-    const snap = await getDoc(doc(db, 'publicForms', accessId));
+    const snap = await getDocFromServer(doc(db, 'publicForms', accessId));
     if (!snap.exists()) {
       return {
         ok: false,
@@ -2937,8 +3157,15 @@ export async function authenticateDepartmentViaFirestore(
     return { ok: false, reason: 'invalid_password', error: 'Enter your Department Portal password.' };
   }
   try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        ok: false,
+        reason: 'unreachable',
+        error: 'An active internet connection is required to verify department credentials with Firebase.',
+      };
+    }
     const accessDocId = await computeDepartmentAccessDocId(normalized);
-    const snap = await getDoc(doc(db, 'publicForms', accessDocId));
+    const snap = await getDocFromServer(doc(db, 'publicForms', accessDocId));
     if (!snap.exists()) {
       return {
         ok: false,
@@ -3038,7 +3265,7 @@ export async function checkDepartmentSessionViaFirestore(
     return { active: true, reason: 'unreachable' };
   }
   try {
-    const snap = await getDoc(doc(db, 'publicForms', accessDocId));
+    const snap = await getDocFromServer(doc(db, 'publicForms', accessDocId));
     if (!snap.exists()) {
       return { active: false, reason: 'deleted' };
     }
@@ -3453,7 +3680,8 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
       docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
       docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
       docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
-      docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX)
+      docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
+      docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
     ) {
       continue;
     }
@@ -3462,7 +3690,8 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
       d?.category === '__staff_access__' ||
       d?.category === '__staff_portal__' ||
       d?.category === '__dept_access__' ||
-      d?.category === '__student_index__'
+      d?.category === '__student_index__' ||
+      d?.category === DELETED_FORM_CATEGORY
     ) {
       continue;
     }

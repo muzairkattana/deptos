@@ -18,6 +18,15 @@ import {
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
 import { drawPdfStudioFooter } from '../utils/documentFooter';
+import {
+  enforceExactStringCellsInWorksheet,
+  preserveExactPhoneString,
+} from '../utils/phoneFormat';
+import {
+  formatPassInstitutionLabel,
+  isExcludedVerifiedExportColumn,
+  truncateTextToMaxWidth,
+} from '../utils/passFooterFormat';
 
 export interface AttendanceExportRow {
   index: number;
@@ -134,18 +143,22 @@ export function buildAttendanceExportRows(
     const att = getRecordAttendance(rec);
     const extraFields: Record<string, string> = {};
     for (const f of form.fields || []) {
-      if (!corePattern.test(`${f.id} ${f.label}`)) {
+      if (
+        !corePattern.test(`${f.id} ${f.label}`) &&
+        !isExcludedVerifiedExportColumn(f.label)
+      ) {
         extraFields[f.label] = (rec.data[f.id] ?? '').trim();
       }
     }
 
+    const rawPhone = extractRecordPhone(rec, form);
     return {
       index: idx + 1,
       recordId: rec.id,
       name: extractParticipantName(rec, form),
       regNo: extractParticipantRegNo(rec, form) || '—',
       email: extractRecordEmail(rec) || '—',
-      phone: extractRecordPhone(rec, form) || '—',
+      phone: rawPhone ? preserveExactPhoneString(rawPhone) : '—',
       status: att.status,
       method: att.method,
       methodLabel:
@@ -217,6 +230,7 @@ export function buildAttendanceExcelWorkbook(
     ]);
 
   const applySheetFormatting = (sheet: XLSX.WorkSheet, headers: string[], bodyRows: Array<Array<string | number>>) => {
+    enforceExactStringCellsInWorksheet(sheet, headers);
     sheet['!cols'] = headers.map((h, colIdx) => {
       const maxLen = Math.max(
         h.length,
@@ -724,16 +738,25 @@ export async function buildAttendanceSheetPdf(
     doc.setLineWidth(0.25);
     doc.line(marginX, pageHeight - 14.5, pageWidth - marginX, pageHeight - 14.5);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.3);
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      `${settings.departmentName} — ${settings.universityName}  ·  Official Attendance Register`,
-      marginX,
-      pageHeight - 10
+    const instLabel = formatPassInstitutionLabel(
+      settings.departmentName,
+      settings.universityName
     );
+    const pageLabel = `Page ${p} of ${totalPages}`;
     doc.setFont('helvetica', 'bold');
-    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 10, {
+    doc.setFontSize(7.3);
+    const pageLabelW = doc.getTextWidth(pageLabel);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(100, 116, 139);
+    const footerLeftMaxW = Math.max(40, contentWidth - pageLabelW - 8);
+    const leftFooter = truncateTextToMaxWidth(
+      `${instLabel} · Official Attendance Register`,
+      footerLeftMaxW,
+      (s) => doc.getTextWidth(s)
+    );
+    doc.text(leftFooter, marginX, pageHeight - 10);
+    doc.setFont('helvetica', 'bold');
+    doc.text(pageLabel, pageWidth - marginX, pageHeight - 10, {
       align: 'right',
     });
     drawPdfStudioFooter(doc, pageWidth, pageHeight - 5, { fontSize: 6.5 });

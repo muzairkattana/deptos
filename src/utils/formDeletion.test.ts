@@ -6,6 +6,8 @@ import {
   buildFormDeletionSummary,
   isFormRecentlyDeleted,
   pruneExpiredFormTombstones,
+  reconcileRemoteFormsWithDeletions,
+  reconcileRemoteRecordsWithDeletions,
 } from './formDeletion.ts';
 
 function makeForm(id: string, title: string): DeptForm {
@@ -114,4 +116,60 @@ test('buildFormDeletionSummary reports exact submission count and certificate re
   assert.equal(summary.details.length, 4);
   assert.match(summary.details[1], /4 participant records/);
   assert.match(summary.details[3], /Certificate setup/);
+});
+
+test('reconcileRemoteFormsWithDeletions permanently removes remotely deleted forms even when remote snapshot is empty', () => {
+  const f1 = makeForm('form-a', 'Event A');
+  const f2 = makeForm('form-b', 'Event B');
+  const prevKnown = new Set(['form-a', 'form-b']);
+
+  // Remote snapshot returns only form-a (form-b was deleted on another device)
+  const step1 = reconcileRemoteFormsWithDeletions({
+    localForms: [f1, f2],
+    remoteForms: [f1],
+    previouslyKnownRemoteFormIds: prevKnown,
+    permanentDeletedFormIds: new Set(),
+    recentlyDeletedMap: new Map(),
+    lastLocalFormEditMap: new Map(),
+    workspaceId: 'ws-university-central',
+    mergeExisting: (_existing, remote) => remote,
+    now: 200_000,
+  });
+
+  assert.equal(step1.changed, true);
+  assert.deepEqual(step1.removedFormIds, ['form-b']);
+  assert.deepEqual(step1.nextForms.map((f) => f.id), ['form-a']);
+
+  // Remote snapshot returns empty [] (final form form-a deleted on another device)
+  const step2 = reconcileRemoteFormsWithDeletions({
+    localForms: step1.nextForms,
+    remoteForms: [],
+    previouslyKnownRemoteFormIds: step1.nextKnownRemoteFormIds,
+    permanentDeletedFormIds: new Set(['form-b']),
+    recentlyDeletedMap: new Map(),
+    lastLocalFormEditMap: new Map(),
+    workspaceId: 'ws-university-central',
+    mergeExisting: (_existing, remote) => remote,
+    now: 210_000,
+  });
+
+  assert.equal(step2.changed, true);
+  assert.deepEqual(step2.removedFormIds, ['form-a']);
+  assert.equal(step2.nextForms.length, 0);
+});
+
+test('reconcileRemoteRecordsWithDeletions removes records whose parent form was deleted or removed remotely', () => {
+  const r1 = makeRecord('rec-1', 'form-a');
+  const r2 = makeRecord('rec-2', 'form-deleted');
+  const recResult = reconcileRemoteRecordsWithDeletions({
+    localRecords: [r1, r2],
+    remoteRecords: [r1],
+    previouslyKnownRemoteRecordIds: new Set(['rec-1', 'rec-2']),
+    permanentDeletedFormIds: new Set(['form-deleted']),
+    lastLocalRecordEditMap: new Map(),
+    now: 250_000,
+  });
+
+  assert.equal(recResult.changed, true);
+  assert.deepEqual(recResult.nextRecords.map((r) => r.id), ['rec-1']);
 });

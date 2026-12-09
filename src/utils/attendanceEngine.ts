@@ -5,6 +5,7 @@ import {
   extractRecordPhone,
   getRecordVerificationCode,
 } from './deptLogic';
+import { formatCsvCellPreservingPhone, preserveExactPhoneString } from './phoneFormat';
 import { findCandidateRecordByQrPayload } from './qrScanner';
 
 /**
@@ -342,6 +343,7 @@ export function buildAttendanceCsv(
   refPrefix = 'ORG/2026'
 ): string {
   const headers = [
+    'S.No',
     'Participant Name',
     'Registration No',
     'Email',
@@ -350,24 +352,22 @@ export function buildAttendanceCsv(
     'Attendance Status',
     'Check-In Method',
     'Check-In Time',
-    'Record Status',
   ];
 
-  const rows = records.map((rec) => {
+  const rows = records.map((rec, idx) => {
     const att = getRecordAttendance(rec);
+    const phone = preserveExactPhoneString(extractRecordPhone(rec, form));
     return [
-      extractParticipantName(rec, form),
-      extractParticipantRegNo(rec, form),
-      extractRecordEmail(rec),
-      extractRecordPhone(rec, form),
-      getRecordVerificationCode(rec, refPrefix),
-      att.status,
-      att.method === 'qr' ? 'QR Scan' : att.method === 'manual' ? 'Manual' : '',
-      att.checkedInAt ? new Date(att.checkedInAt).toLocaleString() : '',
-      rec.status,
-    ]
-      .map(escapeCsvCell)
-      .join(',');
+      escapeCsvCell(String(idx + 1)),
+      escapeCsvCell(extractParticipantName(rec, form)),
+      escapeCsvCell(extractParticipantRegNo(rec, form)),
+      escapeCsvCell(extractRecordEmail(rec)),
+      phone ? formatCsvCellPreservingPhone(phone) : '',
+      escapeCsvCell(getRecordVerificationCode(rec, refPrefix)),
+      escapeCsvCell(att.status),
+      escapeCsvCell(att.method === 'qr' ? 'QR Scan' : att.method === 'manual' ? 'Manual' : ''),
+      escapeCsvCell(att.checkedInAt ? new Date(att.checkedInAt).toLocaleString() : ''),
+    ].join(',');
   });
 
   return [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');

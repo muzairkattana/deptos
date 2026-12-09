@@ -17,9 +17,19 @@ import {
   hasAnyPaymentActivity,
 } from '../utils/paymentLedger';
 import {
-  drawCanvasStudioFooter,
   drawPdfStudioFooter,
 } from '../utils/documentFooter';
+import {
+  enforceExactStringCellsInWorksheet,
+  formatCsvCellPreservingPhone,
+  isPhoneColumnHeader,
+  preserveExactPhoneString,
+} from '../utils/phoneFormat';
+import {
+  formatPassInstitutionLabel,
+  isExcludedVerifiedExportColumn,
+  truncateTextToMaxWidth,
+} from '../utils/passFooterFormat';
 
 function slugifyFileName(text: string): string {
   return text
@@ -37,27 +47,39 @@ function getDateStamp(): string {
 export function exportRecordsToExcel(
   form: DeptForm,
   records: FormRecord[],
-  settings: DeptSettings
+  settings: DeptSettings,
+  options?: { scopeLabel?: string }
 ): string {
   const wb = XLSX.utils.book_new();
   const includePayments = hasAnyPaymentActivity(records, form.paymentConfig);
   const paymentSummary = computePaymentSummary(records, form.paymentConfig);
+  const exportFields = form.fields.filter((f) => !isExcludedVerifiedExportColumn(f.label));
 
   const headers = [
     'S.No',
-    ...form.fields.map((f) => f.label),
-    'Status',
+    ...exportFields.map((f) => f.label),
     ...(includePayments
       ? ['Payment Status', `Amount Paid (${paymentSummary.currency})`, 'Payment Method', `Refunded (${paymentSummary.currency})`, 'Refund Method', 'Payment / Refund Note']
       : []),
     'Submitted At',
   ];
+  const phoneColIndices = new Set<number>();
+  exportFields.forEach((f, i) => {
+    if (f.type === 'phone' || isPhoneColumnHeader(f.label)) {
+      phoneColIndices.add(i + 1);
+    }
+  });
+
   const rows = records.map((rec, idx) => {
     const p = getEffectivePayment(rec);
     return [
       idx + 1,
-      ...form.fields.map((f) => rec.data[f.id] ?? ''),
-      rec.status,
+      ...exportFields.map((f) => {
+        const raw = rec.data[f.id] ?? '';
+        return f.type === 'phone' || isPhoneColumnHeader(f.label)
+          ? preserveExactPhoneString(raw)
+          : String(raw);
+      }),
       ...(includePayments
         ? [
             p.status,
@@ -73,6 +95,7 @@ export function exportRecordsToExcel(
   });
 
   const dataSheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  enforceExactStringCellsInWorksheet(dataSheet as Record<string, any>, phoneColIndices);
   dataSheet['!cols'] = headers.map((h, colIdx) => {
     const maxLen = Math.max(
       h.length,
@@ -82,9 +105,6 @@ export function exportRecordsToExcel(
   });
   XLSX.utils.book_append_sheet(wb, dataSheet, 'Responses');
 
-  const verifiedCount = records.filter((r) => r.status === 'Verified').length;
-  const pendingCount = records.filter((r) => r.status === 'Pending').length;
-  const flaggedCount = records.filter((r) => r.status === 'Flagged').length;
   const duplicates = detectDuplicateRecords(records).length;
 
   const summaryRows: (string | number)[][] = [
@@ -93,15 +113,13 @@ export function exportRecordsToExcel(
     ['Tagline', settings.tagline || ''],
     ['Address', settings.address || ''],
     ['Form Title', form.title],
+    ...(options?.scopeLabel ? [['Export Scope', options.scopeLabel]] : []),
     ['Reference Prefix', settings.refPrefix],
     ['Generated On', new Date().toLocaleString()],
     ['Prepared By', `${settings.adminName} (${settings.adminTitle})`],
     [],
     ['Summary Metric', 'Count / Amount'],
-    ['Total Submissions', records.length],
-    ['Verified Records', verifiedCount],
-    ['Pending Review', pendingCount],
-    ['Flagged Records', flaggedCount],
+    ['Total Exported Records', records.length],
     ['Detected Duplicate Groups', duplicates],
   ];
 
@@ -122,40 +140,41 @@ export function exportRecordsToExcel(
   summarySheet['!cols'] = [{ wch: 30 }, { wch: 48 }];
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Executive Summary');
 
-  const fileName = `${slugifyFileName(form.title)}_${getDateStamp()}.xlsx`;
+  const scopeSuffix = options?.scopeLabel ? `_${slugifyFileName(options.scopeLabel)}` : '';
+  const fileName = `${slugifyFileName(form.title)}${scopeSuffix}_${getDateStamp()}.xlsx`;
   XLSX.writeFile(wb, fileName);
   return fileName;
 }
 
-export function exportRecordsToCsv(form: DeptForm, records: FormRecord[]): string {
-  const escapeCell = (val: string) => {
-    const str = String(val ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-
+export function exportRecordsToCsv(
+  form: DeptForm,
+  records: FormRecord[],
+  options?: { scopeLabel?: string }
+): string {
   const includePayments = hasAnyPaymentActivity(records, form.paymentConfig);
   const currency = form.paymentConfig?.currency || 'PKR';
+  const exportFields = form.fields.filter((f) => !isExcludedVerifiedExportColumn(f.label));
 
   const headers = [
     'S.No',
-    ...form.fields.map((f) => f.label),
-    'Status',
+    ...exportFields.map((f) => f.label),
     ...(includePayments
       ? ['Payment Status', `Amount Paid (${currency})`, 'Payment Method', `Refunded (${currency})`, 'Refund Method']
       : []),
     'Submitted At',
   ];
   const lines = [
-    headers.map(escapeCell).join(','),
+    headers.map(formatCsvCellPreservingPhone).join(','),
     ...records.map((rec, idx) => {
       const p = getEffectivePayment(rec);
       return [
         String(idx + 1),
-        ...form.fields.map((f) => rec.data[f.id] ?? ''),
-        rec.status,
+        ...exportFields.map((f) => {
+          const raw = rec.data[f.id] ?? '';
+          return f.type === 'phone' || isPhoneColumnHeader(f.label)
+            ? preserveExactPhoneString(raw)
+            : String(raw);
+        }),
         ...(includePayments
           ? [
               p.status,
@@ -165,15 +184,16 @@ export function exportRecordsToCsv(form: DeptForm, records: FormRecord[]): strin
               p.refundMethod || '',
             ]
           : []),
-        new Date(rec.submittedAt).toISOString(),
+        new Date(rec.submittedAt).toLocaleString(),
       ]
-        .map(escapeCell)
+        .map(formatCsvCellPreservingPhone)
         .join(',');
     }),
   ];
 
-  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-  const fileName = `${slugifyFileName(form.title)}_${getDateStamp()}.csv`;
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const scopeSuffix = options?.scopeLabel ? `_${slugifyFileName(options.scopeLabel)}` : '';
+  const fileName = `${slugifyFileName(form.title)}${scopeSuffix}_${getDateStamp()}.csv`;
   void saveOrShareBlob(blob, fileName, `${form.title} CSV Export`);
   return fileName;
 }
@@ -294,10 +314,8 @@ export async function buildOfficialDepartmentPdf(
     doc.text(metaLine, 14, 44.5);
   }
 
-  // Summary Stats Strip
-  const verified = records.filter((r) => r.status === 'Verified').length;
-  const pending = records.filter((r) => r.status === 'Pending').length;
-  const flagged = records.filter((r) => r.status === 'Flagged').length;
+  // Summary Stats Strip (excludes internal Verified column metrics)
+  const exportFields = form.fields.filter((f) => !isExcludedVerifiedExportColumn(f.label));
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
@@ -306,23 +324,28 @@ export async function buildOfficialDepartmentPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `Total Submissions: ${records.length}     |     Verified: ${verified}     |     Pending: ${pending}     |     Flagged: ${flagged}`,
+    `Total Exported Records: ${records.length}     |     Columns: ${exportFields.length + 1}     |     Generated: ${new Date().toLocaleDateString()}`,
     19,
     55.5
   );
 
-  // Structured Data Table
-  const head = [['#', ...form.fields.map((f) => f.label), 'Status']];
+  // Structured Data Table (Verified/Status column intentionally excluded)
+  const head = [['#', ...exportFields.map((f) => f.label)]];
   const body = records.map((rec, idx) => [
     String(idx + 1),
-    ...form.fields.map((f) => rec.data[f.id] || '—'),
-    rec.status,
+    ...exportFields.map((f) => {
+      const val = rec.data[f.id];
+      if (!val) return '—';
+      return f.type === 'phone' || isPhoneColumnHeader(f.label)
+        ? preserveExactPhoneString(val)
+        : String(val);
+    }),
   ]);
 
   autoTable(doc, {
     startY: 64,
     head,
-    body: body.length > 0 ? body : [['—', 'No records available', ...form.fields.slice(1).map(() => ''), '—']],
+    body: body.length > 0 ? body : [['—', 'No records available', ...exportFields.slice(1).map(() => '')]],
     theme: 'grid',
     styles: {
       fontSize: 8.5,
@@ -636,12 +659,21 @@ export async function buildEntryVerificationPdf(
   doc.setTextColor(15, 23, 42);
   doc.text('Complete Registration & Entry Record', 15, 137);
 
-  const tableRows: string[][] = form.fields.map((f) => [f.label, record.data[f.id] || '—']);
+  const tableRows: string[][] = form.fields
+    .filter((f) => !isExcludedVerifiedExportColumn(f.label))
+    .map((f) => {
+      const val = record.data[f.id];
+      if (!val) return [f.label, '—'];
+      return [
+        f.label,
+        f.type === 'phone' || isPhoneColumnHeader(f.label)
+          ? preserveExactPhoneString(val)
+          : String(val),
+      ];
+    });
   if (record.notes?.trim()) {
     tableRows.push(['Departmental Admin Note', record.notes.trim()]);
   }
-  tableRows.push(['Verification Status', record.status]);
-  tableRows.push(['Verification URL', verificationUrl]);
 
   autoTable(doc, {
     startY: 140,
@@ -770,28 +802,33 @@ export async function buildEntryVerificationPdf(
   doc.setTextColor(71, 85, 105);
   doc.text(settings.hodTitle, rightSigX, sigY + 18.2);
 
-  // Page footer on every page
+  // Clean, non-overflowing page footer on every page
   const totalPages = doc.getNumberOfPages();
-  const studioWaUrl =
-    'https://wa.me/923433885835?text=' +
-    encodeURIComponent(
-      'Assalam-o-Alaikum! I am contacting UZAIR AI STUDIO regarding a verification badge.'
-    );
+  const institutionLabel = formatPassInstitutionLabel(
+    settings.departmentName,
+    settings.universityName
+  );
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(15, pageHeight - 18.5, pageWidth - 15, pageHeight - 18.5);
+
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
-    doc.text(
-      `${settings.departmentName}, ${settings.universityName} · ${verificationCode} · Page ${p} of ${totalPages}`,
-      pageWidth / 2,
-      pageHeight - 15,
-      { align: 'center' }
+    const rightMeta = `${verificationCode} · Page ${p} of ${totalPages}`;
+    const rightWidth = doc.getTextWidth(rightMeta);
+    const maxLeftWidth = Math.max(40, pageWidth - 34 - rightWidth);
+    const fittedInstitution = truncateTextToMaxWidth(
+      institutionLabel,
+      maxLeftWidth,
+      (candidate) => doc.getTextWidth(candidate)
     );
-    drawPdfStudioFooter(doc, pageWidth, pageHeight - 10, {
-      fontSize: 6.5,
-      whatsappUrl: studioWaUrl,
-    });
+    if (fittedInstitution) {
+      doc.text(fittedInstitution, 15, pageHeight - 13.8);
+    }
+    doc.text(rightMeta, pageWidth - 15, pageHeight - 13.8, { align: 'right' });
   }
 
   const fileName = `${slugifyFileName(participantName)}_${slugifyFileName(regNo)}_verification_pass.pdf`;
@@ -1157,31 +1194,43 @@ export async function buildEntryVerificationPng(
     ctx.fillText((record.data[field.id] || '—').slice(0, 32), fx + 22, fy + 72);
   });
 
-  // Footer
+  // Clean, non-overflowing Footer (deduplicated institution label + measured width guard)
+  const footerLineY = height - pad - 84;
+  const footerTextY = height - pad - 42;
   ctx.strokeStyle = '#E2E8F0';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(pad + 54, height - pad - 96);
-  ctx.lineTo(width - pad - 54, height - pad - 96);
+  ctx.moveTo(pad + 54, footerLineY);
+  ctx.lineTo(width - pad - 54, footerLineY);
   ctx.stroke();
 
-  ctx.fillStyle = '#64748B';
-  ctx.font = '500 20px "Plus Jakarta Sans", Arial, sans-serif';
-  ctx.fillText(
-    `${settings.departmentName} · ${settings.universityName}`,
-    pad + 54,
-    height - pad - 56
-  );
-  ctx.textAlign = 'right';
-  ctx.font = '600 20px "JetBrains Mono", monospace';
-  ctx.fillText(
-    `Submitted ${new Date(record.submittedAt).toLocaleDateString()}`,
-    width - pad - 54,
-    height - pad - 56
+  const submittedLabel = `Submitted ${new Date(record.submittedAt).toLocaleDateString()}`;
+  ctx.font = '600 19px "JetBrains Mono", monospace';
+  const submittedWidth = ctx.measureText(submittedLabel).width;
+
+  const innerFooterWidth = width - (pad + 54) * 2;
+  const maxInstitutionWidth = Math.max(220, innerFooterWidth - submittedWidth - 36);
+  const rawInstitution = formatPassInstitutionLabel(
+    settings.departmentName,
+    settings.universityName
   );
 
-  // Subtle bottom credit line
-  drawCanvasStudioFooter(ctx, width, height - pad - 22, 16);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#64748B';
+  ctx.font = '500 19px "Plus Jakarta Sans", Arial, sans-serif';
+  const fittedInstitution = truncateTextToMaxWidth(
+    rawInstitution,
+    maxInstitutionWidth,
+    (candidate) => ctx.measureText(candidate).width
+  );
+  if (fittedInstitution) {
+    ctx.fillText(fittedInstitution, pad + 54, footerTextY);
+  }
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#475569';
+  ctx.font = '600 19px "JetBrains Mono", monospace';
+  ctx.fillText(submittedLabel, width - pad - 54, footerTextY);
   ctx.textAlign = 'left';
 
   const dataUrl = canvas.toDataURL('image/png');
@@ -1333,3 +1382,158 @@ export async function downloadBatchVerificationBadgesZip(options: {
 
 
 
+
+export interface ParticipantContactExportRow {
+  name: string;
+  phone: string;
+  sourceLabel?: string;
+}
+
+/**
+ * Exports participant names and phone numbers (preserving exact '+' and country codes)
+ * as a clean UTF-8 CSV file for Tools -> Contacts.
+ */
+export function exportParticipantContactsToCsv(
+  rows: ParticipantContactExportRow[],
+  title = 'Participant Contacts'
+): string {
+  const headers = ['S.No', 'Participant Name', 'Phone Number'];
+  const lines = [
+    headers.map(formatCsvCellPreservingPhone).join(','),
+    ...rows.map((row, idx) =>
+      [
+        String(idx + 1),
+        row.name.trim(),
+        preserveExactPhoneString(row.phone),
+      ]
+        .map(formatCsvCellPreservingPhone)
+        .join(',')
+    ),
+  ];
+
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const fileName = `${slugifyFileName(title)}_${getDateStamp()}.csv`;
+  void saveOrShareBlob(blob, fileName, `${title} CSV`);
+  return fileName;
+}
+
+/**
+ * Exports participant names and phone numbers as an Excel (.xlsx) workbook
+ * with Phone Number column strictly forced to text format '@' to keep '+' intact.
+ */
+export function exportParticipantContactsToExcel(
+  rows: ParticipantContactExportRow[],
+  settings: DeptSettings,
+  title = 'Participant Contacts'
+): string {
+  const wb = XLSX.utils.book_new();
+  const headers = ['S.No', 'Participant Name', 'Phone Number'];
+  const body = rows.map((row, idx) => [
+    idx + 1,
+    row.name.trim(),
+    preserveExactPhoneString(row.phone),
+  ]);
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...body]);
+  enforceExactStringCellsInWorksheet(ws as Record<string, any>, new Set([2]));
+  ws['!cols'] = [
+    { wch: 8 },
+    { wch: Math.min(Math.max(24, ...body.map((r) => String(r[1]).length + 4)), 46) },
+    { wch: Math.min(Math.max(20, ...body.map((r) => String(r[2]).length + 4)), 28) },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Contacts');
+
+  const metaSheet = XLSX.utils.aoa_to_sheet([
+    ['Organization', settings.universityName],
+    ['Department', settings.departmentName],
+    ['Directory Scope', title],
+    ['Total Contacts', rows.length],
+    ['Generated On', new Date().toLocaleString()],
+  ]);
+  metaSheet['!cols'] = [{ wch: 24 }, { wch: 44 }];
+  XLSX.utils.book_append_sheet(wb, metaSheet, 'Summary');
+
+  const fileName = `${slugifyFileName(title)}_${getDateStamp()}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+  return fileName;
+}
+
+/**
+ * Exports participant names and phone numbers as a clean official PDF directory.
+ */
+export async function exportParticipantContactsToPdf(
+  rows: ParticipantContactExportRow[],
+  settings: DeptSettings,
+  title = 'Participant Contacts'
+): Promise<string> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const accentRgb = hexToRgb(settings.accentColor);
+
+  doc.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
+  doc.text(title, 14, 16);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  const inst = formatPassInstitutionLabel(settings.departmentName, settings.universityName);
+  if (inst) {
+    doc.text(inst, 14, 21.5);
+  }
+  doc.text(`Total Contacts: ${rows.length}   |   Generated: ${new Date().toLocaleDateString()}`, 14, 26.5);
+
+  autoTable(doc, {
+    startY: 31,
+    head: [['#', 'Participant Name', 'Phone Number']],
+    body:
+      rows.length > 0
+        ? rows.map((row, idx) => [
+            String(idx + 1),
+            row.name.trim() || '—',
+            preserveExactPhoneString(row.phone) || '—',
+          ])
+        : [['—', 'No participant contacts available', '—']],
+    theme: 'grid',
+    styles: {
+      fontSize: 9,
+      cellPadding: 3,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: {
+      fillColor: accentRgb,
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+    },
+    columnStyles: {
+      0: { cellWidth: 16, halign: 'center' },
+      1: { cellWidth: 108 },
+      2: { cellWidth: 58 },
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    margin: { left: 14, right: 14, bottom: 22 },
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - 14, pageHeight - 10, { align: 'right' });
+  }
+
+  const fileName = `${slugifyFileName(title)}_${getDateStamp()}.pdf`;
+  const blob = doc.output('blob');
+  await saveOrShareBlob(blob, fileName, `${title} PDF`);
+  return fileName;
+}

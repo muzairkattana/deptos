@@ -183,6 +183,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     setLocalError(null);
     onClearError?.();
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLocalError(
+        'No internet connection detected. Sign-in requires an active internet connection to verify your credentials with Firebase.'
+      );
+      return;
+    }
+
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setLocalError(
@@ -211,6 +218,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     setLocalError(null);
     onClearError?.();
     onClearDepartmentNotice?.();
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLocalError(
+        'No internet connection detected. Department login requires an active internet connection to verify credentials with Firebase.'
+      );
+      return;
+    }
 
     const trimmedEmail = deptEmail.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
@@ -244,6 +258,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     setLocalError(null);
     onClearError?.();
     onClearStaffNotice?.();
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLocalError(
+        'No internet connection detected. Staff login requires an active internet connection to verify credentials with Firebase.'
+      );
+      return;
+    }
 
     const trimmedUser = staffUsername.trim();
     if (!trimmedUser) {

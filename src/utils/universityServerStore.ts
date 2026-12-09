@@ -51,6 +51,7 @@ interface PersistedUniversitySnapshot {
   departments: DepartmentPortalAccount[];
   auditLogs?: StaffAuditLogEntry[];
   workspaces?: Record<string, WorkspacePersistedData>;
+  deletedFormIds?: string[];
   updatedAt: string;
 }
 
@@ -217,14 +218,25 @@ export class UniversityServerStore {
       if (Array.isArray(parsed?.auditLogs)) {
         this.auditLogs = parsed.auditLogs.slice(0, MAX_UNIVERSITY_AUDIT_LOGS);
       }
+      if (Array.isArray(parsed?.deletedFormIds)) {
+        for (const id of parsed.deletedFormIds) {
+          if (typeof id === 'string' && id.trim()) {
+            this.deletedFormIds.add(id.trim());
+          }
+        }
+      }
       if (parsed?.workspaces && typeof parsed.workspaces === 'object') {
         for (const [wsId, data] of Object.entries(parsed.workspaces)) {
           if (wsId && data && typeof data === 'object') {
             this.workspaces.set(wsId, {
               ...data,
               workspaceId: wsId,
-              forms: Array.isArray(data.forms) ? data.forms : [],
-              records: Array.isArray(data.records) ? data.records : [],
+              forms: Array.isArray(data.forms)
+                ? data.forms.filter((f) => f?.id && !this.deletedFormIds.has(f.id))
+                : [],
+              records: Array.isArray(data.records)
+                ? data.records.filter((r) => r?.formId && !this.deletedFormIds.has(r.formId))
+                : [],
               contacts: Array.isArray(data.contacts) ? data.contacts : [],
               notes: Array.isArray(data.notes) ? data.notes : [],
             });
@@ -248,6 +260,7 @@ export class UniversityServerStore {
         departments: Array.from(this.departments.values()),
         auditLogs: this.auditLogs.slice(0, MAX_UNIVERSITY_AUDIT_LOGS),
         workspaces: workspacesObj,
+        deletedFormIds: Array.from(this.deletedFormIds),
         updatedAt: new Date().toISOString(),
       };
       fs.writeFileSync(this.persistPath, JSON.stringify(payload), 'utf8');
@@ -902,17 +915,53 @@ export class UniversityServerStore {
     return this.universityBranding;
   }
 
+  private deletedFormIds = new Set<string>();
+
+  deleteFormFromWorkspace(workspaceId: string, formId: string): boolean {
+    const cleanFormId = sanitizeText(formId, 120, '');
+    if (!cleanFormId) return false;
+    this.deletedFormIds.add(cleanFormId);
+
+    const cleanWsId = sanitizeText(workspaceId, 120, '');
+    const targetIds = cleanWsId ? [cleanWsId] : Array.from(this.workspaces.keys());
+    let changed = false;
+
+    for (const wsId of targetIds) {
+      const existing = this.workspaces.get(wsId);
+      if (!existing) continue;
+      const nextForms = existing.forms.filter((f) => f.id !== cleanFormId);
+      const nextRecords = existing.records.filter((r) => r.formId !== cleanFormId);
+      if (nextForms.length !== existing.forms.length || nextRecords.length !== existing.records.length) {
+        this.workspaces.set(wsId, {
+          ...existing,
+          forms: nextForms,
+          records: nextRecords,
+          updatedAt: new Date().toISOString(),
+        });
+        changed = true;
+      }
+    }
+
+    this.saveToDisk();
+    return changed;
+  }
+
   saveWorkspaceSnapshot(workspaceId: string, data: WorkspacePersistedData): WorkspacePersistedData {
     const cleanWsId = sanitizeText(workspaceId, 120, '');
     if (!cleanWsId) {
       throw new Error('Workspace ID is required.');
     }
     const forms = Array.isArray(data.forms)
-      ? data.forms.slice(0, 200).map((f) => ({ ...f, workspaceId: cleanWsId }))
+      ? data.forms
+          .filter((f) => f?.id && !this.deletedFormIds.has(f.id))
+          .slice(0, 200)
+          .map((f) => ({ ...f, workspaceId: cleanWsId }))
       : [];
     const formIds = new Set(forms.map((f) => f.id));
     const records = Array.isArray(data.records)
-      ? data.records.slice(0, 2000).filter((r) => formIds.has(r.formId))
+      ? data.records
+          .filter((r) => r?.formId && !this.deletedFormIds.has(r.formId) && formIds.has(r.formId))
+          .slice(0, 2000)
       : [];
     const snapshot: WorkspacePersistedData = {
       workspaceId: cleanWsId,
@@ -931,7 +980,15 @@ export class UniversityServerStore {
   getWorkspaceSnapshot(workspaceId: string): WorkspacePersistedData | null {
     const cleanWsId = sanitizeText(workspaceId, 120, '');
     if (!cleanWsId) return null;
-    return this.workspaces.get(cleanWsId) || null;
+    const snap = this.workspaces.get(cleanWsId);
+    if (!snap) return null;
+    if (this.deletedFormIds.size === 0) return snap;
+    return {
+      ...snap,
+      forms: snap.forms.filter((f) => !this.deletedFormIds.has(f.id)),
+      records: snap.records.filter((r) => !this.deletedFormIds.has(r.formId)),
+    };
   }
 }
+
 

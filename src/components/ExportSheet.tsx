@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, FileArchive, FileSpreadsheet, FileText, ShieldCheck, Table, X } from 'lucide-react';
 import type { DeptForm, DeptSettings, FormRecord } from '../types';
 import {
@@ -12,6 +12,8 @@ interface ExportSheetProps {
   open: boolean;
   form: DeptForm | null;
   records: FormRecord[];
+  /** Optional currently filtered/sorted subset from the Records table */
+  filteredRecords?: FormRecord[];
   settings: DeptSettings;
   onClose: () => void;
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
@@ -21,6 +23,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   open,
   form,
   records,
+  filteredRecords,
   settings,
   onClose,
   onToast,
@@ -28,13 +31,38 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [badgeProgress, setBadgeProgress] = useState<string | null>(null);
 
+  const hasFilteredSubset =
+    Array.isArray(filteredRecords) && filteredRecords.length !== records.length;
+  const [exportScope, setExportScope] = useState<'filtered' | 'complete'>(
+    hasFilteredSubset ? 'filtered' : 'complete'
+  );
+
+  useEffect(() => {
+    if (open) {
+      setExportScope(hasFilteredSubset ? 'filtered' : 'complete');
+    }
+  }, [open, hasFilteredSubset]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open || !form) return null;
+
+  const targetRecords =
+    exportScope === 'filtered' && Array.isArray(filteredRecords) ? filteredRecords : records;
+  const scopeLabel = exportScope === 'filtered' && hasFilteredSubset ? 'Filtered' : undefined;
 
   const handleExcel = () => {
     try {
       setBusyAction('xlsx');
-      const fileName = exportRecordsToExcel(form, records, settings);
-      onToast(`Downloaded Excel workbook: ${fileName}`, 'success');
+      const fileName = exportRecordsToExcel(form, targetRecords, settings, { scopeLabel });
+      onToast(`Downloaded Excel workbook (${targetRecords.length} rows): ${fileName}`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Excel export failed.', 'error');
     } finally {
@@ -45,8 +73,8 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   const handlePdf = async () => {
     try {
       setBusyAction('pdf');
-      const fileName = await exportRecordsToOfficialPdf(form, records, settings);
-      onToast(`Downloaded Official PDF: ${fileName}`, 'success');
+      const fileName = await exportRecordsToOfficialPdf(form, targetRecords, settings);
+      onToast(`Downloaded Official PDF (${targetRecords.length} rows): ${fileName}`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'PDF generation failed.', 'error');
     } finally {
@@ -57,8 +85,8 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   const handleCsv = () => {
     try {
       setBusyAction('csv');
-      const fileName = exportRecordsToCsv(form, records);
-      onToast(`Downloaded CSV export: ${fileName}`, 'success');
+      const fileName = exportRecordsToCsv(form, targetRecords, { scopeLabel });
+      onToast(`Downloaded CSV export (${targetRecords.length} rows): ${fileName}`, 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'CSV export failed.', 'error');
     } finally {
@@ -67,16 +95,16 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   };
 
   const handleBadgesZip = async () => {
-    if (records.length === 0) {
+    if (targetRecords.length === 0) {
       onToast('No participant records available to package verification badges.', 'warning');
       return;
     }
     try {
       setBusyAction('badges-zip');
-      setBadgeProgress(`0 / ${records.length}`);
+      setBadgeProgress(`0 / ${targetRecords.length}`);
       const res = await downloadBatchVerificationBadgesZip({
         form,
-        records,
+        records: targetRecords,
         settings,
         format: 'both',
         origin: typeof window !== 'undefined' ? window.location.origin : undefined,
@@ -115,7 +143,8 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               Export &amp; Official Report
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {form.title} · <span className="tabular-nums font-medium">{records.length}</span> records
+              {form.title} · <span className="tabular-nums font-medium">{targetRecords.length}</span> of{' '}
+              <span className="tabular-nums">{records.length}</span> records
             </p>
           </div>
           <button
@@ -129,11 +158,41 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         </div>
 
         <div className="p-6 space-y-3">
+          {/* Scope Selector: Filtered vs Complete */}
+          {Array.isArray(filteredRecords) && (
+            <div className="p-1.5 rounded-xl bg-slate-100 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="export-scope-filtered"
+                onClick={() => setExportScope('filtered')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  exportScope === 'filtered'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Filtered View ({filteredRecords.length})
+              </button>
+              <button
+                type="button"
+                data-testid="export-scope-complete"
+                onClick={() => setExportScope('complete')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  exportScope === 'complete'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Complete Form ({records.length})
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             data-testid="export-sheet-badges-zip-btn"
             onClick={() => void handleBadgesZip()}
-            disabled={busyAction !== null || records.length === 0}
+            disabled={busyAction !== null || targetRecords.length === 0}
             className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-emerald-200 bg-emerald-50/50 hover:border-emerald-400 hover:bg-emerald-50 disabled:opacity-45 text-left transition-colors"
           >
             <div className="flex items-center gap-3.5 min-w-0">
@@ -145,7 +204,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
                   Participant Verification Badges (.zip)
                 </p>
                 <p className="text-xs text-slate-500 truncate">
-                  Bundle every participant’s QR Verification Badge (PNG + PDF) into one ZIP archive
+                  Bundle participant QR Verification Badges (PNG + PDF) into one ZIP archive
                 </p>
               </div>
             </div>
@@ -157,9 +216,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 
           <button
             type="button"
-            onClick={handlePdf}
-            disabled={busyAction !== null}
-            className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft-bg)] text-left transition-colors"
+            data-testid="export-sheet-pdf-btn"
+            onClick={() => void handlePdf()}
+            disabled={busyAction !== null || targetRecords.length === 0}
+            className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft-bg)] disabled:opacity-45 text-left transition-colors"
           >
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
@@ -168,7 +228,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900">Official Departmental PDF (.pdf)</p>
                 <p className="text-xs text-slate-500 truncate">
-                  Letterhead, crest, Ref {settings.refPrefix}, data table &amp; HOD signature block
+                  Letterhead, crest, Ref {settings.refPrefix}, clean data table &amp; HOD signature block
                 </p>
               </div>
             </div>
@@ -180,9 +240,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 
           <button
             type="button"
+            data-testid="export-sheet-xlsx-btn"
             onClick={handleExcel}
-            disabled={busyAction !== null}
-            className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft-bg)] text-left transition-colors"
+            disabled={busyAction !== null || targetRecords.length === 0}
+            className="w-full min-h-[64px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-[var(--brand-primary)] hover:bg-[var(--brand-soft-bg)] disabled:opacity-45 text-left transition-colors"
           >
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
@@ -191,7 +252,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900">Excel Workbook (.xlsx)</p>
                 <p className="text-xs text-slate-500 truncate">
-                  Auto-sized columns, Responses sheet &amp; Executive Summary tab
+                  Auto-sized columns, exact phone formats &amp; Executive Summary tab
                 </p>
               </div>
             </div>
@@ -203,9 +264,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 
           <button
             type="button"
+            data-testid="export-sheet-csv-btn"
             onClick={handleCsv}
-            disabled={busyAction !== null}
-            className="w-full min-h-[60px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-left transition-colors"
+            disabled={busyAction !== null || targetRecords.length === 0}
+            className="w-full min-h-[60px] flex items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 disabled:opacity-45 text-left transition-colors"
           >
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
@@ -214,7 +276,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-slate-900">CSV Spreadsheet (.csv)</p>
                 <p className="text-xs text-slate-500 truncate">
-                  Lightweight UTF-8 table for LMS, Excel, or portal imports
+                  Clean UTF-8 table preserving exact international phone numbers
                 </p>
               </div>
             </div>

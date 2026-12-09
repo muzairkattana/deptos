@@ -131,8 +131,8 @@ export function normalizePhoneLookupToken(raw: string): string {
   if (digits.length === 10 && digits.startsWith('3')) {
     return `phone:${digits}`;
   }
-  if (digits.length >= 10 && digits.length <= 15 && (trimmed.startsWith('+') || digits.startsWith('00'))) {
-    return `phone:${digits.slice(-10)}`;
+  if (digits.length >= 7 && digits.length <= 15 && (trimmed.startsWith('+') || digits.startsWith('00'))) {
+    return `phone:${digits.length > 10 ? digits.slice(-10) : digits}`;
   }
   return '';
 }
@@ -155,29 +155,55 @@ export function extractEmailLocalIdToken(email: string): string {
 }
 
 /**
- * Prevents broad wildcard or single-character scraping of other students' registrations.
- * Requires either a full email address or a Registration / Roll / Phone / Verification ID (>= 4 chars).
+ * Strictly validates Student Portal queries to allow ONLY:
+ *  - Email address
+ *  - Registration / Roll / CMS Number (alphanumeric with digits)
+ *  - Phone / WhatsApp number (with or without leading '+' / country code)
+ *  - Verification Pass ID (alphanumeric code with digits)
+ *
+ * Strictly disallows name-based searches (pure alphabetic text without digits or '@').
  */
 export function validateStudentLookupQuery(raw: string): {
   valid: boolean;
   error?: string;
-  kind?: 'email' | 'reg_or_code';
+  kind?: 'email' | 'phone' | 'reg_or_code';
 } {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) {
-    return { valid: false, error: 'Enter your Registration No, Email address, Phone, or Verification Code.' };
+    return {
+      valid: false,
+      error: 'Enter your Registration Number, Email, Phone Number, or Pass ID.',
+    };
   }
   if (trimmed.includes('@')) {
     if (!EMAIL_LOOKUP_REGEX.test(trimmed)) {
-      return { valid: false, error: 'Enter a complete valid email address (e.g. name@student.edu.pk).' };
+      return {
+        valid: false,
+        error: 'Enter a complete valid email address (e.g. student@uetmardan.edu.pk).',
+      };
     }
     return { valid: true, kind: 'email' };
   }
+
+  // Strictly block name-based searches (any query containing letters/spaces without a digit)
+  if (!/\d/.test(trimmed)) {
+    return {
+      valid: false,
+      error:
+        'Name-based search is not allowed. Search using Registration Number, Email, Phone Number, or Pass ID.',
+    };
+  }
+
+  const phoneTok = normalizePhoneLookupToken(trimmed);
+  if (phoneTok) {
+    return { valid: true, kind: 'phone' };
+  }
+
   const compact = normalizeLookupToken(trimmed);
   if (compact.length < 4) {
     return {
       valid: false,
-      error: 'Enter your full Registration No, Phone, or Verification Code (at least 4 characters).',
+      error: 'Enter your full Registration Number, Phone Number, or Pass ID (at least 4 characters).',
     };
   }
   return { valid: true, kind: 'reg_or_code' };
@@ -197,6 +223,8 @@ function extractSemesterForStudent(record: FormRecord, form?: DeptForm | null): 
 
 const SENSITIVE_LOOKUP_KEY_RE =
   /(?:^|[\s_-])(cnic|nic|national[\s_-]?id|b[\s_-]?form|passport|password|passcode|pin)(?:$|[\s_-])/i;
+const NAME_OR_NON_ID_KEY_RE =
+  /(?:^|[\s_-])(name|full[\s_-]?name|student[\s_-]?name|participant[\s_-]?name|father[\s_-]?name|guardian|department|dept|faculty|university|campus|address|city|gender|section|semester|remarks|notes)(?:$|[\s_-])/i;
 const CNIC_VALUE_RE = /^\d{5}[-\s]?\d{7}[-\s]?\d$/;
 const CUSTOM_ID_KEY_RE =
   /(?:^|[\s_-])(reg|registration|roll|cms|student[\s_-]?id|student[\s_-]?no|student[\s_-]?number|uni[\s_-]?id|university[\s_-]?id|seat[\s_-]?no|id[\s_-]?no|id[\s_-]?number|emp|employee[\s_-]?id)(?:$|[\s_-])/i;
@@ -252,7 +280,12 @@ export function extractAllStudentLookupTokens(
   for (const [key, rawVal] of Object.entries(record.data || {})) {
     if (key.startsWith('__')) continue;
     const sig = fieldLabelById.get(key) || key;
-    if (SENSITIVE_LOOKUP_KEY_RE.test(sig)) continue;
+    if (
+      SENSITIVE_LOOKUP_KEY_RE.test(sig) ||
+      (!CUSTOM_ID_KEY_RE.test(sig) && NAME_OR_NON_ID_KEY_RE.test(sig))
+    ) {
+      continue;
+    }
     const val = String(rawVal ?? '').trim();
     if (!val || val.startsWith('data:') || CNIC_VALUE_RE.test(val)) continue;
 
@@ -272,16 +305,13 @@ export function extractAllStudentLookupTokens(
     }
 
     const compact = normalizeLookupToken(val);
-    if (compact.length >= 4 && compact.length <= 48) {
+    if (compact.length >= 4 && compact.length <= 48 && /\d/.test(compact)) {
       // Custom Registration / Roll / CMS / Student ID field fallback
       if (!regNo && CUSTOM_ID_KEY_RE.test(sig)) {
         regNo = val;
       }
-      // Include exact identifier-like values (contains at least one digit or explicit ID key)
-      // so arbitrary custom ID field names match exact queries without matching plain words like "Computer Science"
-      if (CUSTOM_ID_KEY_RE.test(sig) || /\d/.test(compact)) {
-        idTokenSet.add(val);
-      }
+      // Strictly index ONLY values containing digits (RegNo, Phone, Pass ID), NEVER names
+      idTokenSet.add(val);
     }
   }
 
@@ -354,7 +384,7 @@ export function findStudentRegistrations(params: {
       const matchesEmail =
         check.kind === 'email' && extracted.emails.includes(normalizedEmailQuery);
       const matchesToken =
-        check.kind === 'reg_or_code' &&
+        (check.kind === 'reg_or_code' || check.kind === 'phone') &&
         extracted.idTokens.some((tok) => {
           if (normalizedPhoneQuery && tok === normalizedPhoneQuery) return true;
           if (normalizeLookupToken(tok) === normalizedTokenQuery) return true;

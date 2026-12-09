@@ -27,74 +27,18 @@ export default defineConfig(() => {
           }
         },
       },
-      // Generates dist/precache-manifest.json listing every built JS/CSS chunk,
-      // logo, icon, and asset so the installed mobile PWA works 100% offline.
+      // Stamp lightweight cache version hash into dist/sw.js without eager-precaching every chunk
       {
-        name: 'generate-pwa-precache',
+        name: 'stamp-sw-version',
         apply: 'build',
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
           const distDir = path.resolve(import.meta.dirname, 'dist');
-          if (!fs.existsSync(distDir)) {
-            return;
-          }
-
-          const allowedExt = new Set([
-            '.html',
-            '.js',
-            '.css',
-            '.png',
-            '.jpg',
-            '.jpeg',
-            '.svg',
-            '.webp',
-            '.ico',
-            '.woff',
-            '.woff2',
-            '.json',
-          ]);
-          const skipFiles = new Set(['/sw.js', '/precache-manifest.json']);
-          const keptAistudioAssets = new Set([
-            '/assets/aistudio/small_logo_3a03b7a5.png',
-            '/assets/aistudio/CS_BLOCK__2__df0dbb68.png',
-          ]);
-          const urls = new Set<string>(['/']);
-
-          const walk = (dir: string) => {
-            for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
-              const fullPath = path.join(dir, entry.name);
-              if (entry.isDirectory()) {
-                walk(fullPath);
-              } else if (entry.isFile()) {
-                const ext = path.extname(entry.name).toLowerCase();
-                if (!allowedExt.has(ext) || entry.name.endsWith('.map')) {
-                  continue;
-                }
-                const rel = '/' + path.relative(distDir, fullPath).split(path.sep).join('/');
-                if (skipFiles.has(rel)) {
-                  continue;
-                }
-                if (rel.startsWith('/assets/aistudio/') && !keptAistudioAssets.has(rel)) {
-                  continue;
-                }
-                urls.add(rel);
-              }
-            }
-          };
-
-          walk(distDir);
-
-          const buildVersion = Date.now().toString(36);
-          fs.writeFileSync(
-            path.join(distDir, 'precache-manifest.json'),
-            JSON.stringify({version: buildVersion, urls: Array.from(urls)}, null, 2),
-            'utf8'
-          );
-
           const swDistPath = path.join(distDir, 'sw.js');
           if (fs.existsSync(swDistPath)) {
+            const buildVersion = Date.now().toString(36);
             const swContent = fs.readFileSync(swDistPath, 'utf8');
             fs.writeFileSync(
               swDistPath,
@@ -105,6 +49,36 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'es2020',
+      cssCodeSplit: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
+              return 'vendor-react';
+            }
+            if (id.includes('firebase') || id.includes('@firebase')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('/xlsx/')) {
+              return 'vendor-xlsx';
+            }
+            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('pdfjs-dist')) {
+              return 'vendor-pdf';
+            }
+            if (id.includes('html5-qrcode') || id.includes('/qrcode/') || id.includes('jszip')) {
+              return 'vendor-qr-zip';
+            }
+            if (id.includes('lucide-react')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

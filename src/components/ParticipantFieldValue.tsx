@@ -10,6 +10,7 @@ import {
   isPhoneFormField,
 } from '../utils/deptLogic';
 import { formatCellValueForDisplay } from '../utils/importTimestampParser';
+import { preserveExactPhoneString } from '../utils/phoneFormat';
 
 interface ParticipantFieldValueProps {
   field: Pick<FormField, 'id' | 'label' | 'type'>;
@@ -25,7 +26,7 @@ export const ParticipantFieldValue: React.FC<ParticipantFieldValueProps> = ({
   value,
   className = '',
 }) => {
-  const trimmed = String(value ?? '').trim();
+  const trimmed = preserveExactPhoneString(value);
   if (!trimmed) return <>—</>;
 
   const formattedValue = formatCellValueForDisplay(trimmed, field);

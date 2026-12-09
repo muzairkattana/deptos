@@ -1,8 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckSquare,
   Copy,
+  Download,
+  FileSpreadsheet,
+  FileText,
   Link2,
   Mail,
   MessageSquare,
@@ -14,6 +17,7 @@ import {
   Share2,
   Square,
   StickyNote,
+  Table,
   Trash2,
   Users,
   X,
@@ -31,8 +35,17 @@ import {
   buildParticipantMailtoUrl,
   buildShareableFormUrl,
   buildWhatsAppChatUrl,
+  extractParticipantName,
+  extractRecordPhone,
   formatAnnouncementPost,
 } from '../utils/deptLogic';
+import { preserveExactPhoneString } from '../utils/phoneFormat';
+import {
+  exportParticipantContactsToCsv,
+  exportParticipantContactsToExcel,
+  exportParticipantContactsToPdf,
+  type ParticipantContactExportRow,
+} from '../services/exports';
 import {
   buildInternalShortFormUrl,
   readCachedShortLink,
@@ -97,7 +110,104 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   // === 1. Contacts & Broadcast State ===
   const [contactSearch, setContactSearch] = useState('');
   const [contactCategory, setContactCategory] = useState<'All' | ContactCategory>('All');
+  const [contactExportFormId, setContactExportFormId] = useState<string>('ALL');
+  const [exportingContactsKind, setExportingContactsKind] = useState<'pdf' | 'csv' | 'xlsx' | null>(null);
   const [contactFormOpen, setContactFormOpen] = useState(false);
+
+  const exportableParticipantContacts = useMemo<ParticipantContactExportRow[]>(() => {
+    const formMap = new Map(forms.map((f) => [f.id, f]));
+    const scopedRecords =
+      contactExportFormId === 'ALL'
+        ? records
+        : records.filter((r) => r.formId === contactExportFormId);
+
+    const seen = new Set<string>();
+    const rows: ParticipantContactExportRow[] = [];
+
+    for (const rec of scopedRecords) {
+      const form = formMap.get(rec.formId);
+      const name = (extractParticipantName(rec, form) || '').trim();
+      const phone = preserveExactPhoneString(extractRecordPhone(rec, form));
+      if (!name && !phone) continue;
+      const dedupeKey = `${name.toLowerCase()}|${phone.replace(/\s+/g, '')}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      rows.push({
+        name: name || 'Participant',
+        phone,
+        sourceLabel: form?.title,
+      });
+    }
+
+    // If exporting All forms and no participant rows exist yet, include saved directory contacts with phones
+    if (contactExportFormId === 'ALL') {
+      for (const c of contacts) {
+        const name = (c.name || '').trim();
+        const phone = preserveExactPhoneString(c.whatsapp);
+        if (!phone) continue;
+        const dedupeKey = `${name.toLowerCase()}|${phone.replace(/\s+/g, '')}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        rows.push({ name: name || 'Contact', phone });
+      }
+    }
+
+    rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    return rows;
+  }, [forms, records, contacts, contactExportFormId]);
+
+  const activeExportContactsTitle = useMemo(() => {
+    if (contactExportFormId === 'ALL') return 'All Participant Contacts';
+    const f = forms.find((item) => item.id === contactExportFormId);
+    return f ? `${f.title} Contacts` : 'Participant Contacts';
+  }, [contactExportFormId, forms]);
+
+  const handleExportParticipantContacts = async (kind: 'pdf' | 'csv' | 'xlsx') => {
+    if (exportableParticipantContacts.length === 0) {
+      onToast('No participant contacts with phone numbers available for export.', 'warning');
+      return;
+    }
+    setExportingContactsKind(kind);
+    try {
+      if (kind === 'csv') {
+        const fileName = exportParticipantContactsToCsv(
+          exportableParticipantContacts,
+          activeExportContactsTitle
+        );
+        onToast(
+          `Downloaded ${exportableParticipantContacts.length} contacts as CSV (${fileName}).`,
+          'success'
+        );
+      } else if (kind === 'xlsx') {
+        const fileName = exportParticipantContactsToExcel(
+          exportableParticipantContacts,
+          settings,
+          activeExportContactsTitle
+        );
+        onToast(
+          `Downloaded ${exportableParticipantContacts.length} contacts as Excel (${fileName}).`,
+          'success'
+        );
+      } else {
+        const fileName = await exportParticipantContactsToPdf(
+          exportableParticipantContacts,
+          settings,
+          activeExportContactsTitle
+        );
+        onToast(
+          `Downloaded ${exportableParticipantContacts.length} contacts as PDF (${fileName}).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'Unable to export participant contacts.',
+        'error'
+      );
+    } finally {
+      setExportingContactsKind(null);
+    }
+  };
   const [editingContact, setEditingContact] = useState<DeptContact | null>(null);
   const [contactDraft, setContactDraft] = useState<Omit<DeptContact, 'id'>>({
     name: '',
@@ -398,6 +508,73 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 <Plus className="w-4 h-4" />
                 Add Contact
               </button>
+            </div>
+
+            {/* Participant Contacts Download Bar (PDF, CSV, XLSX — Name & Exact Phone) */}
+            <div
+              data-testid="contacts-export-bar"
+              className="rounded-xl border border-slate-200 bg-slate-50/75 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900">
+                    Download Participant Names &amp; Phone Numbers
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    <span className="font-mono-tabular font-semibold text-slate-700">
+                      {exportableParticipantContacts.length}
+                    </span>{' '}
+                    participant contact{exportableParticipantContacts.length === 1 ? '' : 's'} · exact country codes &amp; <code className="font-mono-tabular">+</code> preserved
+                  </p>
+                </div>
+                <select
+                  aria-label="Select form scope for contact export"
+                  data-testid="contacts-export-scope-select"
+                  value={contactExportFormId}
+                  onChange={(e) => setContactExportFormId(e.target.value)}
+                  className="min-h-[36px] max-w-full sm:max-w-[230px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 truncate"
+                >
+                  <option value="ALL">All Forms &amp; Directory</option>
+                  {forms.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 sm:flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="contacts-export-pdf-btn"
+                  disabled={exportingContactsKind !== null || exportableParticipantContacts.length === 0}
+                  onClick={() => void handleExportParticipantContacts('pdf')}
+                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 hover:border-red-300 hover:bg-red-50/60 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition-colors"
+                >
+                  <FileText className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span>{exportingContactsKind === 'pdf' ? 'PDF…' : 'PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="contacts-export-csv-btn"
+                  disabled={exportingContactsKind !== null || exportableParticipantContacts.length === 0}
+                  onClick={() => void handleExportParticipantContacts('csv')}
+                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 hover:border-slate-400 hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition-colors"
+                >
+                  <Table className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+                  <span>{exportingContactsKind === 'csv' ? 'CSV…' : 'CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="contacts-export-xlsx-btn"
+                  disabled={exportingContactsKind !== null || exportableParticipantContacts.length === 0}
+                  onClick={() => void handleExportParticipantContacts('xlsx')}
+                  className="min-h-[36px] px-3 rounded-lg bg-white border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/60 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 transition-colors"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>{exportingContactsKind === 'xlsx' ? 'XLSX…' : 'XLSX'}</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">

@@ -3,6 +3,7 @@ import {
   extractEmailLocalIdToken,
   normalizeLookupToken,
   normalizePhoneLookupToken,
+  validateStudentLookupQuery,
   type StudentPortalRegistrationItem,
 } from './studentPortalEngine';
 import { evaluateParticipantEligibility } from './attendanceSessions';
@@ -235,10 +236,15 @@ export function hydratePortalItemFromCloudEntry(params: {
   };
 }
 
+const NON_SEARCHABLE_CLOUD_KEY_RE =
+  /(?:^|[\s_-])(name|full[\s_-]?name|student[\s_-]?name|participant[\s_-]?name|father[\s_-]?name|guardian|department|dept|faculty|university|campus|address|city|gender|section|semester|remarks|notes)(?:$|[\s_-])/i;
+
 export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery: string): boolean {
   const trimmed = String(rawQuery ?? '').trim();
-  if (!trimmed) return false;
-  if (trimmed.includes('@')) {
+  const check = validateStudentLookupQuery(trimmed);
+  if (!check.valid) return false;
+
+  if (check.kind === 'email') {
     const targetEmail = trimmed.toLowerCase();
     if (entry.email && entry.email.trim().toLowerCase() === targetEmail) return true;
     for (const val of Object.values(entry.safeData || {})) {
@@ -246,9 +252,11 @@ export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery:
     }
     return false;
   }
+
   const token = normalizeLookupToken(trimmed);
   const phoneTok = normalizePhoneLookupToken(trimmed);
-  if (token.length < 4) return false;
+  if (token.length < 4 && !phoneTok) return false;
+
   if (
     (Boolean(entry.regNo) && normalizeLookupToken(entry.regNo) === token) ||
     (Boolean(entry.verificationCode) && normalizeLookupToken(entry.verificationCode) === token) ||
@@ -257,16 +265,20 @@ export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery:
   ) {
     return true;
   }
+
   for (const [key, val] of Object.entries(entry.safeData || {})) {
-    if (key.startsWith('__') || SENSITIVE_FIELD_RE.test(key)) continue;
+    if (key.startsWith('__') || SENSITIVE_FIELD_RE.test(key) || NON_SEARCHABLE_CLOUD_KEY_RE.test(key)) {
+      continue;
+    }
     const cleanVal = String(val || '').trim();
     if (!cleanVal) continue;
     if (cleanVal.includes('@')) {
       if (extractEmailLocalIdToken(cleanVal) === token) return true;
       continue;
     }
-    if (normalizeLookupToken(cleanVal) === token) return true;
     if (phoneTok && normalizePhoneLookupToken(cleanVal) === phoneTok) return true;
+    // Only match identifier values containing digits (never pure text / names)
+    if (/\d/.test(cleanVal) && normalizeLookupToken(cleanVal) === token) return true;
   }
   return false;
 }

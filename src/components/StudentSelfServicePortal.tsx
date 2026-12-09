@@ -462,7 +462,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               Check Registrations, QR Entry Passes, Attendance &amp; Certificates
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Enter your exact Registration Number, Email address, Phone/WhatsApp, or Verification Code to view your personal event status, save QR passes offline, and download verified certificates.
+              Enter your exact Registration Number, Email, Phone Number, or Pass ID to view your personal registrations, QR passes, attendance, and certificates. Name-based search is disabled to protect student privacy.
             </p>
           </div>
 
@@ -481,8 +481,8 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                   setQueryInput(e.target.value);
                   if (queryError) setQueryError(null);
                 }}
-                placeholder="Enter Registration No (e.g. 23mdbcs468), Email, Phone, or Pass ID…"
-                aria-label="Student Registration Number, Email, Phone, or Pass ID"
+                placeholder="Registration No (e.g. 23mdbcs468), Email, Phone (+92…), or Pass ID…"
+                aria-label="Student Registration Number, Email, Phone Number, or Pass ID"
                 className="w-full min-h-[46px] pl-10 pr-10 rounded-xl border border-slate-300/90 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15"
               />
               {queryInput && (

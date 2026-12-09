@@ -64,19 +64,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   useEffect(() => {
+    clearRememberedGoogleAccount();
     const unsubToken = subscribeWorkspaceToken((tok) => {
       setTokenState(tok);
     });
-    const offlineFallbackTimer =
-      typeof navigator !== 'undefined' && !navigator.onLine
-        ? window.setTimeout(() => {
-            setAuthReady(true);
-          }, 1200)
-        : null;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
-      if (offlineFallbackTimer !== null) {
-        window.clearTimeout(offlineFallbackTimer);
-      }
       setFirebaseUser(user);
       if (user) {
         const saved = saveRememberedGoogleAccount({
@@ -87,13 +79,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (saved) setRememberedAccount(saved);
       } else {
         setWorkspaceAccessToken(null);
+        setRememberedAccount(null);
       }
       setAuthReady(true);
     });
     return () => {
-      if (offlineFallbackTimer !== null) {
-        window.clearTimeout(offlineFallbackTimer);
-      }
       unsubToken();
       unsubAuth();
     };
@@ -104,6 +94,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsSigningIn(true);
       setAuthError(null);
       try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new Error(
+            'An active internet connection is required to sign in and verify credentials with Firebase.'
+          );
+        }
         const user = await signInWithFirebaseEmailPassword(email, password);
         setFirebaseUser(user);
         return user;
@@ -125,6 +120,11 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsSigningIn(true);
       setAuthError(null);
       try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          throw new Error(
+            'An active internet connection is required to sign in and verify credentials with Firebase.'
+          );
+        }
         const { user, accessToken } = await signInWithFirebaseGoogle(opts);
         setFirebaseUser(user);
         setWorkspaceAccessToken(accessToken);

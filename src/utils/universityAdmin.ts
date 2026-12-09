@@ -424,6 +424,24 @@ export function computeUniversityAnalytics(
   };
 }
 
+/**
+ * Removes all password hashes and salts from department accounts before writing
+ * non-sensitive display metadata to browser localStorage. Login credentials must
+ * ALWAYS be verified live against Firebase over an active internet connection.
+ */
+export function stripCredentialsFromUniversityRegistry(
+  registry: UniversityRegistryState
+): UniversityRegistryState {
+  return {
+    ...registry,
+    departments: registry.departments.map((d) => ({
+      ...d,
+      passwordHash: '',
+      passwordSalt: '',
+    })),
+  };
+}
+
 export function readLocalUniversityRegistry(): UniversityRegistryState | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -433,7 +451,16 @@ export function readLocalUniversityRegistry(): UniversityRegistryState | null {
     if (!parsed || !parsed.universityBranding || !Array.isArray(parsed.departments)) {
       return null;
     }
-    return parsed;
+    const sanitized = stripCredentialsFromUniversityRegistry(parsed);
+    // Immediately rewrite if legacy cached password hashes existed in localStorage
+    if (parsed.departments.some((d) => Boolean(d.passwordHash || d.passwordSalt))) {
+      try {
+        window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(sanitized));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+    return sanitized;
   } catch {
     return null;
   }
@@ -441,21 +468,22 @@ export function readLocalUniversityRegistry(): UniversityRegistryState | null {
 
 export function saveLocalUniversityRegistry(registry: UniversityRegistryState): void {
   if (typeof window === 'undefined') return;
+  const sanitized = stripCredentialsFromUniversityRegistry(registry);
   try {
-    window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(registry));
+    window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // Ignore storage quota errors (large logo stays in IndexedDB/Firestore)
     try {
       const compact: UniversityRegistryState = {
-        ...registry,
+        ...sanitized,
         universityBranding: {
-          ...registry.universityBranding,
+          ...sanitized.universityBranding,
           universityLogoDataUrl:
-            registry.universityBranding.universityLogoDataUrl.length <= 160_000
-              ? registry.universityBranding.universityLogoDataUrl
+            sanitized.universityBranding.universityLogoDataUrl.length <= 160_000
+              ? sanitized.universityBranding.universityLogoDataUrl
               : '',
         },
-        departments: registry.departments.map((d) => ({
+        departments: sanitized.departments.map((d) => ({
           ...d,
           logoDataUrl: d.logoDataUrl && d.logoDataUrl.length <= 80_000 ? d.logoDataUrl : '',
         })),

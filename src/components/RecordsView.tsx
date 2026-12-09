@@ -70,6 +70,17 @@ import {
   type BatchExportDocumentType,
 } from './BatchCertificateExportModal';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import { ColumnFilterHeader } from './ColumnFilterHeader';
+import {
+  applyColumnFiltersAndSort,
+  countActiveColumnFilters,
+  getUniqueColumnValues,
+  inferColumnFilterKind,
+  type ColumnFilterMap,
+  type ColumnFilterRule,
+  type ColumnSortSpec,
+  type FilterableColumnDef,
+} from '../utils/tableColumnFilterEngine';
 import {
   PaymentActionModal,
   type PaymentModalInitialMode,
@@ -122,7 +133,7 @@ interface RecordsViewProps {
   ) => void;
   onUpdateRecord: (record: FormRecord) => void;
   onDeleteRecords: (recordIds: string[]) => void;
-  onOpenExport: (formId: string) => void;
+  onOpenExport: (formId: string, filteredRecords?: FormRecord[]) => void;
   onOpenBulkEmail?: (params: { formId: string; selectedRecordIds?: string[] }) => void;
   onOpenFileImporter?: () => void;
   onOpenPageScanner?: () => void;
@@ -158,6 +169,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
   );
   const [search, setSearch] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('All');
+  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>({});
+  const [columnSort, setColumnSort] = useState<ColumnSortSpec | null>(null);
   const [statusFilter, setStatusFilter] = useState('All');
   const [attendanceFilter, setAttendanceFilter] = useState<'All' | 'Present' | 'Absent'>('All');
   const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
@@ -350,6 +363,125 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       ? Math.round((paymentSummary.everPaidCount / paymentSummary.totalParticipants) * 100)
       : 0;
 
+  const sequenceNumberById = useMemo(() => {
+    const map = new Map<string, number>();
+    formRecords.forEach((rec, idx) => {
+      map.set(rec.id, idx + 1);
+    });
+    return map;
+  }, [formRecords]);
+
+  const recordFilterColumns = useMemo<FilterableColumnDef<FormRecord>[]>(() => {
+    if (!activeForm) return [];
+    const cols: FilterableColumnDef<FormRecord>[] = [
+      {
+        id: '__seq__',
+        label: '#',
+        kind: 'sequence',
+        getValue: (rec, idx) => String(sequenceNumberById.get(rec.id) ?? idx + 1),
+        getNumericValue: (rec, idx) => sequenceNumberById.get(rec.id) ?? idx + 1,
+      },
+    ];
+
+    for (const field of activeForm.fields) {
+      const sampleValues = formRecords
+        .slice(0, 30)
+        .map((r) => String(r.data[field.id] ?? '').trim())
+        .filter(Boolean);
+      const kind = inferColumnFilterKind(field.type, field.label, sampleValues);
+      cols.push({
+        id: `field:${field.id}`,
+        label: field.label,
+        kind,
+        getValue: (rec) => String(rec.data[field.id] ?? '').trim(),
+      });
+    }
+
+    cols.push(
+      {
+        id: '__dept__',
+        label: 'Department',
+        kind: 'department',
+        getValue: (rec) => departmentSummary.recordDepartmentMap[rec.id]?.name || '',
+      },
+      {
+        id: '__payment__',
+        label: 'Payment & Refund',
+        kind: 'status',
+        getValue: (rec) => {
+          const p = getEffectivePayment(rec);
+          return p.amountPaid > 0 ? `${p.status} (${p.amountPaid})` : p.status;
+        },
+        getNumericValue: (rec) => getEffectivePayment(rec).amountPaid || 0,
+      },
+      {
+        id: '__attendance__',
+        label: 'Attendance',
+        kind: 'status',
+        getValue: (rec) => getRecordAttendance(rec).status,
+      },
+      {
+        id: '__status__',
+        label: 'Status',
+        kind: 'status',
+        getValue: (rec) => rec.status,
+      },
+      {
+        id: '__cert__',
+        label: 'Certificate',
+        kind: 'status',
+        getValue: (rec) => getEffectiveCertStatus(rec),
+      },
+      {
+        id: '__submitted__',
+        label: 'Submitted At',
+        kind: 'datetime',
+        getValue: (rec) => (rec.submittedAt ? new Date(rec.submittedAt).toLocaleString() : ''),
+        getTimestamp: (rec) => {
+          const ts = Date.parse(rec.submittedAt);
+          return Number.isNaN(ts) ? null : ts;
+        },
+      }
+    );
+    return cols;
+  }, [activeForm, formRecords, sequenceNumberById, departmentSummary.recordDepartmentMap]);
+
+  const recordColumnDefMap = useMemo(() => {
+    const map = new Map<string, FilterableColumnDef<FormRecord>>();
+    for (const col of recordFilterColumns) map.set(col.id, col);
+    return map;
+  }, [recordFilterColumns]);
+
+  const uniqueColumnValuesMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const col of recordFilterColumns) {
+      map.set(col.id, getUniqueColumnValues(formRecords, col));
+    }
+    return map;
+  }, [recordFilterColumns, formRecords]);
+
+  const activeColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(columnFilters),
+    [columnFilters]
+  );
+
+  const handleChangeColumnFilter = (columnId: string, nextRule: ColumnFilterRule | null) => {
+    setColumnFilters((prev) => {
+      const next = { ...prev };
+      if (!nextRule) {
+        delete next[columnId];
+      } else {
+        next[columnId] = nextRule;
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    setColumnFilters({});
+    setColumnSort(null);
+  }, [activeForm?.id]);
+
   const visibleRecords = useMemo(() => {
     const base = filterAndSortRecords(formRecords, {
       search,
@@ -358,7 +490,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       sortBy,
       sortDir,
     });
-    return base.filter((rec) => {
+    const preFiltered = base.filter((rec) => {
       if (
         departmentFilter &&
         departmentSummary.recordDepartmentMap[rec.id]?.key !== departmentFilter
@@ -379,6 +511,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       }
       return true;
     });
+    return applyColumnFiltersAndSort(preFiltered, recordFilterColumns, columnFilters, columnSort);
   }, [
     formRecords,
     search,
@@ -394,6 +527,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     sortBy,
     sortDir,
     activeForm?.certificateConfig?.enabled,
+    recordFilterColumns,
+    columnFilters,
+    columnSort,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize));
@@ -421,6 +557,8 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     paymentFilter,
     duplicatesOnly,
     pageSize,
+    columnFilters,
+    columnSort,
   ]);
 
   const handleSaveRecordPayment = (rec: FormRecord, nextPayment: RecordPaymentInfo) => {
@@ -1014,12 +1152,15 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
 
             <button
               type="button"
-              onClick={() => activeForm && onOpenExport(activeForm.id)}
+              data-testid="records-export-report-btn"
+              onClick={() => activeForm && onOpenExport(activeForm.id, visibleRecords)}
               disabled={!activeForm}
               className="min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Download className="w-4 h-4 shrink-0" />
-              <span className="truncate">Export Report</span>
+              <span className="truncate">
+                Export{visibleRecords.length !== formRecords.length ? ` (${visibleRecords.length}/${formRecords.length})` : ''}
+              </span>
             </button>
 
             {onSyncCloud && (
@@ -2080,13 +2221,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       ) : viewMode === 'table' ? (() => {
         const tableColSpan =
           activeForm.fields.length +
-          (hasExplicitDeptColumn ? 6 : 7); // checkbox + Payment + (Dept?) + Attendance + Status + Cert + Actions
+          (hasExplicitDeptColumn ? 8 : 9); // checkbox + # + Payment + (Dept?) + Attendance + Status + Cert + Submitted + Actions
 
         const renderTableRow = (rec: FormRecord) => {
           const isDupe = duplicateIdSet.has(rec.id);
           const certStatus = getEffectiveCertStatus(rec);
           const deptInfo = departmentSummary.recordDepartmentMap[rec.id];
           const att = getRecordAttendance(rec);
+          const seqNum = sequenceNumberById.get(rec.id) ?? 0;
           return (
             <tr
               key={rec.id}
@@ -2103,6 +2245,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   onChange={() => toggleSelectId(rec.id)}
                   className="w-4 h-4 accent-[var(--brand-primary)]"
                 />
+              </td>
+              <td className={`px-2 ${rowPadClass} font-mono-tabular text-[11px] font-semibold text-slate-500 whitespace-nowrap`}>
+                {seqNum}
               </td>
               {activeForm.fields.slice(0, 1).map((f) => {
                 const rawVal = rec.data[f.id] || '';
@@ -2281,6 +2426,9 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                   {certStatus}
                 </button>
               </td>
+              <td className={`px-2.5 ${rowPadClass} font-mono-tabular text-[11px] text-slate-500 whitespace-nowrap`}>
+                {rec.submittedAt ? new Date(rec.submittedAt).toLocaleString() : '—'}
+              </td>
               <td
                 className={`sticky right-0 pl-3 pr-4 ${rowPadClass} text-right whitespace-nowrap border-l border-slate-100 ${
                   isDupe ? 'bg-[#FFFBF2] group-hover:bg-slate-50' : 'bg-white group-hover:bg-slate-50'
@@ -2347,8 +2495,55 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
           );
         };
 
+        const renderHeaderFilter = (colId: string, align: 'left' | 'right' = 'left') => {
+          const col = recordColumnDefMap.get(colId);
+          if (!col) return null;
+          return (
+            <ColumnFilterHeader
+              columnId={col.id}
+              label={col.label}
+              kind={col.kind}
+              uniqueValues={uniqueColumnValuesMap.get(col.id) || []}
+              rule={columnFilters[col.id]}
+              sort={columnSort}
+              onChangeRule={handleChangeColumnFilter}
+              onChangeSort={setColumnSort}
+              align={align}
+            />
+          );
+        };
+
         return (
           <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            {(activeColumnFilterCount > 0 || columnSort) && (
+              <div
+                data-testid="records-active-column-filters-bar"
+                className="px-4 py-2 bg-[var(--brand-soft-bg)] border-b border-[var(--brand-border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--brand-text-on-soft)]"
+              >
+                <span className="font-medium">
+                  {activeColumnFilterCount > 0
+                    ? `${activeColumnFilterCount} column filter${activeColumnFilterCount === 1 ? '' : 's'} active`
+                    : 'Custom column sort active'}
+                  {columnSort && recordColumnDefMap.get(columnSort.columnId)
+                    ? ` · Sorted by ${recordColumnDefMap.get(columnSort.columnId)!.label} (${columnSort.direction === 'asc' ? 'Asc' : 'Desc'})`
+                    : ''}
+                  {' · '}
+                  <strong className="font-mono-tabular">{visibleRecords.length}</strong> of{' '}
+                  <strong className="font-mono-tabular">{formRecords.length}</strong> records
+                </span>
+                <button
+                  type="button"
+                  data-testid="records-reset-column-filters-btn"
+                  onClick={() => {
+                    setColumnFilters({});
+                    setColumnSort(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-[var(--brand-border)] font-semibold hover:bg-slate-50 transition-colors"
+                >
+                  Clear Column Filters
+                </button>
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -2362,34 +2557,39 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
                         className="w-4 h-4 accent-[var(--dept-accent)]"
                       />
                     </th>
+                    <th className="px-2 py-3 whitespace-nowrap">
+                      {renderHeaderFilter('__seq__')}
+                    </th>
                     {activeForm.fields.slice(0, 1).map((f) => (
                       <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
-                        {f.label}
+                        {renderHeaderFilter(`field:${f.id}`)}
                       </th>
                     ))}
                     {!hasExplicitDeptColumn && (
-                      <th className="px-2.5 py-3 whitespace-nowrap">Department</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap">
+                        {renderHeaderFilter('__dept__')}
+                      </th>
                     )}
-                    <th className="px-2.5 py-3 whitespace-nowrap">Payment &amp; Refund</th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">
+                      {renderHeaderFilter('__payment__')}
+                    </th>
                     {activeForm.fields.slice(1).map((f) => (
                       <th key={f.id} className="px-2.5 py-3 whitespace-nowrap">
-                        {f.label}
+                        {renderHeaderFilter(`field:${f.id}`)}
                       </th>
                     ))}
-                    <th className="px-2.5 py-3 whitespace-nowrap">Attendance</th>
                     <th className="px-2.5 py-3 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSortBy('status');
-                          setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                        }}
-                        className="hover:text-slate-900"
-                      >
-                        Status
-                      </button>
+                      {renderHeaderFilter('__attendance__')}
                     </th>
-                    <th className="px-2.5 py-3 whitespace-nowrap">Certificate</th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">
+                      {renderHeaderFilter('__status__')}
+                    </th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">
+                      {renderHeaderFilter('__cert__', 'right')}
+                    </th>
+                    <th className="px-2.5 py-3 whitespace-nowrap">
+                      {renderHeaderFilter('__submitted__', 'right')}
+                    </th>
                     <th className="sticky right-0 bg-slate-50 pl-3 pr-4 py-3 text-right whitespace-nowrap border-l border-slate-200/80">
                       Actions
                     </th>

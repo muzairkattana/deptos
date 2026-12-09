@@ -17,6 +17,12 @@ import {
 } from '../utils/deptLogic';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
 import { drawPdfStudioFooter } from '../utils/documentFooter';
+import {
+  enforceExactStringCellsInWorksheet,
+  isPhoneColumnHeader,
+  preserveExactPhoneString,
+} from '../utils/phoneFormat';
+import { isExcludedVerifiedExportColumn } from '../utils/passFooterFormat';
 
 export interface AttendanceExportRow {
   serialNo: number;
@@ -232,8 +238,11 @@ export function buildAttendanceWorkbookBytes(
   const model = buildAttendanceExportModel(form, records, settings, now);
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: Complete Attendance Sheet (All Participants)
-  const extraHeaders = model.extraFieldColumns.map((c) => c.label);
+  // Sheet 1: Complete Attendance Sheet (All Participants; excludes internal Verified/Record Status)
+  const visibleExtraCols = model.extraFieldColumns.filter(
+    (c) => !isExcludedVerifiedExportColumn(c.label)
+  );
+  const extraHeaders = visibleExtraCols.map((c) => c.label);
   const mainHeaders = [
     'S.No',
     'Participant Name',
@@ -245,24 +254,31 @@ export function buildAttendanceWorkbookBytes(
     'Attendance Status',
     'Check-In Method',
     'Check-In Time',
-    'Record Status',
   ];
+
+  const mainPhoneCols = new Set<number>([3]);
+  visibleExtraCols.forEach((c, idx) => {
+    if (isPhoneColumnHeader(c.label)) mainPhoneCols.add(5 + idx);
+  });
 
   const mainRows = model.rows.map((r) => [
     r.serialNo,
     r.participantName,
     r.regNo === '—' ? '' : r.regNo,
-    r.phone === '—' ? '' : r.phone,
+    r.phone === '—' ? '' : preserveExactPhoneString(r.phone),
     r.email === '—' ? '' : r.email,
-    ...model.extraFieldColumns.map((c) => r.extraFields[c.id] || ''),
+    ...visibleExtraCols.map((c) => {
+      const val = r.extraFields[c.id] || '';
+      return isPhoneColumnHeader(c.label) ? preserveExactPhoneString(val) : val;
+    }),
     r.verificationCode,
     r.attendanceStatus,
     r.methodLabel === '—' ? '' : r.methodLabel,
     formatFullDateTime(r.checkedInAtIso),
-    r.recordStatus,
   ]);
 
   const allSheet = XLSX.utils.aoa_to_sheet([mainHeaders, ...mainRows]);
+  enforceExactStringCellsInWorksheet(allSheet as Record<string, any>, mainPhoneCols);
   allSheet['!cols'] = mainHeaders.map((header, colIdx) => {
     const maxLen = Math.max(
       header.length,
@@ -292,12 +308,13 @@ export function buildAttendanceWorkbookBytes(
       idx + 1,
       r.participantName,
       r.regNo === '—' ? '' : r.regNo,
-      r.phone === '—' ? '' : r.phone,
+      r.phone === '—' ? '' : preserveExactPhoneString(r.phone),
       r.email === '—' ? '' : r.email,
       r.methodLabel,
       formatFullDateTime(r.checkedInAtIso),
     ]);
   const presentSheet = XLSX.utils.aoa_to_sheet([presentHeaders, ...presentRows]);
+  enforceExactStringCellsInWorksheet(presentSheet as Record<string, any>, new Set([3]));
   presentSheet['!cols'] = [
     { wch: 8 },
     { wch: 28 },

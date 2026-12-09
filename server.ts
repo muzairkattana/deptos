@@ -2019,6 +2019,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   app.delete('/api/public-forms/:formId', (req, res) => {
     const workspaceId = typeof req.query.orgId === 'string' ? req.query.orgId : '';
     const deleted = sharedFormStore.deleteForm(workspaceId, req.params.formId);
+    universityStore.deleteFormFromWorkspace(workspaceId, req.params.formId);
     if (workspaceId) {
       certificateStore.deleteCertificate(workspaceId, req.params.formId);
     }
@@ -2150,7 +2151,19 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   app.get('/api/student-portal/lookup', (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (!q || q.length > 160) {
-      return res.status(400).json({ ok: false, error: 'A valid Registration No, Email, or Pass ID is required.' });
+      return res.status(400).json({
+        ok: false,
+        error: 'A valid Registration Number, Email, Phone Number, or Pass ID is required.',
+        results: [],
+      });
+    }
+    if (!q.includes('@') && !/\d/.test(q)) {
+      return res.status(400).json({
+        ok: false,
+        error:
+          'Name-based search is not allowed. Search using Registration Number, Email, Phone Number, or Pass ID.',
+        results: [],
+      });
     }
     const clientIp =
       String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')

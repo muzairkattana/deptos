@@ -49,12 +49,13 @@ interface PersistedSharedFormsFile {
   forms: Record<string, StoredPublicFormEntry>;
   submissions: StoredPublicSubmissionEntry[];
   studentIndex?: Record<string, StudentPortalCloudEntry>;
+  deletedFormIds?: string[];
 }
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 
 function createEmptyStore(): PersistedSharedFormsFile {
-  return { version: 1, forms: {}, submissions: [], studentIndex: {} };
+  return { version: 1, forms: {}, submissions: [], studentIndex: {}, deletedFormIds: [] };
 }
 
 function isValidId(value: unknown): value is string {
@@ -94,14 +95,34 @@ export class SharedFormStore {
       if (!parsed || typeof parsed !== 'object') {
         return createEmptyStore();
       }
+      const deletedFormIds = Array.isArray(parsed.deletedFormIds)
+        ? parsed.deletedFormIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const deletedSet = new Set(deletedFormIds);
+      const rawForms = parsed.forms && typeof parsed.forms === 'object' ? parsed.forms : {};
+      const cleanedForms: Record<string, StoredPublicFormEntry> = {};
+      for (const [k, v] of Object.entries(rawForms)) {
+        if (!deletedSet.has(k) && !deletedSet.has(v?.form?.id)) {
+          cleanedForms[k] = v;
+        }
+      }
+      const cleanedSubmissions = Array.isArray(parsed.submissions)
+        ? parsed.submissions.filter((sub) => !deletedSet.has(sub?.record?.formId))
+        : [];
+      const rawStudentIndex =
+        parsed.studentIndex && typeof parsed.studentIndex === 'object' ? parsed.studentIndex : {};
+      const cleanedStudentIndex: Record<string, StudentPortalCloudEntry> = {};
+      for (const [k, v] of Object.entries(rawStudentIndex)) {
+        if (!deletedSet.has(v?.formId)) {
+          cleanedStudentIndex[k] = v;
+        }
+      }
       return {
         version: 1,
-        forms: parsed.forms && typeof parsed.forms === 'object' ? parsed.forms : {},
-        submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
-        studentIndex:
-          parsed.studentIndex && typeof parsed.studentIndex === 'object'
-            ? parsed.studentIndex
-            : {},
+        forms: cleanedForms,
+        submissions: cleanedSubmissions,
+        studentIndex: cleanedStudentIndex,
+        deletedFormIds,
       };
     } catch {
       return createEmptyStore();
@@ -135,6 +156,11 @@ export class SharedFormStore {
 
     const workspaceId = input.workspaceId.trim();
     const formId = input.form.id.trim();
+
+    // Never allow a stale device/browser to resurrect a permanently deleted form
+    if (Array.isArray(this.state.deletedFormIds) && this.state.deletedFormIds.includes(formId)) {
+      return { ok: true, formId, workspaceId };
+    }
 
     // Prevent another workspace from overwriting an existing form belonging to a different workspace
     const existing = this.state.forms[formId];
@@ -339,15 +365,44 @@ export class SharedFormStore {
   }
 
   deleteForm(workspaceId: string, formId: string): boolean {
-    if (!isValidId(workspaceId) || !isValidId(formId)) return false;
-    const entry = this.state.forms[formId.trim()];
-    if (!entry || entry.workspaceId !== workspaceId.trim()) return false;
-    delete this.state.forms[formId.trim()];
+    if (!isValidId(formId)) return false;
+    const cleanFormId = formId.trim();
+    const cleanWsId = isValidId(workspaceId) ? workspaceId.trim() : '';
+    const entry = this.state.forms[cleanFormId];
+
+    // If a workspaceId was provided and the form exists under a different workspace, block unauthorized deletion
+    if (entry && cleanWsId && entry.workspaceId !== cleanWsId) return false;
+
+    const existed = Boolean(entry);
+    if (entry) {
+      delete this.state.forms[cleanFormId];
+    }
+
+    // Always purge ALL submissions & studentIndex entries associated with this formId
     this.state.submissions = this.state.submissions.filter(
-      (s) => !(s.workspaceId === workspaceId.trim() && s.record.formId === formId.trim())
+      (s) => s.record.formId !== cleanFormId
     );
+    if (this.state.studentIndex && typeof this.state.studentIndex === 'object') {
+      for (const [key, idxEntry] of Object.entries(this.state.studentIndex)) {
+        if (idxEntry?.formId === cleanFormId) {
+          delete this.state.studentIndex[key];
+        }
+      }
+    }
+
+    // Record permanent server tombstone so stale clients cannot resurrect this form
+    if (!Array.isArray(this.state.deletedFormIds)) {
+      this.state.deletedFormIds = [];
+    }
+    if (!this.state.deletedFormIds.includes(cleanFormId)) {
+      this.state.deletedFormIds.push(cleanFormId);
+      if (this.state.deletedFormIds.length > 2000) {
+        this.state.deletedFormIds = this.state.deletedFormIds.slice(-2000);
+      }
+    }
+
     this.persistToDisk();
-    return true;
+    return existed || true;
   }
 
   verifyRecord(recordId: string, code: string): {

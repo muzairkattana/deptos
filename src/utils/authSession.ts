@@ -47,15 +47,28 @@ export function sanitizeRememberedAccount(raw: unknown): RememberedGoogleAccount
   };
 }
 
-export function loadRememberedGoogleAccount(): RememberedGoogleAccount | null {
-  if (typeof window === 'undefined') return null;
+const LEGACY_AUTH_STORAGE_KEYS = [
+  STORAGE_KEY,
+  'deptos_dept_session_v1',
+  'deptos_staff_session_v1',
+  'deptos_cached_login_v1',
+];
+
+export function clearLegacyCachedAuthCredentials(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return sanitizeRememberedAccount(JSON.parse(raw));
+    for (const key of LEGACY_AUTH_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
   } catch {
-    return null;
+    // Ignore storage access errors
   }
+}
+
+export function loadRememberedGoogleAccount(): RememberedGoogleAccount | null {
+  // Never restore cached login identities from localStorage
+  clearLegacyCachedAuthCredentials();
+  return null;
 }
 
 export function saveRememberedGoogleAccount(input: {
@@ -63,28 +76,17 @@ export function saveRememberedGoogleAccount(input: {
   displayName?: string | null;
   photoURL?: string | null;
 }): RememberedGoogleAccount | null {
-  const safe = sanitizeRememberedAccount({
+  // Return sanitized in-memory display object only — never persist to localStorage
+  return sanitizeRememberedAccount({
     email: input.email,
     displayName: input.displayName,
     photoURL: input.photoURL,
     lastSignedInAt: new Date().toISOString(),
   });
-  if (!safe || typeof window === 'undefined') return safe;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(safe));
-  } catch {
-    // Ignore storage quota errors cleanly
-  }
-  return safe;
 }
 
 export function clearRememberedGoogleAccount(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore
-  }
+  clearLegacyCachedAuthCredentials();
 }
 
 export function getAccountInitials(displayName?: string | null, email?: string | null): string {

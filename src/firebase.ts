@@ -1,7 +1,9 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
@@ -9,9 +11,6 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
-  initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -29,25 +28,17 @@ export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
 
-function initOfflineFirstFirestore(): Firestore {
-  if (typeof window !== 'undefined') {
-    try {
-      return initializeFirestore(app, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      });
-    } catch {
-      // Already initialized or restricted private storage — gracefully fall back to default instance
-    }
-  }
-  return getFirestore(app);
-}
-
 export const isFirestoreConfigured = true;
-export const db: Firestore | null = initOfflineFirstFirestore();
+export const db: Firestore | null = getFirestore(app);
 export const auth = getAuth(app);
 export const firebaseApp = app;
+
+// Enforce tab-session persistence only so Firebase auth credentials are never cached in localStorage
+if (typeof window !== 'undefined') {
+  void setPersistence(auth, browserSessionPersistence).catch(() => {
+    // Non-fatal in restricted storage environments
+  });
+}
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -167,11 +158,17 @@ export async function signInWithFirebaseEmailPassword(
   email: string,
   password: string
 ): Promise<User> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'An active internet connection is required to sign in and verify credentials with Firebase.'
+    );
+  }
   const trimmedEmail = email.trim();
   if (!trimmedEmail || !password) {
     throw new Error('Please enter both your email address and password.');
   }
   try {
+    await setPersistence(auth, browserSessionPersistence).catch(() => {});
     const credential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
     return credential.user;
   } catch (error) {
@@ -182,6 +179,12 @@ export async function signInWithFirebaseEmailPassword(
 export async function signInWithFirebaseGoogle(
   opts?: GoogleSignInOptions
 ): Promise<{ user: User; accessToken: string | null }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'An active internet connection is required to sign in and verify credentials with Firebase.'
+    );
+  }
+  await setPersistence(auth, browserSessionPersistence).catch(() => {});
   const provider = buildUnifiedGoogleProvider(opts);
   const result = await signInWithPopup(auth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);

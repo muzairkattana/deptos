@@ -126,6 +126,13 @@ import {
   sanitizeCertificateConfigForCloud,
 } from '../utils/certificatePersistence';
 import { upsertImmutableCreatedAtDoc } from '../utils/firestoreWriteQueue';
+import {
+  isFirestoreQuotaError,
+  isFirestoreQuotaPaused,
+  markCloudWriteSynced,
+  shouldSkipDuplicateCloudWrite,
+  tripFirestoreQuotaGuard,
+} from '../utils/firestoreQuotaGuard';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 
 export const STUDENT_INDEX_DOC_PREFIX = 'stuidx_';
@@ -315,7 +322,7 @@ export async function publishPublicFormToFirestore(
   workspaceId: string,
   ownerId: string
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const formId = sanitizeFirestoreId(form.id, 'form');
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const safeWorkspaceId = sanitizeFirestoreId(workspaceId, 'ws-primary');
@@ -400,6 +407,11 @@ export async function publishPublicFormToFirestore(
     if (safeCert) mutableFields.certificateConfig = safeCert;
   }
 
+  const writeCacheKey = `publicForm:${formId}`;
+  if (shouldSkipDuplicateCloudWrite(writeCacheKey, mutableFields)) {
+    return;
+  }
+
   try {
     const ref = doc(db, 'publicForms', formId);
     await upsertImmutableCreatedAtDoc({
@@ -414,6 +426,7 @@ export async function publishPublicFormToFirestore(
           createdAt: serverTimestamp(),
         }),
     });
+    markCloudWriteSynced(writeCacheKey, mutableFields);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -860,10 +873,21 @@ export function subscribeToLivePublicForms(
   onError?: (err: Error) => void,
   onDeletedFormIds?: (deletedFormIds: string[]) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     return () => {};
   }
-  const q = query(collection(db, 'publicForms'), limit(500));
+  // Filter out internal high-volume lookup/access docs server-side so Student Portal index writes
+  // never echo back into admin dashboards and burn daily real-time update/read quota.
+  const q = query(
+    collection(db, 'publicForms'),
+    where('category', 'not-in', [
+      '__student_index__',
+      '__staff_access__',
+      '__staff_portal__',
+      '__dept_access__',
+    ]),
+    limit(250)
+  );
   return onSnapshot(
     q,
     (snap) => {
@@ -965,6 +989,9 @@ export function subscribeToLivePublicForms(
       onForms(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       const wrapped = new Error(error.message || 'Live forms subscription failed.');
       onError?.(wrapped);
     }
@@ -984,10 +1011,10 @@ export function subscribeToLiveSubmissions(
     onStaffDeviceHeartbeats?: (devices: StaffActiveDevice[], staleDocIds: string[]) => void;
   }
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     return () => {};
   }
-  const q = query(collection(db, 'submissions'), limit(500));
+  const q = query(collection(db, 'submissions'), limit(300));
   return onSnapshot(
     q,
     (snap) => {
@@ -1276,6 +1303,9 @@ export function subscribeToLiveSubmissions(
       }
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       const wrapped = new Error(error.message || 'Live submissions subscription failed.');
       onError?.(wrapped);
     }
@@ -1291,7 +1321,7 @@ export async function saveAdminSubmissionToFirestore(
   ownerId: string,
   meta?: { formTitle?: string; departmentName?: string; universityName?: string }
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const recordId = sanitizeFirestoreId(record.id, 'rec');
   const formId = sanitizeFirestoreId(record.formId, 'form');
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
@@ -1330,6 +1360,11 @@ export async function saveAdminSubmissionToFirestore(
     mutableFields.certificateId = truncateString(record.certificateId, 120);
   }
 
+  const writeCacheKey = `submission:${recordId}`;
+  if (shouldSkipDuplicateCloudWrite(writeCacheKey, mutableFields)) {
+    return;
+  }
+
   try {
     const ref = doc(db, 'submissions', recordId);
     await upsertImmutableCreatedAtDoc({
@@ -1347,6 +1382,7 @@ export async function saveAdminSubmissionToFirestore(
           createdAt: serverTimestamp(),
         }),
     });
+    markCloudWriteSynced(writeCacheKey, mutableFields);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1419,7 +1455,7 @@ export async function saveContactToFirestore(
   contact: DeptContact,
   ownerId: string
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const contactId = sanitizeFirestoreId(contact.id, 'cnt');
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const docPath = `contacts/${contactId}`;
@@ -1433,6 +1469,10 @@ export async function saveContactToFirestore(
     email: truncateString(contact.email || '', 254),
     updatedAt: serverTimestamp(),
   };
+  const writeCacheKey = `contact:${contactId}`;
+  if (shouldSkipDuplicateCloudWrite(writeCacheKey, mutableFields)) {
+    return;
+  }
   try {
     const ref = doc(db, 'contacts', contactId);
     await upsertImmutableCreatedAtDoc({
@@ -1447,13 +1487,14 @@ export async function saveContactToFirestore(
           createdAt: serverTimestamp(),
         }),
     });
+    markCloudWriteSynced(writeCacheKey, mutableFields);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
 
 export async function deleteContactFromFirestore(contactId: string): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const safeId = sanitizeFirestoreId(contactId, 'cnt');
   try {
     await deleteDoc(doc(db, 'contacts', safeId));
@@ -1462,12 +1503,37 @@ export async function deleteContactFromFirestore(contactId: string): Promise<voi
   }
 }
 
+export async function fetchLiveContactsOnce(): Promise<DeptContact[]> {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'contacts'), limit(250)));
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: String(d.contactId || docSnap.id),
+        name: String(d.name || ''),
+        role: String(d.role || ''),
+        category: VALID_CONTACT_CATEGORIES.includes(d.category) ? d.category : 'Faculty',
+        semester: typeof d.semester === 'string' && d.semester ? d.semester : undefined,
+        section: typeof d.section === 'string' && d.section ? d.section : undefined,
+        whatsapp: String(d.whatsapp || ''),
+        email: String(d.email || ''),
+      };
+    });
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      tripFirestoreQuotaGuard(error);
+    }
+    throw error;
+  }
+}
+
 export function subscribeToLiveContacts(
   onContacts: (contacts: DeptContact[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) return () => {};
-  const q = query(collection(db, 'contacts'), limit(500));
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return () => {};
+  const q = query(collection(db, 'contacts'), limit(250));
   return onSnapshot(
     q,
     (snap) => {
@@ -1487,13 +1553,16 @@ export function subscribeToLiveContacts(
       onContacts(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       onError?.(new Error(error.message || 'Live contacts subscription failed.'));
     }
   );
 }
 
 export async function saveNoteToFirestore(note: DeptNote, ownerId: string): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const noteId = sanitizeFirestoreId(note.id, 'note');
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const docPath = `notes/${noteId}`;
@@ -1515,6 +1584,10 @@ export async function saveNoteToFirestore(note: DeptNote, ownerId: string): Prom
   if (note.dueDate) {
     mutableFields.dueDate = truncateString(note.dueDate, 40);
   }
+  const writeCacheKey = `note:${noteId}`;
+  if (shouldSkipDuplicateCloudWrite(writeCacheKey, mutableFields)) {
+    return;
+  }
   try {
     const ref = doc(db, 'notes', noteId);
     await upsertImmutableCreatedAtDoc({
@@ -1529,13 +1602,14 @@ export async function saveNoteToFirestore(note: DeptNote, ownerId: string): Prom
           createdAt: serverTimestamp(),
         }),
     });
+    markCloudWriteSynced(writeCacheKey, mutableFields);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
 
 export async function deleteNoteFromFirestore(noteId: string): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const safeId = sanitizeFirestoreId(noteId, 'note');
   try {
     await deleteDoc(doc(db, 'notes', safeId));
@@ -1544,12 +1618,42 @@ export async function deleteNoteFromFirestore(noteId: string): Promise<void> {
   }
 }
 
+export async function fetchLiveNotesOnce(): Promise<DeptNote[]> {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return [];
+  try {
+    const snap = await getDocs(query(collection(db, 'notes'), limit(250)));
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: String(d.noteId || docSnap.id),
+        title: String(d.title || 'Admin Note'),
+        content: String(d.content || ''),
+        color: VALID_NOTE_COLORS.includes(d.color) ? d.color : 'white',
+        pinned: Boolean(d.pinned),
+        dueDate: typeof d.dueDate === 'string' && d.dueDate ? d.dueDate : undefined,
+        checklist: Array.isArray(d.checklist)
+          ? (d.checklist as DeptNote['checklist'])
+          : [],
+        updatedAt:
+          typeof d.updatedAt?.toDate === 'function'
+            ? d.updatedAt.toDate().toISOString()
+            : new Date().toISOString(),
+      };
+    });
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      tripFirestoreQuotaGuard(error);
+    }
+    throw error;
+  }
+}
+
 export function subscribeToLiveNotes(
   onNotes: (notes: DeptNote[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) return () => {};
-  const q = query(collection(db, 'notes'), limit(500));
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return () => {};
+  const q = query(collection(db, 'notes'), limit(250));
   return onSnapshot(
     q,
     (snap) => {
@@ -1574,6 +1678,9 @@ export function subscribeToLiveNotes(
       onNotes(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       onError?.(new Error(error.message || 'Live notes subscription failed.'));
     }
   );
@@ -1584,7 +1691,7 @@ export async function saveWorkspaceConfigToFirestore(
   ownerId: string,
   configId = 'primary'
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const safeConfigId = sanitizeFirestoreId(configId, 'primary');
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const docPath = `workspaceConfig/${safeConfigId}`;
@@ -1655,6 +1762,11 @@ export async function saveWorkspaceConfigToFirestore(
     }));
   }
 
+  const writeCacheKey = `workspaceConfig:${safeConfigId}`;
+  if (shouldSkipDuplicateCloudWrite(writeCacheKey, cleanSettings)) {
+    return;
+  }
+
   try {
     const ref = doc(db, 'workspaceConfig', safeConfigId);
     await upsertImmutableCreatedAtDoc({
@@ -1673,6 +1785,7 @@ export async function saveWorkspaceConfigToFirestore(
           updatedAt: serverTimestamp(),
         }),
     });
+    markCloudWriteSynced(writeCacheKey, cleanSettings);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -1683,7 +1796,7 @@ export function subscribeToWorkspaceConfig(
   onError?: (err: Error) => void,
   configId = 'primary'
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) return () => {};
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return () => {};
   const safeConfigId = sanitizeFirestoreId(configId, 'primary');
   return onSnapshot(
     doc(db, 'workspaceConfig', safeConfigId),
@@ -1691,10 +1804,14 @@ export function subscribeToWorkspaceConfig(
       if (!snap.exists()) return;
       const d = snap.data();
       if (d?.settings && typeof d.settings === 'object') {
+        markCloudWriteSynced(`workspaceConfig:${safeConfigId}`, d.settings);
         onSettings(d.settings as Partial<DeptSettings>);
       }
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       onError?.(new Error(error.message || 'Live workspace settings subscription failed.'));
     }
   );
@@ -1712,22 +1829,30 @@ export async function syncUserProfileToFirestore(
   departmentName: string,
   universityName: string
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(user.uid, 'user');
   const profilePath = `users/${uid}`;
   const privatePath = `users/${uid}/private/info`;
 
+  const displayName = truncateString(
+    user.displayName || user.email?.split('@')[0] || 'Admin',
+    120,
+    'Admin'
+  );
+  const photoUrl = truncateString(user.photoURL || '', 1000);
+  const dept = truncateString(departmentName, 160);
+  const uni = truncateString(universityName, 160);
+  const safeEmail = user.email ? truncateString(user.email, 254, 'user@example.com') : '';
+
+  const profileCacheKey = `userProfile:${uid}`;
+  const profilePayload = { displayName, photoUrl, dept, uni, safeEmail };
+  if (shouldSkipDuplicateCloudWrite(profileCacheKey, profilePayload)) {
+    return;
+  }
+
   try {
     const profileRef = doc(db, 'users', uid);
     const existingSnap = await getDoc(profileRef);
-    const displayName = truncateString(
-      user.displayName || user.email?.split('@')[0] || 'Admin',
-      120,
-      'Admin'
-    );
-    const photoUrl = truncateString(user.photoURL || '', 1000);
-    const dept = truncateString(departmentName, 160);
-    const uni = truncateString(universityName, 160);
 
     if (existingSnap.exists()) {
       await updateDoc(profileRef, {
@@ -1752,11 +1877,10 @@ export async function syncUserProfileToFirestore(
     handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
 
-  if (user.email) {
+  if (safeEmail) {
     try {
       const privateRef = doc(db, 'users', uid, 'private', 'info');
       const existingPrivate = await getDoc(privateRef);
-      const safeEmail = truncateString(user.email, 254, 'user@example.com');
       if (existingPrivate.exists()) {
         await updateDoc(privateRef, {
           email: safeEmail,
@@ -1773,6 +1897,7 @@ export async function syncUserProfileToFirestore(
       handleFirestoreError(error, OperationType.WRITE, privatePath);
     }
   }
+  markCloudWriteSynced(profileCacheKey, profilePayload);
 }
 
 /**
@@ -2603,7 +2728,7 @@ export async function writeStaffAuditEventToFirestore(
   accessId: string,
   entry: StaffAuditLogEntry
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db || !accessId) return;
+  if (!isFirestoreConfigured || !db || !accessId || isFirestoreQuotaPaused()) return;
   const safeAccessId = sanitizeFirestoreId(accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
   const safeSuffix = sanitizeFirestoreId(
     entry.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -2651,7 +2776,10 @@ export async function writeStaffAuditEventToFirestore(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch {
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
     // Non-blocking: local/server audit log still captures the event
   }
 }
@@ -2745,7 +2873,7 @@ export async function writeStaffDeviceHeartbeatToFirestore(
   device: StaffActiveDevice,
   eventKind: 'online' | 'offline' = 'online'
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db || !accessId || !device.sessionId) return;
+  if (!isFirestoreConfigured || !db || !accessId || !device.sessionId || isFirestoreQuotaPaused()) return;
   const safeAccessId = sanitizeFirestoreId(accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
   const safeSid = sanitizeFirestoreId(device.sessionId, `sess_${Date.now()}`).slice(0, 48);
   const recordId = sanitizeFirestoreId(
@@ -2813,7 +2941,10 @@ export async function writeStaffDeviceHeartbeatToFirestore(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch {
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
     // Non-blocking: Express server & local registry still track the device
   }
 }
@@ -2961,7 +3092,7 @@ export async function saveUniversityRegistryToFirestore(
   registry: UniversityRegistryState,
   ownerId: string
 ): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'university_admin');
   const configId = UNIVERSITY_MASTER_CONFIG_ID;
   const docPath = `workspaceConfig/${configId}`;
@@ -3005,6 +3136,12 @@ export async function saveUniversityRegistryToFirestore(
     ...(d.lastLoginAt ? { lastLoginAt: truncateString(d.lastLoginAt, 64) } : {}),
   }));
 
+  const registryCacheKey = `universityRegistry:${configId}`;
+  const dedupPayload = { safeBranding, safeDepartments };
+  if (shouldSkipDuplicateCloudWrite(registryCacheKey, dedupPayload)) {
+    return;
+  }
+
   try {
     const ref = doc(db, 'workspaceConfig', configId);
     const snap = await getDoc(ref);
@@ -3027,6 +3164,7 @@ export async function saveUniversityRegistryToFirestore(
         updatedAt: serverTimestamp(),
       });
     }
+    markCloudWriteSynced(registryCacheKey, dedupPayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
@@ -3036,7 +3174,7 @@ export function subscribeToUniversityRegistry(
   onRegistry: (registry: UniversityRegistryState) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) return () => {};
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return () => {};
   return onSnapshot(
     doc(db, 'workspaceConfig', UNIVERSITY_MASTER_CONFIG_ID),
     (snap) => {
@@ -3070,6 +3208,9 @@ export function subscribeToUniversityRegistry(
       });
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+      }
       onError?.(new Error(error.message || 'University registry subscription failed.'));
     }
   );
@@ -3423,7 +3564,9 @@ async function syncSourcesToStudentIndexInFirestore(params: {
     skipped: 0,
     failed: 0,
   };
-  if (!isFirestoreConfigured || !db || !params.sources.length) return stats;
+  if (!isFirestoreConfigured || !db || !params.sources.length || isFirestoreQuotaPaused()) {
+    return stats;
+  }
   const firestoreDb = db;
   const safeOwnerId = sanitizeFirestoreId(params.ownerId, 'university_admin');
 
@@ -3527,15 +3670,27 @@ async function syncSourcesToStudentIndexInFirestore(params: {
   const bucketList = Array.from(buckets.values());
   stats.totalKeys = bucketList.length;
 
-  // Process Firestore index upserts in parallel batches of 6 to stay fast & polite
-  const BATCH_SIZE = 6;
+  // Process Firestore index upserts in parallel batches of 4 to stay fast & quota-safe
+  const BATCH_SIZE = 4;
+  let quotaExhausted = false;
   for (let i = 0; i < bucketList.length; i += BATCH_SIZE) {
+    if (quotaExhausted || isFirestoreQuotaPaused()) {
+      break;
+    }
     const batch = bucketList.slice(i, i + BATCH_SIZE);
     await Promise.all(
       batch.map(async ({ canonicalKey, workspaceId, entries: entryMap }) => {
+        if (quotaExhausted || isFirestoreQuotaPaused()) return;
         try {
           const hash = await sha256HexClient(canonicalKey);
           const docId = `${STUDENT_INDEX_DOC_PREFIX}${hash.slice(0, 36)}`;
+          const localBucketPayload = Array.from(entryMap.values());
+          const indexCacheKey = `stuidx:${docId}`;
+          if (shouldSkipDuplicateCloudWrite(indexCacheKey, localBucketPayload)) {
+            stats.skipped += 1;
+            return;
+          }
+
           const ref = doc(firestoreDb, 'publicForms', docId);
           const snap = await getDoc(ref);
 
@@ -3566,6 +3721,7 @@ async function syncSourcesToStudentIndexInFirestore(params: {
 
           const entriesJson = JSON.stringify(Array.from(mergedMap.values()).slice(0, 40));
           if (snap.exists() && prevEntriesJson === entriesJson) {
+            markCloudWriteSynced(indexCacheKey, localBucketPayload);
             stats.skipped += 1;
             return;
           }
@@ -3594,11 +3750,16 @@ async function syncSourcesToStudentIndexInFirestore(params: {
               createdAt: serverTimestamp(),
             });
           }
+          markCloudWriteSynced(indexCacheKey, localBucketPayload);
           stats.written += 1;
         } catch (err) {
           stats.failed += 1;
           if (!stats.lastError) {
             stats.lastError = err instanceof Error ? err.message : String(err);
+          }
+          if (isFirestoreQuotaError(err)) {
+            quotaExhausted = true;
+            tripFirestoreQuotaGuard(err);
           }
         }
       })
@@ -3874,15 +4035,29 @@ export async function syncAllFirestoreSubmissionsToStudentIndex(
   ownerId: string,
   extraSources: StudentPortalWorkspaceSource[] = []
 ): Promise<StudentPortalIndexSyncStats> {
-  if (!isFirestoreConfigured || !db || !auth?.currentUser) {
+  if (!isFirestoreConfigured || !db || !auth?.currentUser || isFirestoreQuotaPaused()) {
     return { totalRecords: 0, totalKeys: 0, written: 0, skipped: 0, failed: 0 };
   }
-  const { sources: cloudSources } = await fetchAllAuthenticatedFormsAndRecordsFromFirestore();
-  const mergedSources: StudentPortalWorkspaceSource[] = [...cloudSources, ...extraSources];
-  return syncSourcesToStudentIndexInFirestore({
-    sources: mergedSources,
-    ownerId,
-  });
+  try {
+    const { sources: cloudSources } = await fetchAllAuthenticatedFormsAndRecordsFromFirestore();
+    const mergedSources: StudentPortalWorkspaceSource[] = [...cloudSources, ...extraSources];
+    return await syncSourcesToStudentIndexInFirestore({
+      sources: mergedSources,
+      ownerId,
+    });
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
+    return {
+      totalRecords: 0,
+      totalKeys: 0,
+      written: 0,
+      skipped: 0,
+      failed: 1,
+      lastError: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
+import { isFirestoreQuotaError, tripFirestoreQuotaGuard } from './utils/firestoreQuotaGuard';
 
 export const FIREBASE_CONFIG = {
   apiKey: 'AIzaSyD-ORtu_3qnXt02zQfwjhdGLPfy1RvY-ss',
@@ -125,6 +126,9 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+  if (isFirestoreQuotaError(error)) {
+    tripFirestoreQuotaGuard(error);
+  }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }

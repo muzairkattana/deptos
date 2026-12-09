@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -88,6 +88,8 @@ import {
   deleteStaffAccountFromFirestore,
   deleteStaffActionFromFirestore,
   deleteStaffDeviceDocsInFirestore,
+  fetchLiveContactsOnce,
+  fetchLiveNotesOnce,
   fetchPublicFormFromFirestore,
   fetchStaffPortalSnapshotFromFirestore,
   fetchVerificationPassFromFirestore,
@@ -100,8 +102,6 @@ import {
   saveNoteToFirestore,
   saveUniversityRegistryToFirestore,
   saveWorkspaceConfigToFirestore,
-  subscribeToLiveContacts,
-  subscribeToLiveNotes,
   subscribeToLivePublicForms,
   subscribeToLiveSubmissions,
   subscribeToUniversityRegistry,
@@ -118,6 +118,19 @@ import {
   writeStaffAuditEventToFirestore,
   writeStaffDeviceHeartbeatToFirestore,
 } from './services/firestoreSync';
+import {
+  clearCloudWriteCache,
+  clearFirestoreQuotaGuard,
+  computeChangedRecordsDelta,
+  getQuotaGuardState,
+  isFirestoreQuotaError,
+  isFirestoreQuotaPaused,
+  isLiveAdminSyncTab,
+  subscribeQuotaGuard,
+  tripFirestoreQuotaGuard,
+  type QuotaGuardState,
+} from './utils/firestoreQuotaGuard';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import {
   buildCloudEntryFromPortalItem,
 } from './utils/studentPortalCache';
@@ -352,19 +365,19 @@ const loadFormEmailInboxPanel = () =>
 const loadBrevoEmailBroadcastHub = () =>
   import('./components/BrevoEmailBroadcastHub').then((m) => ({ default: m.BrevoEmailBroadcastHub }));
 
-const UniversityAdminView = lazy(loadUniversityAdminView);
-const FormsView = lazy(loadFormsView);
-const RecordsView = lazy(loadRecordsView);
-const AttendanceView = lazy(loadAttendanceView);
-const ToolsView = lazy(loadToolsView);
-const LogsView = lazy(loadLogsView);
-const SettingsView = lazy(loadSettingsView);
-const ExportSheet = lazy(loadExportSheet);
-const FileDataImporterModal = lazy(loadFileDataImporterModal);
-const PublicQueryPortal = lazy(loadPublicQueryPortal);
-const StudentSelfServicePortal = lazy(loadStudentSelfServicePortal);
-const FormEmailInboxPanel = lazy(loadFormEmailInboxPanel);
-const BrevoEmailBroadcastHub = lazy(loadBrevoEmailBroadcastHub);
+const UniversityAdminView = lazyWithRetry(loadUniversityAdminView);
+const FormsView = lazyWithRetry(loadFormsView);
+const RecordsView = lazyWithRetry(loadRecordsView);
+const AttendanceView = lazyWithRetry(loadAttendanceView);
+const ToolsView = lazyWithRetry(loadToolsView);
+const LogsView = lazyWithRetry(loadLogsView);
+const SettingsView = lazyWithRetry(loadSettingsView);
+const ExportSheet = lazyWithRetry(loadExportSheet);
+const FileDataImporterModal = lazyWithRetry(loadFileDataImporterModal);
+const PublicQueryPortal = lazyWithRetry(loadPublicQueryPortal);
+const StudentSelfServicePortal = lazyWithRetry(loadStudentSelfServicePortal);
+const FormEmailInboxPanel = lazyWithRetry(loadFormEmailInboxPanel);
+const BrevoEmailBroadcastHub = lazyWithRetry(loadBrevoEmailBroadcastHub);
 
 const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
@@ -569,10 +582,35 @@ export default function App() {
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
   const [firestorePermissionError, setFirestorePermissionError] = useState<string | null>(null);
+  const [quotaGuardState, setQuotaGuardState] = useState<QuotaGuardState>(() => getQuotaGuardState());
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState(false);
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  );
   const [rulesCopiedFromBanner, setRulesCopiedFromBanner] = useState(false);
   const liveSubmissionsReadyRef = useRef(false);
   const knownRecordIdsRef = useRef<Set<string>>(new Set());
   const remoteSettingsApplyingRef = useRef(false);
+  const studentIndexFingerprintsRef = useRef<Map<string, string>>(new Map());
+  const studentIndexSeededWsRef = useRef<string>('');
+  const loadedToolsCloudWsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const unsub = subscribeQuotaGuard((nextState) => {
+      setQuotaGuardState(nextState);
+      if (nextState.paused) {
+        setQuotaBannerDismissed(false);
+      }
+    });
+    const onVisibilityChange = () => {
+      setIsTabVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -1390,6 +1428,10 @@ export default function App() {
   useEffect(() => {
     if (!session || !firebaseUser || !isFirestoreConfigured) return;
     const handleBackOnline = () => {
+      if (isFirestoreQuotaPaused()) {
+        showToast('Back online — changes remain saved locally while cloud sync is paused.', 'info');
+        return;
+      }
       const branding = extractPublicBranding(settings);
       const now = Date.now();
       for (const form of forms) {
@@ -1400,9 +1442,11 @@ export default function App() {
         ) {
           continue;
         }
-        const liveQuotaCounts = computeQuotaCounts(form, records);
+        const payloadForm = hasAnyActiveQuota(form)
+          ? { ...form, liveQuotaCounts: computeQuotaCounts(form, records) }
+          : form;
         publishPublicFormToFirestore(
-          { ...form, liveQuotaCounts },
+          payloadForm,
           branding,
           session.workspaceId,
           firebaseUser.uid
@@ -1416,12 +1460,13 @@ export default function App() {
     return () => window.removeEventListener('online', handleBackOnline);
   }, [session, firebaseUser, forms, records, settings]);
 
-  // Publish forms & safe public branding (including live Department/University seat quota counts) LIVE to Cloud
+  // Publish changed forms & safe public branding (deduplicated by payload hash so unchanged forms trigger 0 cloud writes)
   useEffect(() => {
     if (
       !isFirestoreConfigured ||
       !firebaseUser ||
       !session ||
+      quotaGuardState.paused ||
       hydratedWorkspaceIdRef.current !== session.workspaceId ||
       forms.length === 0
     ) {
@@ -1431,6 +1476,7 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (isFirestoreQuotaPaused()) return;
       const branding = extractPublicBranding(settings);
       const now = Date.now();
       for (const form of forms) {
@@ -1443,13 +1489,19 @@ export default function App() {
         ) {
           continue;
         }
-        const liveQuotaCounts = computeQuotaCounts(form, records);
+        const payloadForm = hasAnyActiveQuota(form)
+          ? { ...form, liveQuotaCounts: computeQuotaCounts(form, records) }
+          : form;
         publishPublicFormToFirestore(
-          { ...form, liveQuotaCounts },
+          payloadForm,
           branding,
           session.workspaceId,
           firebaseUser.uid
         ).catch((err) => {
+          if (isFirestoreQuotaError(err)) {
+            tripFirestoreQuotaGuard(err);
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           if (/permission|insufficient/i.test(msg)) {
             setFirestorePermissionError(
@@ -1463,21 +1515,22 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             workspaceId: session.workspaceId,
-            form: { ...form, liveQuotaCounts },
+            form: payloadForm,
             branding,
           }),
         }).catch(() => {});
       }
-    }, 900);
+    }, 1500);
     return () => window.clearTimeout(timer);
-  }, [session, forms, records, settings, firebaseUser]);
+  }, [session, forms, records, settings, firebaseUser, quotaGuardState.paused]);
 
-  // Debounced live sync of branding & workspace settings to Firebase Firestore
+  // Debounced live sync of branding & workspace settings to Firebase Firestore (deduplicated by hash)
   useEffect(() => {
     if (
       !isFirestoreConfigured ||
       !firebaseUser ||
       !session ||
+      quotaGuardState.paused ||
       hydratedWorkspaceIdRef.current !== session.workspaceId
     ) {
       return;
@@ -1486,17 +1539,27 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (isFirestoreQuotaPaused()) return;
       const configDocId = getWorkspaceConfigDocId(session.workspaceId, PRIMARY_WORKSPACE_ID);
       saveWorkspaceConfigToFirestore(settings, firebaseUser.uid, configDocId).catch(() => {
-        // Non-blocking: permission banner already handled by live listeners
+        // Non-blocking: permission/quota banners already handled centrally
       });
-    }, 650);
+    }, 900);
     return () => window.clearTimeout(timer);
-  }, [session, settings, firebaseUser]);
+  }, [session, settings, firebaseUser, quotaGuardState.paused]);
 
-  // === LIVE Cross-Device Firestore Real-Time Listeners (Strictly Isolated Per Active Portal Workspace) ===
+  // === LIVE Cross-Device Firestore Real-Time Listeners (Active Operational Admin Views & Visible Tab Only) ===
   useEffect(() => {
-    if (!isFirestoreConfigured || !firebaseAuthReady || !firebaseUser || publicParams || verifyParams) {
+    if (
+      !isFirestoreConfigured ||
+      !firebaseAuthReady ||
+      !firebaseUser ||
+      publicParams ||
+      verifyParams ||
+      quotaGuardState.paused ||
+      !isTabVisible ||
+      !isLiveAdminSyncTab(activeTab)
+    ) {
       return;
     }
 
@@ -1509,6 +1572,10 @@ export default function App() {
 
     const handleListenerError = (label: string) => (err: Error) => {
       console.warn(`Firestore live ${label} listener warning:`, err.message);
+      if (isFirestoreQuotaError(err)) {
+        tripFirestoreQuotaGuard(err);
+        return;
+      }
       if (/permission|insufficient/i.test(err.message)) {
         setFirestorePermissionError(
           `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are currently blocking access. Paste the access rules into your Cloud Console and click Publish.`
@@ -1747,56 +1814,6 @@ export default function App() {
       }
     );
 
-    const unsubContacts = subscribeToLiveContacts(
-      (remoteContacts) => {
-        if (activeWorkspaceIdRef.current !== currentWsId) return;
-        const cleanContacts = remoteContacts.filter(
-          (c) =>
-            !isLegacySampleId(c.id) &&
-            belongsToWorkspaceScopedId(c.id, currentWsId, PRIMARY_WORKSPACE_ID)
-        );
-        if (!cleanContacts.length) return;
-        setContacts((prev) => {
-          const byId = new Map(prev.map((c) => [c.id, c]));
-          let changed = false;
-          for (const rc of cleanContacts) {
-            const existing = byId.get(rc.id);
-            if (!existing || JSON.stringify(existing) !== JSON.stringify(rc)) {
-              byId.set(rc.id, rc);
-              changed = true;
-            }
-          }
-          return changed ? Array.from(byId.values()) : prev;
-        });
-      },
-      handleListenerError('contacts')
-    );
-
-    const unsubNotes = subscribeToLiveNotes(
-      (remoteNotes) => {
-        if (activeWorkspaceIdRef.current !== currentWsId) return;
-        const cleanNotes = remoteNotes.filter(
-          (n) =>
-            !isLegacySampleId(n.id) &&
-            belongsToWorkspaceScopedId(n.id, currentWsId, PRIMARY_WORKSPACE_ID)
-        );
-        if (!cleanNotes.length) return;
-        setNotes((prev) => {
-          const byId = new Map(prev.map((n) => [n.id, n]));
-          let changed = false;
-          for (const rn of cleanNotes) {
-            const existing = byId.get(rn.id);
-            if (!existing || JSON.stringify(existing) !== JSON.stringify(rn)) {
-              byId.set(rn.id, rn);
-              changed = true;
-            }
-          }
-          return changed ? Array.from(byId.values()) : prev;
-        });
-      },
-      handleListenerError('notes')
-    );
-
     const unsubConfig = subscribeToWorkspaceConfig(
       (remotePatch) => {
         if (activeWorkspaceIdRef.current !== currentWsId) return;
@@ -1826,7 +1843,7 @@ export default function App() {
         }));
         window.setTimeout(() => {
           remoteSettingsApplyingRef.current = false;
-        }, 120);
+        }, 1200);
       },
       handleListenerError('settings'),
       configDocId
@@ -1835,11 +1852,105 @@ export default function App() {
     return () => {
       unsubForms();
       unsubSubmissions();
-      unsubContacts();
-      unsubNotes();
       unsubConfig();
     };
-  }, [firebaseAuthReady, firebaseUser, publicParams, verifyParams, session?.workspaceId, showToast]);
+  }, [
+    firebaseAuthReady,
+    firebaseUser,
+    publicParams,
+    verifyParams,
+    session?.workspaceId,
+    activeTab,
+    isTabVisible,
+    quotaGuardState.paused,
+    showToast,
+  ]);
+
+  // One-time on-demand Contacts & Notes fetch when opening the Tools view (replaces always-on listeners to conserve quota)
+  useEffect(() => {
+    if (
+      !isFirestoreConfigured ||
+      !firebaseAuthReady ||
+      !firebaseUser ||
+      publicParams ||
+      verifyParams ||
+      quotaGuardState.paused ||
+      activeTab !== 'tools'
+    ) {
+      return;
+    }
+    const currentWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    if (loadedToolsCloudWsRef.current.has(currentWsId)) return;
+    loadedToolsCloudWsRef.current.add(currentWsId);
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [remoteContacts, remoteNotes] = await Promise.all([
+          fetchLiveContactsOnce(),
+          fetchLiveNotesOnce(),
+        ]);
+        if (cancelled || activeWorkspaceIdRef.current !== currentWsId) return;
+
+        const cleanContacts = remoteContacts.filter(
+          (c) =>
+            !isLegacySampleId(c.id) &&
+            belongsToWorkspaceScopedId(c.id, currentWsId, PRIMARY_WORKSPACE_ID)
+        );
+        if (cleanContacts.length > 0) {
+          setContacts((prev) => {
+            const byId = new Map(prev.map((c) => [c.id, c]));
+            let changed = false;
+            for (const rc of cleanContacts) {
+              const existing = byId.get(rc.id);
+              if (!existing || JSON.stringify(existing) !== JSON.stringify(rc)) {
+                byId.set(rc.id, rc);
+                changed = true;
+              }
+            }
+            return changed ? Array.from(byId.values()) : prev;
+          });
+        }
+
+        const cleanNotes = remoteNotes.filter(
+          (n) =>
+            !isLegacySampleId(n.id) &&
+            belongsToWorkspaceScopedId(n.id, currentWsId, PRIMARY_WORKSPACE_ID)
+        );
+        if (cleanNotes.length > 0) {
+          setNotes((prev) => {
+            const byId = new Map(prev.map((n) => [n.id, n]));
+            let changed = false;
+            for (const rn of cleanNotes) {
+              const existing = byId.get(rn.id);
+              if (!existing || JSON.stringify(existing) !== JSON.stringify(rn)) {
+                byId.set(rn.id, rn);
+                changed = true;
+              }
+            }
+            return changed ? Array.from(byId.values()) : prev;
+          });
+        }
+      } catch (err) {
+        loadedToolsCloudWsRef.current.delete(currentWsId);
+        if (isFirestoreQuotaError(err)) {
+          tripFirestoreQuotaGuard(err);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseAuthReady,
+    firebaseUser,
+    publicParams,
+    verifyParams,
+    session?.workspaceId,
+    activeTab,
+    quotaGuardState.paused,
+  ]);
 
   // Restore any form's privately saved online certificate from the server store if missing locally
   const checkedOnlineCertKeysRef = useRef<Set<string>>(new Set());
@@ -2038,6 +2149,12 @@ export default function App() {
       showToast('Sign in first to sync live database records.', 'info');
       return;
     }
+    // User explicitly requested manual Sync Cloud: reset any quota pause & write dedup cache
+    clearFirestoreQuotaGuard();
+    clearCloudWriteCache();
+    setQuotaBannerDismissed(false);
+    loadedToolsCloudWsRef.current.clear();
+
     setIsSyncingFirestore(true);
     try {
       await syncUserProfileToFirestore(
@@ -2061,6 +2178,13 @@ export default function App() {
         firebaseUser.uid,
         studentPortalSourcesRef.current
       ).catch(() => null);
+      if (isFirestoreQuotaPaused()) {
+        showToast(
+          'Firebase daily free-tier quota is still reached (resets at midnight Pacific). Your changes stay saved locally.',
+          'warning'
+        );
+        return;
+      }
       setFirestorePermissionError(null);
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       setLastFirestoreSyncLabel(timeLabel);
@@ -2073,6 +2197,14 @@ export default function App() {
         'success'
       );
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        tripFirestoreQuotaGuard(err);
+        showToast(
+          'Firebase daily free-tier quota is reached (resets at midnight Pacific). Background cloud sync is paused while changes continue saving locally.',
+          'warning'
+        );
+        return;
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -2134,40 +2266,31 @@ export default function App() {
         }
         showToast(`Signed in to University Super Admin as ${user.email || email}.`, 'success');
 
-        // Run background cloud sync asynchronously so login transitions instantaneously
-        if (isFirestoreConfigured) {
-          void (async () => {
-            try {
-              await syncUserProfileToFirestore(
-                user,
-                settingsRef.current.departmentName,
-                settingsRef.current.universityName
-              );
-              await syncWorkspaceToFirestore(
-                user,
-                formsRef.current,
-                recordsRef.current,
-                extractPublicBranding(settingsRef.current),
-                UNIVERSITY_LEVEL_WORKSPACE_ID,
-                {
-                  contacts: contactsRef.current,
-                  notes: notesRef.current,
-                  settings: settingsRef.current,
-                }
-              );
+        // Lightweight profile sync only (live listeners pull cloud state; manual Sync Cloud pushes full snapshots)
+        if (isFirestoreConfigured && !isFirestoreQuotaPaused()) {
+          void syncUserProfileToFirestore(
+            user,
+            settingsRef.current.departmentName,
+            settingsRef.current.universityName
+          )
+            .then(() => {
               setFirestorePermissionError(null);
               setLastFirestoreSyncLabel(
                 new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
               );
-            } catch (err) {
+            })
+            .catch((err) => {
+              if (isFirestoreQuotaError(err)) {
+                tripFirestoreQuotaGuard(err);
+                return;
+              }
               const msg = err instanceof Error ? err.message : '';
               if (/permission|insufficient/i.test(msg)) {
                 setFirestorePermissionError(
                   `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are blocking access. Paste the access rules into Cloud Console and click Publish.`
                 );
               }
-            }
-          })();
+            });
         }
         return true;
       } finally {
@@ -3340,7 +3463,13 @@ export default function App() {
         }`;
         const batteryChanged = nextBatteryKey !== lastBatteryKey;
         const elapsed = Date.now() - lastCloudHeartbeatAt;
-        if (forceCloudBeat || batteryChanged || elapsed >= 25_000) {
+        const isPageVisible =
+          typeof document === 'undefined' || document.visibilityState === 'visible';
+        if (
+          isPageVisible &&
+          !isFirestoreQuotaPaused() &&
+          (forceCloudBeat || (batteryChanged && elapsed >= 60_000) || elapsed >= 300_000)
+        ) {
           lastBatteryKey = nextBatteryKey;
           lastCloudHeartbeatAt = Date.now();
           void writeStaffDeviceHeartbeatToFirestore(
@@ -3375,7 +3504,7 @@ export default function App() {
 
     const intervalId = window.setInterval(() => {
       void runCheckAndHeartbeat(false);
-    }, 5000);
+    }, 15_000);
     window.addEventListener('storage', handleStorageRevocation);
     window.addEventListener('focus', handleFocusOrVisible);
     document.addEventListener('visibilitychange', handleFocusOrVisible);
@@ -3470,7 +3599,7 @@ export default function App() {
     [firebaseUser]
   );
 
-  // Subscribe to University Master Registry in Firestore when University Admin is signed in
+  // Subscribe to University Master Registry in Firestore when University Admin is on active views
   useEffect(() => {
     if (
       !isFirestoreConfigured ||
@@ -3479,7 +3608,10 @@ export default function App() {
       departmentSession ||
       staffSession ||
       publicParams ||
-      verifyParams
+      verifyParams ||
+      quotaGuardState.paused ||
+      !isTabVisible ||
+      !isLiveAdminSyncTab(activeTab)
     ) {
       return;
     }
@@ -3497,7 +3629,17 @@ export default function App() {
       }).catch(() => {});
     });
     return () => unsub();
-  }, [firebaseAuthReady, firebaseUser, departmentSession, staffSession, publicParams, verifyParams]);
+  }, [
+    firebaseAuthReady,
+    firebaseUser,
+    departmentSession,
+    staffSession,
+    publicParams,
+    verifyParams,
+    activeTab,
+    isTabVisible,
+    quotaGuardState.paused,
+  ]);
 
   // Ensure Express server has latest University Registry on startup for University Admin
   useEffect(() => {
@@ -3611,50 +3753,37 @@ export default function App() {
     setStudentPortalOpen(true);
   }, [refreshCrossWorkspaceSnapshots]);
 
-  const lastStudentIndexSigRef = useRef<string>('');
-  const globalCloudIndexedUidRef = useRef<string>('');
-
-  // Full cross-department Student Portal Cloud Backfill: runs automatically once per signed-in
-  // Firebase Admin session so ALL existing registrations across EVERY department in Firestore
-  // are immediately published to /publicForms/stuidx_<hash> for logged-out student phones!
-  useEffect(() => {
-    if (booting || !isFirestoreConfigured || !firebaseUser) return;
-    if (publicParams || verifyParams || queryParams) return;
-    if (globalCloudIndexedUidRef.current === firebaseUser.uid) return;
-    const timer = window.setTimeout(() => {
-      globalCloudIndexedUidRef.current = firebaseUser.uid;
-      void syncAllFirestoreSubmissionsToStudentIndex(
-        firebaseUser.uid,
-        studentPortalSourcesRef.current
-      ).catch(() => {});
-    }, 1400);
-    return () => window.clearTimeout(timer);
-  }, [
-    booting,
-    firebaseUser,
-    publicParams,
-    verifyParams,
-    queryParams,
-  ]);
-
-  // Keep active workspace records indexed in Firestore (Admin) AND mirrored to server lookup store (Admin & Department Portal)
+  // Delta-only Student Portal Cloud Indexer:
+  // Seeds existing records on workspace hydration with 0 cloud writes, then syncs ONLY newly added
+  // or edited records (keeping full cross-department backfill behind the manual "Sync Cloud" button).
   useEffect(() => {
     if (booting || publicParams || verifyParams || queryParams) return;
     if (records.length === 0) return;
     const wsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
-    const sig = `${wsId}:${forms.length}:${records.length}:${records
-      .slice(0, 60)
-      .map(
-        (r) =>
-          `${r.id}:${r.status}:${r.verificationCode || ''}:${r.payment?.status || ''}:${r.data?.__attendanceStatus || ''}:${r.data?.__attendanceSessions || ''}`
-      )
-      .join('|')}`;
-    if (lastStudentIndexSigRef.current === sig) return;
+
+    // On first hydration or workspace switch, record fingerprints without triggering bulk cloud writes
+    if (studentIndexSeededWsRef.current !== wsId) {
+      const seeded = computeChangedRecordsDelta(records, new Map(), { seedOnly: true });
+      studentIndexFingerprintsRef.current = seeded.nextFingerprints;
+      studentIndexSeededWsRef.current = wsId;
+      return;
+    }
+
+    const { changedRecords, nextFingerprints } = computeChangedRecordsDelta(
+      records,
+      studentIndexFingerprintsRef.current,
+      { maxDelta: 25 }
+    );
+    if (changedRecords.length === 0) {
+      studentIndexFingerprintsRef.current = nextFingerprints;
+      return;
+    }
+
     const timer = window.setTimeout(() => {
-      lastStudentIndexSigRef.current = sig;
-      if (isFirestoreConfigured && firebaseUser) {
+      studentIndexFingerprintsRef.current = nextFingerprints;
+      if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
         void syncStudentPortalIndexToFirestore({
-          records,
+          records: changedRecords,
           forms,
           settings: settingsRef.current,
           workspaceId: wsId,
@@ -3662,7 +3791,7 @@ export default function App() {
           ownerId: firebaseUser.uid,
         }).catch(() => {});
       } else if (departmentSession) {
-        // Department coordinators without Firebase Auth still mirror privacy-safe entries to the server lookup store
+        // Department coordinators without Firebase Auth mirror only changed entries to the server lookup store
         const wsSource = [
           {
             workspaceId: wsId,
@@ -3670,11 +3799,11 @@ export default function App() {
               settingsRef.current.departmentName || settingsRef.current.universityName,
             settings: settingsRef.current,
             forms,
-            records,
+            records: changedRecords,
           },
         ];
         const mirroredEntries = [];
-        for (const rec of records.slice(0, 500)) {
+        for (const rec of changedRecords) {
           const form = forms.find((f) => f.id === rec.formId);
           const tokens = extractAllStudentLookupTokens(rec, form, settingsRef.current.refPrefix);
           const seed = tokens.emails[0] || tokens.idTokens.find((t) => !t.startsWith('phone:')) || '';
@@ -3697,6 +3826,7 @@ export default function App() {
     publicParams,
     verifyParams,
     queryParams,
+    quotaGuardState.paused,
     session?.workspaceId,
     forms,
     records,
@@ -8931,6 +9061,48 @@ export default function App() {
             onTouchEnd={handleTouchEnd}
             className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
           >
+            {!isStaffPortal && quotaGuardState.paused && !quotaBannerDismissed && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-5 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3.5 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    <strong className="font-semibold">Cloud Sync Paused (Working Locally):</strong>{' '}
+                    {quotaGuardState.reason}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearFirestoreQuotaGuard();
+                      setQuotaBannerDismissed(false);
+                      if (firebaseUser) {
+                        void handleSyncFirestoreNow();
+                      } else {
+                        showToast('Cloud sync resumed.', 'success');
+                      }
+                    }}
+                    className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Resume Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuotaBannerDismissed(true)}
+                    aria-label="Dismiss cloud sync paused notice"
+                    className="w-8 h-8 rounded-lg text-amber-800 hover:bg-amber-100 flex items-center justify-center shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {!isStaffPortal && firestorePermissionError && (
               <div
                 role="alert"

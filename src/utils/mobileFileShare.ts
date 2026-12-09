@@ -10,7 +10,7 @@
  *    resized/compressed first.
  */
 
-function isMobileTouchEnvironment(): boolean {
+export function isMobileTouchEnvironment(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   const coarsePointer =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -28,6 +28,27 @@ export function dataUrlToBlob(dataUrl: string): Blob {
     bytes[i] = binary.charCodeAt(i);
   }
   return new Blob([bytes], { type: mimeType });
+}
+
+/**
+ * Triggers a direct browser file download (<a download>) without invoking the OS Web Share sheet.
+ * Safe for programmatic/automated downloads where two simultaneous navigator.share() calls would throw.
+ */
+export function downloadBlobDirectly(blob: Blob, fileName: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function downloadDataUrlDirectly(dataUrl: string, fileName: string): void {
+  downloadBlobDirectly(dataUrlToBlob(dataUrl), fileName);
 }
 
 /**
@@ -66,15 +87,7 @@ export async function saveOrShareBlob(
     }
   }
 
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  link.rel = 'noopener';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  downloadBlobDirectly(blob, fileName);
   return 'downloaded';
 }
 

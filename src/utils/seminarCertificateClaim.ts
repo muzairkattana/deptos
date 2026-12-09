@@ -1,5 +1,7 @@
 import type {
   CertificateConfig,
+  CertificateEligibilityMode,
+  CertificateFormMode,
   DeptForm,
   DeptSettings,
   FormRecord,
@@ -221,30 +223,79 @@ export function resolveClaimVerificationMode(
 }
 
 /**
- * Returns true if the form is configured in Instant QR Seminar Certificate Claim Mode.
+ * Resolves the explicit Certificate Form Mode (`standard` | `registered_qr` | `walkin_form`)
+ * with full backward compatibility for existing `instantClaimMode` forms.
  */
-export function isInstantCertificateClaimForm(form?: DeptForm | null): boolean {
-  return Boolean(form?.certificateConfig?.instantClaimMode);
+export function resolveCertificateFormMode(form?: DeptForm | null): CertificateFormMode {
+  const cfg = form?.certificateConfig;
+  if (!cfg) return 'standard';
+  if (
+    cfg.certificateFormMode === 'registered_qr' ||
+    cfg.certificateFormMode === 'walkin_form' ||
+    cfg.certificateFormMode === 'standard'
+  ) {
+    return cfg.certificateFormMode;
+  }
+  if (cfg.instantClaimMode) return 'walkin_form';
+  return 'standard';
 }
 
 /**
- * Returns true when Instant Claim Mode is active AND a form-owned certificate template is uploaded.
+ * Resolves the eligibility gate for Type 1 (Registered Student QR) certificate downloads.
+ */
+export function resolveCertificateEligibilityMode(
+  form?: DeptForm | null
+): CertificateEligibilityMode {
+  const raw = form?.certificateConfig?.eligibilityMode;
+  if (
+    raw === 'all' ||
+    raw === 'verified' ||
+    raw === 'present' ||
+    raw === 'paid' ||
+    raw === 'present_and_paid'
+  ) {
+    return raw;
+  }
+  return 'all';
+}
+
+/**
+ * Returns true if the form is configured as either Type 1 (Registered QR) or Type 2 (Walk-In Certificate Form).
+ */
+export function isInstantCertificateClaimForm(form?: DeptForm | null): boolean {
+  const mode = resolveCertificateFormMode(form);
+  return mode === 'walkin_form' || mode === 'registered_qr' || Boolean(form?.certificateConfig?.instantClaimMode);
+}
+
+/**
+ * Returns true when a certificate mode is active AND a form-owned certificate template is uploaded.
  */
 export function isInstantCertificateReady(form?: DeptForm | null): boolean {
-  if (!form || !form.certificateConfig?.instantClaimMode) return false;
+  if (!form || !isInstantCertificateClaimForm(form)) return false;
   return hasUploadedCertificateTemplate(form.certificateConfig, form.id);
 }
 
 /**
- * Resolves effective instant-claim download, email, and verification behavior for a form.
+ * Resolves effective certificate claim, download, email, and pass-suppression behavior for a form.
+ * CRITICAL: On both Type 1 (`registered_qr`) and Type 2 (`walkin_form`) certificate forms,
+ * `suppressVerificationBadge` is ALWAYS true so an Entry Pass is never auto-downloaded by mistake.
  */
 export function resolveInstantClaimBehavior(form?: DeptForm | null): {
+  certificateFormMode: CertificateFormMode;
+  eligibilityMode: CertificateEligibilityMode;
   instantClaim: boolean;
+  isRegisteredQrMode: boolean;
+  isWalkInCertificateMode: boolean;
   certificateReady: boolean;
   verificationMode: SeminarClaimVerificationMode;
   autoDownloadPdf: boolean;
   autoDownloadPng: boolean;
+  enableZipDownload: boolean;
+  autoDownloadOnPersonalQr: boolean;
   autoEmailCertificate: boolean;
+  autoEmailOnPresent: boolean;
+  autoEmailOnVerified: boolean;
+  autoRetryFailedEmails: boolean;
   emailAttachmentFormat: 'pdf' | 'both';
   suppressVerificationBadge: boolean;
   requireAccessPin: boolean;
@@ -253,26 +304,41 @@ export function resolveInstantClaimBehavior(form?: DeptForm | null): {
   showCountdown: boolean;
 } {
   const cfg = form?.certificateConfig;
-  const instantClaim = Boolean(cfg?.instantClaimMode);
-  const certificateReady = Boolean(form && instantClaim && hasUploadedCertificateTemplate(cfg, form.id));
+  const certificateFormMode = resolveCertificateFormMode(form);
+  const eligibilityMode = resolveCertificateEligibilityMode(form);
+  const isRegisteredQrMode = certificateFormMode === 'registered_qr';
+  const isWalkInCertificateMode = certificateFormMode === 'walkin_form';
+  const instantClaim = isRegisteredQrMode || isWalkInCertificateMode || Boolean(cfg?.instantClaimMode);
+  const hasTemplate = Boolean(form && hasUploadedCertificateTemplate(cfg, form.id));
+  const certificateReady = Boolean(instantClaim && hasTemplate);
   const verificationMode = resolveClaimVerificationMode(form);
   const requireAccessPin = Boolean(
-    instantClaim &&
+    isWalkInCertificateMode &&
       verificationMode === 'pin' &&
       normalizeSeminarPin(cfg?.accessPin).length >= 3
   );
   const rosterHashes = Array.isArray(cfg?.rosterAllowedHashes) ? cfg!.rosterAllowedHashes : [];
-  const requireRosterMatch = Boolean(instantClaim && verificationMode === 'roster');
+  const requireRosterMatch = Boolean(isWalkInCertificateMode && verificationMode === 'roster');
 
   return {
+    certificateFormMode,
+    eligibilityMode,
     instantClaim,
+    isRegisteredQrMode,
+    isWalkInCertificateMode,
     certificateReady,
     verificationMode,
     autoDownloadPdf: certificateReady && cfg?.autoDownloadPdf !== false,
     autoDownloadPng: certificateReady && cfg?.autoDownloadPng !== false,
+    enableZipDownload: cfg?.enableZipDownload !== false,
+    autoDownloadOnPersonalQr: cfg?.autoDownloadOnPersonalQr !== false,
     autoEmailCertificate: certificateReady && cfg?.autoSendOnSubmit !== false,
+    autoEmailOnPresent: Boolean(cfg?.autoEmailOnPresent),
+    autoEmailOnVerified: Boolean(cfg?.autoEmailOnVerified),
+    autoRetryFailedEmails: cfg?.autoRetryFailedEmails !== false,
     emailAttachmentFormat: cfg?.emailAttachmentFormat === 'both' ? 'both' : 'pdf',
-    suppressVerificationBadge: certificateReady,
+    // Strictly never auto-download Verification Entry Pass on Type 1 or Type 2 Certificate Forms
+    suppressVerificationBadge: instantClaim,
     requireAccessPin,
     requireRosterMatch,
     rosterCount: cfg?.rosterAllowedCount ?? rosterHashes.length,
@@ -516,6 +582,13 @@ export function createSeminarCertificateFormTemplate(
   const certConfig: CertificateConfig = {
     enabled: true,
     autoSendOnSubmit: true,
+    certificateFormMode: 'walkin_form',
+    eligibilityMode: 'all',
+    autoDownloadOnPersonalQr: true,
+    enableZipDownload: true,
+    autoEmailOnPresent: false,
+    autoEmailOnVerified: false,
+    autoRetryFailedEmails: true,
     instantClaimMode: true,
     claimVerificationMode: 'open',
     autoDownloadPdf: true,
@@ -540,8 +613,8 @@ export function createSeminarCertificateFormTemplate(
 
   return {
     id: formId,
-    title: 'Seminar Certificate Claim',
-    description: `Scan and submit your details below to receive your official seminar certificate from ${deptName} automatically in PDF, PNG, and via email.`,
+    title: 'Walk-In Certificate Claim Form',
+    description: `Enter your details below to automatically download your official certificate from ${deptName} in PDF & PNG and receive a copy by email.`,
     category: 'Seminar',
     status: 'Active',
     deadline: todayStr,
@@ -550,7 +623,7 @@ export function createSeminarCertificateFormTemplate(
     maxResponses: null,
     preventDuplicates: true,
     closedMessage:
-      'The seminar certificate claim window has closed. Certificates can no longer be generated or emailed for this session.',
+      'The certificate claim window has closed. Certificates can no longer be generated or emailed for this session.',
     createdAt: new Date(nowMs).toISOString(),
     fields: [
       {
@@ -580,6 +653,96 @@ export function createSeminarCertificateFormTemplate(
         type: 'email',
         required: true,
         placeholder: 'your.name@university.edu',
+      },
+    ],
+    announcements: { formal: '', friendly: '', urgent: '' },
+    certificateConfig: certConfig,
+  };
+}
+
+/**
+ * Builds a ready-to-launch Type 1 (Registered Student QR Certificate) portal form.
+ * Students who already applied in a registration form simply scan their personal QR pass
+ * or the Hall QR code (entering only Reg No / Email / Pass ID) to download their certificate directly.
+ */
+export function createRegisteredQrCertificateFormTemplate(
+  settings: Pick<DeptSettings, 'departmentName' | 'universityName'>,
+  sourceForm?: DeptForm | null,
+  nowMs: number = Date.now()
+): DeptForm {
+  const formId = `form-regcert-${nowMs}`;
+  const deptName = settings.departmentName?.trim() || 'Department';
+  const uniName = settings.universityName?.trim() || 'University';
+  const todayStr = new Date(nowMs).toISOString().slice(0, 10);
+  const titleBase = sourceForm?.title
+    ? `${sourceForm.title} — Certificate Download`
+    : 'Registered Student QR Certificate Portal';
+
+  const certConfig: CertificateConfig = {
+    enabled: true,
+    autoSendOnSubmit: true,
+    certificateFormMode: 'registered_qr',
+    eligibilityMode: 'all',
+    registeredSourceFormId: sourceForm?.id || undefined,
+    autoDownloadOnPersonalQr: true,
+    enableZipDownload: true,
+    autoEmailOnPresent: true,
+    autoEmailOnVerified: false,
+    autoRetryFailedEmails: true,
+    instantClaimMode: true,
+    claimVerificationMode: 'open',
+    autoDownloadPdf: true,
+    autoDownloadPng: true,
+    emailAttachmentFormat: 'pdf',
+    requireAccessPin: false,
+    accessPin: '',
+    rosterAllowedHashes: [],
+    rosterAllowedCount: 0,
+    showCountdownOnPublicForm: true,
+    ownerFormId: formId,
+    templateDataUrl: '',
+    autoMatchTextColor: true,
+    detectedPrimaryTextColor: DEFAULT_CERT_PRIMARY_TEXT_COLOR,
+    nameFieldId: 'fullName',
+    regFieldId: 'regNo',
+    emailFieldId: 'email',
+    emailSubject: 'Your Official Certificate — {{Event Title}}',
+    emailBody: `Dear {{Participant Name}},\n\nYour official certificate (ID: {{Certificate ID}}) for {{Event Title}} hosted by ${deptName}, ${uniName} is attached.\n\nWarm regards,\n${deptName}`,
+    fields: createDefaultCertificateFields(DEFAULT_CERT_PRIMARY_TEXT_COLOR),
+  };
+
+  return {
+    id: formId,
+    title: titleBase,
+    description: sourceForm
+      ? `Already registered for "${sourceForm.title}"? Scan the QR code or enter your Registration No / Email to download your certificate immediately.`
+      : `For already-registered students of ${deptName}. Scan the QR code and enter your Registration No or Email to download your official certificate in PDF & PNG.`,
+    category: sourceForm?.category || 'Seminar',
+    status: 'Active',
+    deadline: todayStr,
+    venue: sourceForm?.venue || `${deptName} Hall`,
+    maxResponses: null,
+    preventDuplicates: true,
+    closedMessage: 'Certificate downloads for this event are currently closed.',
+    createdAt: new Date(nowMs).toISOString(),
+    fields: [
+      {
+        id: 'fullName',
+        label: 'Full Name',
+        type: 'text',
+        required: true,
+      },
+      {
+        id: 'regNo',
+        label: 'Registration / Roll No',
+        type: 'text',
+        required: true,
+      },
+      {
+        id: 'email',
+        label: 'Email Address',
+        type: 'email',
+        required: true,
       },
     ],
     announcements: { formal: '', friendly: '', urgent: '' },

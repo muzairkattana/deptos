@@ -2174,6 +2174,41 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return res.json({ ok: true, results });
   });
 
+  // Privacy-safe form-scoped Type 1 Registered Student Certificate lookup (Hall QR scan)
+  app.get('/api/public-forms/:formId/certificate-lookup', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const orgId = typeof req.query.orgId === 'string' ? req.query.orgId.trim() : undefined;
+    if (!q || q.length < 3 || q.length > 160) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Enter your exact Registration Number, University Email, or Verification Pass ID.',
+      });
+    }
+    const clientIp =
+      String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+        .split(',')[0]
+        .trim() || 'unknown';
+    const now = Date.now();
+    const bucket = studentLookupHits.get(clientIp);
+    if (bucket && now < bucket.resetAt) {
+      if (bucket.count >= 60) {
+        return res.status(429).json({
+          ok: false,
+          error: 'Too many certificate lookups from this device. Please wait a minute and try again.',
+        });
+      }
+      bucket.count += 1;
+    } else {
+      studentLookupHits.set(clientIp, { count: 1, resetAt: now + 60_000 });
+    }
+
+    const result = sharedFormStore.lookupRegisteredCertificateClaim(req.params.formId, q, orgId);
+    if (!result.ok) {
+      return res.status(result.status).json({ ok: false, error: result.error });
+    }
+    return res.json(result);
+  });
+
   app.post('/api/student-portal/sync-index', (req, res) => {
     const requestedWith = String(req.headers['x-requested-with'] || '');
     if (requestedWith !== 'DeptOS-Admin') {

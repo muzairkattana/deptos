@@ -14,7 +14,14 @@ import type {
 } from '../types';
 import { buildVerificationUrl, extractRecordEmail, getRecordVerificationCode } from './deptLogic';
 import { contrastRatio, relativeLuminance, rgbToHex } from './brandingEngine';
-import { saveOrShareBlob, saveOrShareDataUrl } from './mobileFileShare';
+import {
+  dataUrlToBlob,
+  downloadBlobDirectly,
+  downloadDataUrlDirectly,
+  isMobileTouchEnvironment,
+  saveOrShareBlob,
+  saveOrShareDataUrl,
+} from './mobileFileShare';
 import {
   isCertificateOwnedByForm,
   markCertificateRemovedForForm,
@@ -2039,6 +2046,87 @@ export async function downloadCertificatePdf(input: RenderCertificateInput): Pro
   const blob = bundle.pdfDoc.output('blob');
   await saveOrShareBlob(blob, fileName, 'Official Certificate (PDF)');
   return fileName;
+}
+
+/**
+ * Packages a single participant's rendered Certificate PDF + PNG into one portable ZIP archive.
+ * Ideal for mobile browsers (iOS Safari / Android Chrome) that restrict rapid sequential downloads.
+ */
+export async function buildCertificateZipBlob(
+  bundle: RenderedCertificateBundle
+): Promise<Blob> {
+  const zip = new JSZip();
+  const pdfArrayBuffer = bundle.pdfDoc.output('arraybuffer');
+  const pngBlob = dataUrlToBlob(bundle.pngDataUrl);
+  const pngArrayBuffer = await pngBlob.arrayBuffer();
+  zip.file(`${bundle.fileNameBase}.pdf`, pdfArrayBuffer, { binary: true });
+  zip.file(`${bundle.fileNameBase}.png`, pngArrayBuffer, { binary: true });
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
+}
+
+export async function downloadCertificateZipBundle(
+  bundle: RenderedCertificateBundle,
+  formTitle?: string
+): Promise<string> {
+  const zipBlob = await buildCertificateZipBlob(bundle);
+  const fileName = `${bundle.fileNameBase}_pdf_and_png.zip`;
+  await saveOrShareBlob(
+    zipBlob,
+    fileName,
+    formTitle ? `${formTitle} — Certificate (PDF + PNG)` : 'Official Certificate (PDF + PNG)'
+  );
+  return fileName;
+}
+
+export interface CertificateAutoDownloadResult {
+  mode: 'desktop' | 'mobile_single' | 'none';
+  downloadedPdf: boolean;
+  downloadedPng: boolean;
+}
+
+/**
+ * Mobile-safe certificate auto-download dispatcher.
+ * - Desktop: triggers direct <a download> for PDF, then 480ms later direct <a download> for PNG
+ *   (avoids OS share sheets and never collides).
+ * - Mobile touch devices: triggers one clean direct download (PDF preferred, else PNG) so iOS/Android
+ *   never throws InvalidStateError/NotAllowedError from dual navigator.share() calls, while the UI
+ *   surfaces immediate 1-tap PDF, PNG, and Both (ZIP) buttons.
+ */
+export async function deliverCertificateAutoDownloads(
+  bundle: RenderedCertificateBundle,
+  options: { autoPdf?: boolean; autoPng?: boolean }
+): Promise<CertificateAutoDownloadResult> {
+  const wantPdf = options.autoPdf !== false;
+  const wantPng = options.autoPng !== false;
+
+  if (!wantPdf && !wantPng) {
+    return { mode: 'none', downloadedPdf: false, downloadedPng: false };
+  }
+
+  if (isMobileTouchEnvironment()) {
+    if (wantPdf) {
+      downloadBlobDirectly(bundle.pdfDoc.output('blob'), `${bundle.fileNameBase}.pdf`);
+      return { mode: 'mobile_single', downloadedPdf: true, downloadedPng: false };
+    }
+    downloadDataUrlDirectly(bundle.pngDataUrl, `${bundle.fileNameBase}.png`);
+    return { mode: 'mobile_single', downloadedPdf: false, downloadedPng: true };
+  }
+
+  let downloadedPdf = false;
+  let downloadedPng = false;
+  if (wantPdf) {
+    downloadBlobDirectly(bundle.pdfDoc.output('blob'), `${bundle.fileNameBase}.pdf`);
+    downloadedPdf = true;
+  }
+  if (wantPng) {
+    if (wantPdf) {
+      await new Promise((resolve) => setTimeout(resolve, 480));
+    }
+    downloadDataUrlDirectly(bundle.pngDataUrl, `${bundle.fileNameBase}.png`);
+    downloadedPng = true;
+  }
+
+  return { mode: 'desktop', downloadedPdf, downloadedPng };
 }
 
 export interface BulkCertificateExportInput {

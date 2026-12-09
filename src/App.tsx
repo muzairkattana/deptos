@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileArchive,
   FilePlus2,
   FileText,
   Fingerprint,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import type {
   AppStateBackup,
+  CertificateRetryJob,
   DepartmentPortalAccount,
   DepartmentPortalSession,
   DeptContact,
@@ -146,6 +148,7 @@ import {
 import {
   buildContactFromRecord,
   extractParticipantName,
+  extractRecordEmail,
   getRecordVerificationCode,
   normalizePhoneForWhatsApp,
   parseBackupJson,
@@ -176,8 +179,10 @@ import {
 } from './utils/formQuotas';
 import {
   createDefaultCertificateConfig,
+  deliverCertificateAutoDownloads,
   downloadCertificatePdf,
   downloadCertificatePng,
+  downloadCertificateZipBundle,
   generateCertificateBundle,
   hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
@@ -188,11 +193,25 @@ import {
   isInstantCertificateClaimForm,
   normalizeSeminarPin,
   readDeviceClaimReceipt,
+  resolveCertificateFormMode,
   resolveInstantClaimBehavior,
   saveDeviceClaimReceipt,
   validateSeminarAccessPin,
   validateSeminarRosterMatch,
 } from './utils/seminarCertificateClaim';
+import {
+  getDueRetryJobs,
+  loadCertificateRetryQueue,
+  removeCertificateRetryJob,
+  saveCertificateRetryQueue,
+  shouldAutoDispatchOnRecordTransition,
+  upsertCertificateRetryJob,
+} from './utils/certificateAutomationEngine';
+import {
+  PersonalQrCertificatePanel,
+  RegisteredQrHallLookupView,
+} from './components/RegisteredQrCertificateClaimView';
+import { CertificateRetryQueueBar } from './components/CertificateRetryQueueBar';
 import {
   bindCertificateConfigToForm,
   isCertificateOwnedByForm,
@@ -651,7 +670,7 @@ export default function App() {
   } | null>(null);
   const [publicBadgePreviewUrl, setPublicBadgePreviewUrl] = useState<string | null>(null);
   const [publicBadgeDownloading, setPublicBadgeDownloading] = useState<'png' | 'pdf' | null>(null);
-  const [publicCertDownloading, setPublicCertDownloading] = useState<'pdf' | 'png' | null>(null);
+  const [publicCertDownloading, setPublicCertDownloading] = useState<'pdf' | 'png' | 'zip' | null>(null);
   const [publicSeminarPin, setPublicSeminarPin] = useState('');
   const [publicSeminarPinError, setPublicSeminarPinError] = useState('');
   const [publicSubmitStage, setPublicSubmitStage] = useState('');
@@ -659,6 +678,30 @@ export default function App() {
   const publicCertBundleRef = useRef<RenderedCertificateBundle | null>(null);
   const [publicNowMs, setPublicNowMs] = useState<number>(() => Date.now());
   const [publicCertEmailRetrying, setPublicCertEmailRetrying] = useState(false);
+
+  // Persistent Certificate Email Auto-Retry Queue & Event-Driven Dispatch State
+  const [certRetryJobs, setCertRetryJobs] = useState<CertificateRetryJob[]>([]);
+  const [certRetryingIds, setCertRetryingIds] = useState<Set<string>>(() => new Set());
+  const [certRetryingAll, setCertRetryingAll] = useState(false);
+  const inFlightCertDispatchRef = useRef<Set<string>>(new Set());
+  const certRetryJobsRef = useRef<CertificateRetryJob[]>(certRetryJobs);
+  certRetryJobsRef.current = certRetryJobs;
+
+  const retryQueueWorkspaceId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
+  useEffect(() => {
+    setCertRetryJobs(loadCertificateRetryQueue(retryQueueWorkspaceId));
+  }, [retryQueueWorkspaceId]);
+
+  const updateCertRetryJobs = useCallback(
+    (updater: (prev: CertificateRetryJob[]) => CertificateRetryJob[]) => {
+      setCertRetryJobs((prev) => {
+        const next = updater(prev);
+        saveCertificateRetryQueue(activeWorkspaceIdRef.current, next);
+        return next;
+      });
+    },
+    []
+  );
 
   // Live 1-second countdown ticker on public participant forms that have a scheduled closeAt deadline
   useEffect(() => {
@@ -1046,6 +1089,23 @@ export default function App() {
             );
             if (localHit) {
               resolved = { ...localHit, fromServer: false };
+            }
+          }
+          // Enrich server/cloud resolved public forms with any local workspace records (supports same-device / imported-sheet Type 1 Registered QR lookups)
+          if (resolved && resolved.workspaceData.records.length === 0) {
+            try {
+              const localWs = await OrgDB.getWorkspaceData(resolved.workspaceData.workspaceId);
+              if (localWs && localWs.records.length > 0) {
+                resolved = {
+                  ...resolved,
+                  workspaceData: {
+                    ...resolved.workspaceData,
+                    records: localWs.records,
+                  },
+                };
+              }
+            } catch {
+              // Non-blocking: server API and Firestore lookup remain active
             }
           }
           if (active) setPublicResolved(resolved);
@@ -5127,12 +5187,253 @@ export default function App() {
     return newRec;
   };
 
+  const dispatchCertificateAutomated = useCallback(
+    async (
+      targetForm: DeptForm,
+      record: FormRecord,
+      triggerSource: CertificateRetryJob['triggerSource'],
+      options?: { silentToast?: boolean; jobId?: string }
+    ): Promise<'sent' | 'queued' | 'failed' | 'skipped'> => {
+      if (record.certificateStatus === 'Sent') return 'skipped';
+      if (!hasUploadedCertificateTemplate(targetForm.certificateConfig, targetForm.id)) {
+        return 'skipped';
+      }
+      const recipientEmail = (
+        (targetForm.certificateConfig?.emailFieldId
+          ? record.data[targetForm.certificateConfig.emailFieldId]
+          : '') || extractRecordEmail(record)
+      ).trim();
+      if (!recipientEmail || !recipientEmail.includes('@')) {
+        return 'skipped';
+      }
+
+      const dispatchKey = `${targetForm.id}:${record.id}`;
+      if (inFlightCertDispatchRef.current.has(dispatchKey)) return 'skipped';
+      inFlightCertDispatchRef.current.add(dispatchKey);
+
+      const jobKey = options?.jobId || `retry-${targetForm.id}-${record.id}`;
+      setCertRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.add(jobKey);
+        return next;
+      });
+
+      const participantName = extractParticipantName(record, targetForm) || 'Participant';
+
+      try {
+        const res = await dispatchParticipantCertificate({
+          form: targetForm,
+          record,
+          settings: settingsRef.current,
+          origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+        });
+
+        const patchRecord = (patch: Partial<FormRecord>) => {
+          const latest = recordsRef.current.find((r) => r.id === record.id) || record;
+          const updatedRec: FormRecord = { ...latest, ...patch, syncState: 'Synced' };
+          lastLocalRecordEditRef.current.set(updatedRec.id, Date.now());
+          setRecords((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
+          if (isFirestoreConfigured && firebaseUser) {
+            saveAdminSubmissionToFirestore(updatedRec, firebaseUser.uid, {
+              formTitle: targetForm.title,
+              departmentName: settingsRef.current.departmentName,
+              universityName: settingsRef.current.universityName,
+            }).catch(reportFirestoreWriteError);
+          }
+        };
+
+        if (res.status === 'Sent') {
+          patchRecord({
+            certificateStatus: 'Sent',
+            certificateId: res.certificateId,
+            certificateSentAt: new Date().toISOString(),
+            certificateError: undefined,
+          });
+          updateCertRetryJobs((prev) => removeCertificateRetryJob(prev, targetForm.id, record.id));
+          if (!options?.silentToast) {
+            showToast(
+              `Certificate (${res.certificateId}) auto-emailed to ${participantName} (${res.recipientEmail}).`,
+              'success'
+            );
+          }
+          return 'sent';
+        }
+
+        const autoRetryEnabled = targetForm.certificateConfig?.autoRetryFailedEmails !== false;
+        if (autoRetryEnabled) {
+          patchRecord({
+            certificateStatus: 'Queued',
+            certificateId: res.certificateId || record.certificateId,
+            certificateError: res.error || 'Email service temporarily unavailable',
+          });
+          updateCertRetryJobs((prev) =>
+            upsertCertificateRetryJob(prev, {
+              workspaceId: activeWorkspaceIdRef.current,
+              formId: targetForm.id,
+              formTitle: targetForm.title,
+              recordId: record.id,
+              participantName,
+              recipientEmail: res.recipientEmail || recipientEmail,
+              triggerSource,
+              error: res.error || 'Email service temporarily unavailable',
+            })
+          );
+          if (!options?.silentToast) {
+            showToast(
+              `Certificate email for ${participantName} queued for automatic retry.`,
+              'warning'
+            );
+          }
+          return 'queued';
+        }
+
+        patchRecord({
+          certificateStatus: 'Failed',
+          certificateError: res.error || 'Email delivery failed',
+        });
+        return 'failed';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to send certificate email.';
+        updateCertRetryJobs((prev) =>
+          upsertCertificateRetryJob(prev, {
+            workspaceId: activeWorkspaceIdRef.current,
+            formId: targetForm.id,
+            formTitle: targetForm.title,
+            recordId: record.id,
+            participantName,
+            recipientEmail,
+            triggerSource,
+            error: msg,
+          })
+        );
+        return 'queued';
+      } finally {
+        inFlightCertDispatchRef.current.delete(dispatchKey);
+        setCertRetryingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(jobKey);
+          return next;
+        });
+      }
+    },
+    [firebaseUser, reportFirestoreWriteError, showToast, updateCertRetryJobs]
+  );
+
+  const handleRetryCertJob = useCallback(
+    async (jobId: string) => {
+      const job = certRetryJobsRef.current.find((j) => j.id === jobId);
+      if (!job) return;
+      const targetForm = formsRef.current.find((f) => f.id === job.formId);
+      const targetRecord = recordsRef.current.find((r) => r.id === job.recordId);
+      if (!targetForm || !targetRecord) {
+        updateCertRetryJobs((prev) => prev.filter((j) => j.id !== jobId));
+        return;
+      }
+      await dispatchCertificateAutomated(targetForm, targetRecord, job.triggerSource, {
+        jobId: job.id,
+      });
+    },
+    [dispatchCertificateAutomated, updateCertRetryJobs]
+  );
+
+  const handleRetryAllCertJobs = useCallback(async () => {
+    const snapshot = [...certRetryJobsRef.current];
+    if (snapshot.length === 0) return;
+    setCertRetryingAll(true);
+    let sentCount = 0;
+    try {
+      for (const job of snapshot) {
+        const targetForm = formsRef.current.find((f) => f.id === job.formId);
+        const targetRecord = recordsRef.current.find((r) => r.id === job.recordId);
+        if (!targetForm || !targetRecord) {
+          updateCertRetryJobs((prev) => prev.filter((j) => j.id !== job.id));
+          continue;
+        }
+        const outcome = await dispatchCertificateAutomated(
+          targetForm,
+          targetRecord,
+          job.triggerSource,
+          { silentToast: true, jobId: job.id }
+        );
+        if (outcome === 'sent') sentCount += 1;
+      }
+      if (sentCount > 0) {
+        showToast(
+          `Retried queue: ${sentCount} certificate email${sentCount === 1 ? '' : 's'} delivered.`,
+          'success'
+        );
+      } else {
+        showToast(
+          'Retry attempted — email service is still unavailable. Items remain queued.',
+          'warning'
+        );
+      }
+    } finally {
+      setCertRetryingAll(false);
+    }
+  }, [dispatchCertificateAutomated, showToast, updateCertRetryJobs]);
+
+  const handleDismissCertJob = useCallback(
+    (jobId: string) => {
+      updateCertRetryJobs((prev) => prev.filter((j) => j.id !== jobId));
+    },
+    [updateCertRetryJobs]
+  );
+
+  const handleClearCertRetryQueue = useCallback(() => {
+    updateCertRetryJobs(() => []);
+    showToast('Cleared certificate retry queue.', 'info');
+  }, [showToast, updateCertRetryJobs]);
+
+  // Background Auto-Retry Worker (20s poll + instant online reconnect flush)
+  useEffect(() => {
+    if (!session || publicParams || verifyParams || queryParams || studentPortalOpen) return;
+    const processDueQueue = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const due = getDueRetryJobs(certRetryJobsRef.current);
+      if (due.length === 0) return;
+      for (const job of due.slice(0, 5)) {
+        const targetForm = formsRef.current.find((f) => f.id === job.formId);
+        const targetRecord = recordsRef.current.find((r) => r.id === job.recordId);
+        if (!targetForm || !targetRecord || targetRecord.certificateStatus === 'Sent') {
+          updateCertRetryJobs((prev) => prev.filter((j) => j.id !== job.id));
+          continue;
+        }
+        await dispatchCertificateAutomated(targetForm, targetRecord, job.triggerSource, {
+          silentToast: true,
+          jobId: job.id,
+        });
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void processDueQueue();
+    }, 20_000);
+    const onOnline = () => {
+      void processDueQueue();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [
+    dispatchCertificateAutomated,
+    publicParams,
+    queryParams,
+    session,
+    studentPortalOpen,
+    updateCertRetryJobs,
+    verifyParams,
+  ]);
+
   const handleUpdateRecord = (updated: FormRecord) => {
+    const prevRec = recordsRef.current.find((r) => r.id === updated.id);
     lastLocalRecordEditRef.current.set(updated.id, Date.now());
     const syncedRec: FormRecord = { ...updated, syncState: 'Synced' };
     setRecords((prev) => prev.map((r) => (r.id === syncedRec.id ? syncedRec : r)));
+    const targetForm = formsRef.current.find((f) => f.id === syncedRec.formId);
     if (isFirestoreConfigured && firebaseUser) {
-      const targetForm = formsRef.current.find((f) => f.id === syncedRec.formId);
       saveAdminSubmissionToFirestore(syncedRec, firebaseUser.uid, {
         formTitle: targetForm?.title,
         departmentName: settings.departmentName,
@@ -5149,10 +5450,17 @@ export default function App() {
         }).catch(() => {});
       }
     }
+    if (targetForm) {
+      const trigger = shouldAutoDispatchOnRecordTransition(prevRec, syncedRec, targetForm);
+      if (trigger.shouldDispatch && trigger.triggerSource) {
+        void dispatchCertificateAutomated(targetForm, syncedRec, trigger.triggerSource);
+      }
+    }
   };
 
   const handleBulkUpdateRecords = (updatedList: FormRecord[]) => {
     if (updatedList.length === 0) return;
+    const prevById = new Map(recordsRef.current.map((r) => [r.id, r]));
     const nowTs = Date.now();
     const updatedMap = new Map<string, FormRecord>();
     for (const item of updatedList) {
@@ -5177,6 +5485,21 @@ export default function App() {
         portalLabel: settingsRef.current.departmentName || settingsRef.current.universityName,
         ownerId: firebaseUser.uid,
       }).catch(() => {});
+    }
+    // Event-driven Auto-Email trigger for bulk Present / Verified transitions
+    for (const syncedRec of updatedMap.values()) {
+      const targetForm = formsRef.current.find((f) => f.id === syncedRec.formId);
+      if (!targetForm) continue;
+      const trigger = shouldAutoDispatchOnRecordTransition(
+        prevById.get(syncedRec.id),
+        syncedRec,
+        targetForm
+      );
+      if (trigger.shouldDispatch && trigger.triggerSource) {
+        void dispatchCertificateAutomated(targetForm, syncedRec, trigger.triggerSource, {
+          silentToast: updatedList.length > 2,
+        });
+      }
     }
   };
 
@@ -6207,11 +6530,15 @@ export default function App() {
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="relative w-12 h-12 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1 flex items-center justify-center shrink-0">
-                    <img
-                      src={verifySettings.universityLogoDataUrl || verifySettings.logoDataUrl}
-                      alt={`${verifySettings.universityName} logo`}
-                      className="w-full h-full object-contain"
-                    />
+                    {(verifySettings.universityLogoDataUrl || verifySettings.logoDataUrl) ? (
+                      <img
+                        src={verifySettings.universityLogoDataUrl || verifySettings.logoDataUrl}
+                        alt={`${verifySettings.universityName} logo`}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <ShieldCheck className="w-6 h-6 text-[var(--brand-primary)]" />
+                    )}
                     {verifySettings.logoDataUrl &&
                       verifySettings.universityLogoDataUrl &&
                       verifySettings.logoDataUrl !== verifySettings.universityLogoDataUrl && (
@@ -6234,99 +6561,132 @@ export default function App() {
               </div>
 
               {matchedRecord && matchedForm && codeValid ? (
-                <div className="space-y-4">
-                  <div className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-4 flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-[var(--brand-primary)] text-white flex items-center justify-center shrink-0">
-                      <ShieldCheck className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900">
-                        Official Entry Verified ({matchedRecord.status})
-                      </p>
-                      <p className="text-xs font-mono-tabular text-[var(--brand-text-on-soft)] truncate">
-                        {expectedCode}
-                      </p>
-                    </div>
-                  </div>
+                (() => {
+                  const verifyCertMode = resolveCertificateFormMode(matchedForm);
+                  const isDedicatedCertForm = verifyCertMode !== 'standard';
+                  const hasCertTemplate = hasUploadedCertificateTemplate(
+                    matchedForm.certificateConfig,
+                    matchedForm.id
+                  );
+                  const showCertificateClaimPanel =
+                    isDedicatedCertForm ||
+                    (Boolean(matchedForm.certificateConfig?.enabled) && hasCertTemplate);
+                  const autoDownloadCertOnScan =
+                    verifyCertMode === 'registered_qr' ||
+                    (showCertificateClaimPanel &&
+                      matchedForm.certificateConfig?.autoDownloadOnPersonalQr !== false);
+                  const verifyQueryUrl = `/?query=${encodeURIComponent(matchedForm.id)}${verifyParams.orgId ? `&org=${encodeURIComponent(verifyParams.orgId)}` : ''}`;
 
-                  <div>
-                    <p className="text-xs font-semibold text-slate-500">Event / Form</p>
-                    <p className="text-base font-bold text-slate-900">{matchedForm.title}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {matchedForm.venue}
-                      {matchedForm.deadline ? ` · ${matchedForm.deadline}` : ''}
-                    </p>
-                  </div>
-
-                  {matchedRecord.certificateId && (
-                    <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                        <Award className="w-4 h-4 text-[var(--brand-primary)]" />
-                        Certificate ID
-                      </span>
-                      <span className="font-mono-tabular font-bold text-slate-900">
-                        {matchedRecord.certificateId}
-                      </span>
-                    </div>
-                  )}
-
-                  {matchedRecord.attachments && matchedRecord.attachments.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {matchedRecord.attachments.map((att) => (
-                        <img
-                          key={att.id}
-                          src={att.dataUrl}
-                          alt={att.name}
-                          className="w-20 h-20 rounded-2xl object-cover border border-slate-200"
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {matchedForm.fields.map((f) => (
-                      <div key={f.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
-                        <dt className="text-[11px] text-slate-500">{f.label}</dt>
-                        <dd className="text-xs font-semibold text-slate-900 mt-0.5">
-                          {matchedRecord.data[f.id] || '—'}
-                        </dd>
+                  return (
+                    <div className="space-y-4">
+                      <div className="rounded-2xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] p-4 flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-[var(--brand-primary)] text-white flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900">
+                            Official Entry Verified ({matchedRecord.status})
+                          </p>
+                          <p className="text-xs font-mono-tabular text-[var(--brand-text-on-soft)] truncate">
+                            {expectedCode}
+                          </p>
+                        </div>
                       </div>
-                    ))}
-                  </dl>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void downloadEntryVerificationPng(
-                          matchedForm,
-                          matchedRecord,
-                          verifySettings,
-                          window.location.origin
-                        )
-                      }
-                      className="w-full min-h-[46px] rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Download className="w-4 h-4" />
-                      Download Badge (PNG)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void downloadEntryVerificationPdf(
-                          matchedForm,
-                          matchedRecord,
-                          verifySettings,
-                          window.location.origin
-                        )
-                      }
-                      className="w-full min-h-[46px] rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Download className="w-4 h-4" />
-                      Download Pass (PDF)
-                    </button>
-                  </div>
-                </div>
+                      <div>
+                        <p className="text-xs font-semibold text-slate-500">Event / Form</p>
+                        <p className="text-base font-bold text-slate-900">{matchedForm.title}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {matchedForm.venue}
+                          {matchedForm.deadline ? ` · ${matchedForm.deadline}` : ''}
+                        </p>
+                      </div>
+
+                      {/* Direct Type 1 Personal QR Certificate Delivery (PDF, PNG, ZIP & Email) */}
+                      {showCertificateClaimPanel && (
+                        <PersonalQrCertificatePanel
+                          form={matchedForm}
+                          record={matchedRecord}
+                          settings={verifySettings}
+                          autoDownload={autoDownloadCertOnScan}
+                          queryUrl={verifyQueryUrl}
+                        />
+                      )}
+
+                      {matchedRecord.certificateId && !showCertificateClaimPanel && (
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                            <Award className="w-4 h-4 text-[var(--brand-primary)]" />
+                            Certificate ID
+                          </span>
+                          <span className="font-mono-tabular font-bold text-slate-900">
+                            {matchedRecord.certificateId}
+                          </span>
+                        </div>
+                      )}
+
+                      {matchedRecord.attachments && matchedRecord.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {matchedRecord.attachments.map((att) => (
+                            <img
+                              key={att.id}
+                              src={att.dataUrl}
+                              alt={att.name}
+                              className="w-20 h-20 rounded-2xl object-cover border border-slate-200"
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {matchedForm.fields.map((f) => (
+                          <div key={f.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
+                            <dt className="text-[11px] text-slate-500">{f.label}</dt>
+                            <dd className="text-xs font-semibold text-slate-900 mt-0.5">
+                              {matchedRecord.data[f.id] || '—'}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+
+                      {/* Entry Pass Download Buttons — NEVER rendered on dedicated Certificate Forms */}
+                      {!isDedicatedCertForm && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadEntryVerificationPng(
+                                matchedForm,
+                                matchedRecord,
+                                verifySettings,
+                                window.location.origin
+                              )
+                            }
+                            className="w-full min-h-[46px] rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                          >
+                            <Download className="w-4 h-4" />
+                            Download Badge (PNG)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadEntryVerificationPdf(
+                                matchedForm,
+                                matchedRecord,
+                                verifySettings,
+                                window.location.origin
+                              )
+                            }
+                            className="w-full min-h-[46px] rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                          >
+                            <Download className="w-4 h-4" />
+                            Download Pass (PDF)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()
               ) : (
                 <div className="rounded-2xl bg-red-50 border border-red-200 p-5 text-center space-y-2">
                   <p className="text-sm font-bold text-red-800">Verification Entry Not Found</p>
@@ -6740,33 +7100,18 @@ export default function App() {
             publicCertBundleRef.current = renderedCertBundle;
             setPublicCertPreviewUrl(renderedCertBundle.pngDataUrl);
 
-            // Auto-download Seminar Certificate ONLY (PDF first, then PNG staggered by 650ms) — NO Verification Badge download
+            // Auto-download Certificate ONLY (mobile-safe PDF & PNG) — ZERO Entry Pass download
             const bundleForDownload = renderedCertBundle;
             const autoPdf = activeClaimBehavior.autoDownloadPdf;
             const autoPng = activeClaimBehavior.autoDownloadPng;
             void (async () => {
-              if (autoPdf) {
-                try {
-                  const pdfBlob = bundleForDownload.pdfDoc.output('blob');
-                  await saveOrShareBlob(
-                    pdfBlob,
-                    `${bundleForDownload.fileNameBase}.pdf`,
-                    `${latestFormForCheck.title} Seminar Certificate (PDF)`
-                  );
-                } catch {
-                  // Non-blocking: manual Download PDF button remains available on receipt
-                }
-              }
-              if (autoPng) {
-                window.setTimeout(() => {
-                  void saveOrShareDataUrl(
-                    bundleForDownload.pngDataUrl,
-                    `${bundleForDownload.fileNameBase}.png`,
-                    `${latestFormForCheck.title} Seminar Certificate (PNG)`
-                  ).catch(() => {
-                    // Non-blocking: manual Download PNG button remains available on receipt
-                  });
-                }, autoPdf ? 650 : 0);
+              try {
+                await deliverCertificateAutoDownloads(bundleForDownload, {
+                  autoPdf,
+                  autoPng,
+                });
+              } catch {
+                // Non-blocking: manual Download PDF / PNG / ZIP buttons remain available on receipt
               }
             })();
 
@@ -6913,7 +7258,7 @@ export default function App() {
           certificateId: createdRecord.certificateId || renderedCertBundle?.certificateId,
           recipientEmail: certRecipientEmail || undefined,
           certificateError: certErrorDetail,
-          instantCertificateClaim: activeClaimBehavior.certificateReady,
+          instantCertificateClaim: activeClaimBehavior.instantClaim,
         });
 
         // Save student's newly submitted pass to local offline cache using smart field extraction so custom field IDs never miss lookup
@@ -7031,11 +7376,15 @@ export default function App() {
             {/* Clean Institutional Header (Admin Suite button removed) */}
             <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-slate-100 flex items-center gap-3.5">
               <div className="relative w-12 h-12 rounded-2xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] p-1.5 flex items-center justify-center shrink-0">
-                <img
-                  src={publicSettings.universityLogoDataUrl || publicSettings.logoDataUrl}
-                  alt={`${publicSettings.universityName} logo`}
-                  className="w-full h-full object-contain"
-                />
+                {(publicSettings.universityLogoDataUrl || publicSettings.logoDataUrl) ? (
+                  <img
+                    src={publicSettings.universityLogoDataUrl || publicSettings.logoDataUrl}
+                    alt={`${publicSettings.universityName} logo`}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <ShieldCheck className="w-6 h-6 text-[var(--brand-primary)]" />
+                )}
                 {publicSettings.logoDataUrl &&
                   publicSettings.universityLogoDataUrl &&
                   publicSettings.logoDataUrl !== publicSettings.universityLogoDataUrl && (
@@ -7089,7 +7438,7 @@ export default function App() {
                         ))}
                       </p>
                     )}
-                    {availability?.canAccept && claimBehavior.instantClaim && !publicSubmitOutcome && (
+                    {availability?.canAccept && claimBehavior.isWalkInCertificateMode && !publicSubmitOutcome && (
                       <div
                         data-testid="public-seminar-claim-banner"
                         className={`mt-2 rounded-2xl border px-4 py-3 text-xs space-y-1.5 ${
@@ -7227,7 +7576,15 @@ export default function App() {
                     )}
                   </header>
 
-                  {publicSubmitOutcome ? (
+                  {resolveCertificateFormMode(publicForm) === 'registered_qr' ? (
+                    <RegisteredQrHallLookupView
+                      form={publicForm}
+                      settings={publicSettings}
+                      localRecords={publicWs?.records || []}
+                      orgId={publicParams?.orgId}
+                      queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
+                    />
+                  ) : publicSubmitOutcome ? (
                     publicSubmitOutcome.instantCertificateClaim ? (
                       <div
                         data-testid="public-submit-receipt"
@@ -7236,7 +7593,9 @@ export default function App() {
                         <div className="text-center space-y-1.5">
                           <CheckCircle2 className="w-11 h-11 text-emerald-600 mx-auto" />
                           <p className="text-lg font-bold text-slate-900">
-                            Seminar Certificate Issued
+                            {claimBehavior.certificateReady
+                              ? 'Official Certificate Issued'
+                              : 'Attendance Recorded · Certificate Pending'}
                           </p>
                           <p className="text-xs text-slate-700">
                             Issued by <strong>{publicSettings.departmentName}</strong> ·{' '}
@@ -7247,101 +7606,148 @@ export default function App() {
                             {publicSubmitOutcome.certificateId || publicSubmitOutcome.verificationCode}
                           </p>
                           <p className="text-[11.5px] font-medium text-emerald-700 pt-1">
-                            Your personalized seminar certificate (PDF &amp; PNG) has started downloading automatically.
+                            {claimBehavior.certificateReady
+                              ? 'Your personalized certificate (PDF & PNG) has started downloading automatically.'
+                              : 'Your organizer is uploading the final certificate artwork. Entry passes are disabled for certificate forms.'}
                           </p>
                         </div>
 
-                        {/* Live Rendered Seminar Certificate Preview */}
+                        {/* Live Rendered Certificate Preview */}
                         {publicCertPreviewUrl && (
                           <div className="rounded-2xl bg-white border border-slate-200 p-3">
                             <img
                               data-testid="public-certificate-preview-img"
                               src={publicCertPreviewUrl}
-                              alt={`Seminar certificate ${publicSubmitOutcome.certificateId || publicSubmitOutcome.verificationCode}`}
+                              alt={`Official certificate ${publicSubmitOutcome.certificateId || publicSubmitOutcome.verificationCode}`}
                               className="w-full rounded-xl border border-slate-100"
                             />
                           </div>
                         )}
 
-                        {/* Primary Re-Download Controls: Certificate PDF + PNG ONLY */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <button
-                            type="button"
-                            data-testid="public-redownload-cert-pdf"
-                            disabled={publicCertDownloading !== null}
-                            onClick={async () => {
-                              setPublicCertDownloading('pdf');
-                              try {
-                                const cachedBundle = publicCertBundleRef.current;
-                                if (cachedBundle) {
-                                  await saveOrShareBlob(
-                                    cachedBundle.pdfDoc.output('blob'),
-                                    `${cachedBundle.fileNameBase}.pdf`,
-                                    `${publicForm.title} Seminar Certificate (PDF)`
-                                  );
-                                } else {
-                                  const certCfg = normalizeCertificateConfig(
-                                    publicForm.certificateConfig ||
-                                      createDefaultCertificateConfig(publicForm, publicSettings)
-                                  );
-                                  await downloadCertificatePdf({
-                                    form: publicForm,
-                                    record: publicSubmitOutcome.record,
-                                    settings: publicSettings,
-                                    config: certCfg,
-                                    origin: window.location.origin,
-                                  });
-                                }
-                              } finally {
-                                setPublicCertDownloading(null);
-                              }
-                            }}
-                            className="min-h-[46px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                        {/* Primary Re-Download Controls: Certificate PDF + PNG + ZIP ONLY (Zero Entry Pass) */}
+                        {claimBehavior.certificateReady && (
+                          <div
+                            className={`grid grid-cols-1 ${
+                              publicForm.certificateConfig?.enableZipDownload !== false
+                                ? 'sm:grid-cols-3'
+                                : 'sm:grid-cols-2'
+                            } gap-2.5`}
                           >
-                            <Download className="w-4 h-4" />
-                            {publicCertDownloading === 'pdf'
-                              ? 'Preparing PDF…'
-                              : 'Download Certificate (PDF)'}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="public-redownload-cert-png"
-                            disabled={publicCertDownloading !== null}
-                            onClick={async () => {
-                              setPublicCertDownloading('png');
-                              try {
-                                const cachedBundle = publicCertBundleRef.current;
-                                if (cachedBundle) {
-                                  await saveOrShareDataUrl(
-                                    cachedBundle.pngDataUrl,
-                                    `${cachedBundle.fileNameBase}.png`,
-                                    `${publicForm.title} Seminar Certificate (PNG)`
-                                  );
-                                } else {
-                                  const certCfg = normalizeCertificateConfig(
-                                    publicForm.certificateConfig ||
-                                      createDefaultCertificateConfig(publicForm, publicSettings)
-                                  );
-                                  await downloadCertificatePng({
-                                    form: publicForm,
-                                    record: publicSubmitOutcome.record,
-                                    settings: publicSettings,
-                                    config: certCfg,
-                                    origin: window.location.origin,
-                                  });
+                            <button
+                              type="button"
+                              data-testid="public-redownload-cert-pdf"
+                              disabled={publicCertDownloading !== null}
+                              onClick={async () => {
+                                setPublicCertDownloading('pdf');
+                                try {
+                                  const cachedBundle = publicCertBundleRef.current;
+                                  if (cachedBundle) {
+                                    await saveOrShareBlob(
+                                      cachedBundle.pdfDoc.output('blob'),
+                                      `${cachedBundle.fileNameBase}.pdf`,
+                                      `${publicForm.title} Certificate (PDF)`
+                                    );
+                                  } else {
+                                    const certCfg = normalizeCertificateConfig(
+                                      publicForm.certificateConfig ||
+                                        createDefaultCertificateConfig(publicForm, publicSettings)
+                                    );
+                                    await downloadCertificatePdf({
+                                      form: publicForm,
+                                      record: publicSubmitOutcome.record,
+                                      settings: publicSettings,
+                                      config: certCfg,
+                                      origin: window.location.origin,
+                                    });
+                                  }
+                                } finally {
+                                  setPublicCertDownloading(null);
                                 }
-                              } finally {
-                                setPublicCertDownloading(null);
-                              }
-                            }}
-                            className="min-h-[46px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                          >
-                            <Download className="w-4 h-4" />
-                            {publicCertDownloading === 'png'
-                              ? 'Preparing PNG…'
-                              : 'Download Certificate (PNG)'}
-                          </button>
-                        </div>
+                              }}
+                              className="min-h-[46px] px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                            >
+                              <Download className="w-4 h-4" />
+                              {publicCertDownloading === 'pdf'
+                                ? 'Preparing PDF…'
+                                : 'Download PDF'}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="public-redownload-cert-png"
+                              disabled={publicCertDownloading !== null}
+                              onClick={async () => {
+                                setPublicCertDownloading('png');
+                                try {
+                                  const cachedBundle = publicCertBundleRef.current;
+                                  if (cachedBundle) {
+                                    await saveOrShareDataUrl(
+                                      cachedBundle.pngDataUrl,
+                                      `${cachedBundle.fileNameBase}.png`,
+                                      `${publicForm.title} Certificate (PNG)`
+                                    );
+                                  } else {
+                                    const certCfg = normalizeCertificateConfig(
+                                      publicForm.certificateConfig ||
+                                        createDefaultCertificateConfig(publicForm, publicSettings)
+                                    );
+                                    await downloadCertificatePng({
+                                      form: publicForm,
+                                      record: publicSubmitOutcome.record,
+                                      settings: publicSettings,
+                                      config: certCfg,
+                                      origin: window.location.origin,
+                                    });
+                                  }
+                                } finally {
+                                  setPublicCertDownloading(null);
+                                }
+                              }}
+                              className="min-h-[46px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                            >
+                              <Download className="w-4 h-4" />
+                              {publicCertDownloading === 'png'
+                                ? 'Preparing PNG…'
+                                : 'Download PNG'}
+                            </button>
+                            {publicForm.certificateConfig?.enableZipDownload !== false && (
+                              <button
+                                type="button"
+                                data-testid="public-redownload-cert-zip"
+                                disabled={publicCertDownloading !== null}
+                                onClick={async () => {
+                                  setPublicCertDownloading('zip');
+                                  try {
+                                    let bundle = publicCertBundleRef.current;
+                                    if (!bundle) {
+                                      const certCfg = normalizeCertificateConfig(
+                                        publicForm.certificateConfig ||
+                                          createDefaultCertificateConfig(publicForm, publicSettings)
+                                      );
+                                      bundle = await generateCertificateBundle({
+                                        form: publicForm,
+                                        record: publicSubmitOutcome.record,
+                                        settings: publicSettings,
+                                        config: certCfg,
+                                        origin: window.location.origin,
+                                      });
+                                      publicCertBundleRef.current = bundle;
+                                      setPublicCertPreviewUrl(bundle.pngDataUrl);
+                                    }
+                                    await downloadCertificateZipBundle(bundle, publicForm.title);
+                                  } finally {
+                                    setPublicCertDownloading(null);
+                                  }
+                                }}
+                                className="min-h-[46px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                              >
+                                <FileArchive className="w-4 h-4 text-[var(--brand-primary)]" />
+                                {publicCertDownloading === 'zip'
+                                  ? 'Packing ZIP…'
+                                  : 'Both (ZIP)'}
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         {/* Email Delivery Status Card with Retry */}
                         {publicSubmitOutcome.certificateNote && (
@@ -8947,58 +9353,84 @@ export default function App() {
               )}
 
               {activeTab === 'forms' && (!isStaffPortal || Boolean(activeStaffRoleDef?.canManageForms)) && (
-                <FormsView
-                  forms={isStaffPortal ? staffScopedForms : forms}
-                  records={isStaffPortal ? [] : records}
-                  selectedFormId={selectedFormId}
-                  settings={settings}
-                  workspaceId={activeWorkspaceId}
-                  role="Admin"
-                  restrictedCreatorMode={isStaffPortal}
-                  initialLaunchTab={isStaffPortal ? 'editor' : formsLaunchTab}
-                  launchTabTrigger={formsLaunchTrigger}
-                  isSyncingCloud={isSyncingFirestore}
-                  onSyncCloud={isStaffPortal ? undefined : handleSyncFirestoreNow}
-                  onSelectForm={setSelectedFormId}
-                  onAddForm={handleAddForm}
-                  onUpdateForm={handleUpdateForm}
-                  onPersistCertificateOnline={
-                    isStaffPortal ? undefined : handlePersistCertificateOnline
-                  }
-                  onDeleteForm={handleDeleteForm}
-                  onSubmitRecord={(formId, data, attachments) =>
-                    isStaffPortal
-                      ? undefined
-                      : handleAddRecord(formId, data, 'Pending', undefined, attachments)
-                  }
-                  onUpdateRecord={isStaffPortal ? () => {} : handleUpdateRecord}
-                  onOpenRecordsForForm={(formId) => {
-                    if (isStaffPortal) return;
-                    setSelectedFormId(formId);
-                    navigateTab('records');
-                  }}
-                  onOpenFileImporter={isStaffPortal ? undefined : () => setFileImporterOpen(true)}
-                  onOpenPageScanner={
-                    isStaffPortal
-                      ? undefined
-                      : () => {
-                          setToolsSubTab('page-scanner');
-                          navigateTab('tools');
-                        }
-                  }
-                  onToast={showToast}
-                />
+                <div className="space-y-4">
+                  {!isStaffPortal && certRetryJobs.length > 0 && (
+                    <CertificateRetryQueueBar
+                      jobs={certRetryJobs}
+                      retryingIds={certRetryingIds}
+                      retryingAll={certRetryingAll}
+                      onRetryJob={(id) => void handleRetryCertJob(id)}
+                      onRetryAll={() => void handleRetryAllCertJobs()}
+                      onDismissJob={handleDismissCertJob}
+                      onClearAll={handleClearCertRetryQueue}
+                      compact
+                    />
+                  )}
+                  <FormsView
+                    forms={isStaffPortal ? staffScopedForms : forms}
+                    records={isStaffPortal ? [] : records}
+                    selectedFormId={selectedFormId}
+                    settings={settings}
+                    workspaceId={activeWorkspaceId}
+                    role="Admin"
+                    restrictedCreatorMode={isStaffPortal}
+                    initialLaunchTab={isStaffPortal ? 'editor' : formsLaunchTab}
+                    launchTabTrigger={formsLaunchTrigger}
+                    isSyncingCloud={isSyncingFirestore}
+                    onSyncCloud={isStaffPortal ? undefined : handleSyncFirestoreNow}
+                    onSelectForm={setSelectedFormId}
+                    onAddForm={handleAddForm}
+                    onUpdateForm={handleUpdateForm}
+                    onPersistCertificateOnline={
+                      isStaffPortal ? undefined : handlePersistCertificateOnline
+                    }
+                    onDeleteForm={handleDeleteForm}
+                    onSubmitRecord={(formId, data, attachments) =>
+                      isStaffPortal
+                        ? undefined
+                        : handleAddRecord(formId, data, 'Pending', undefined, attachments)
+                    }
+                    onUpdateRecord={isStaffPortal ? () => {} : handleUpdateRecord}
+                    onOpenRecordsForForm={(formId) => {
+                      if (isStaffPortal) return;
+                      setSelectedFormId(formId);
+                      navigateTab('records');
+                    }}
+                    onOpenFileImporter={isStaffPortal ? undefined : () => setFileImporterOpen(true)}
+                    onOpenPageScanner={
+                      isStaffPortal
+                        ? undefined
+                        : () => {
+                            setToolsSubTab('page-scanner');
+                            navigateTab('tools');
+                          }
+                    }
+                    onToast={showToast}
+                  />
+                </div>
               )}
 
               {!isStaffPortal && activeTab === 'records' && (
-                <RecordsView
-                  forms={forms}
-                  records={records}
-                  selectedFormId={selectedFormId}
-                  settings={settings}
-                  role="Admin"
-                  isSyncingCloud={isSyncingFirestore}
-                  onSyncCloud={handleSyncFirestoreNow}
+                <div className="space-y-4">
+                  {certRetryJobs.length > 0 && (
+                    <CertificateRetryQueueBar
+                      jobs={certRetryJobs}
+                      retryingIds={certRetryingIds}
+                      retryingAll={certRetryingAll}
+                      onRetryJob={(id) => void handleRetryCertJob(id)}
+                      onRetryAll={() => void handleRetryAllCertJobs()}
+                      onDismissJob={handleDismissCertJob}
+                      onClearAll={handleClearCertRetryQueue}
+                    />
+                  )}
+                  <RecordsView
+                    forms={forms}
+                    records={records}
+                    selectedFormId={selectedFormId}
+                    settings={settings}
+                    role="Admin"
+                    isSyncingCloud={isSyncingFirestore}
+                    onSyncCloud={handleSyncFirestoreNow}
                   externalFilter={externalRecordFilter}
                   onClearExternalFilter={() => setExternalRecordFilter(null)}
                   focusRecordId={focusedRecordId}
@@ -9024,8 +9456,9 @@ export default function App() {
                     setToolsSubTab('page-scanner');
                     navigateTab('tools');
                   }}
-                  onToast={showToast}
-                />
+                    onToast={showToast}
+                  />
+                </div>
               )}
 
               {activeTab === 'attendance' && (!isStaffPortal || Boolean(activeStaffRoleDef?.canTakeAttendance)) && (

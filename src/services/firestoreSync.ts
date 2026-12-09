@@ -57,6 +57,12 @@ import {
   type StudentPortalCloudEntry,
 } from '../utils/studentPortalCache';
 import {
+  evaluateCertificateEligibility,
+  findRegisteredParticipantForCertificateClaim,
+  sanitizeRecordForPublicCertificateClaim,
+  type CertificateEligibilityResult,
+} from '../utils/certificateAutomationEngine';
+import {
   extractAllStudentLookupTokens,
   findStudentRegistrations,
   normalizeLookupToken,
@@ -3556,7 +3562,7 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
         : 'public-link') as FormRecord['source'],
       data: dataMap,
       verificationCode: typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
-      certificateStatus: (['Sent', 'Pending', 'Failed', 'Not Enabled'].includes(
+      certificateStatus: (['Sent', 'Pending', 'Queued', 'Failed', 'Not Enabled'].includes(
         String(d.certificateStatus)
       )
         ? d.certificateStatus
@@ -3762,6 +3768,62 @@ export async function fetchStudentPortalRecordsFromFirestore(
   }
   return Array.from(byKey.values());
 }
+
+/**
+ * Privacy-safe Type 1 Registered Student Certificate lookup via Firestore cloud index.
+ * Scopes strictly to `form.id` (plus optional `registeredSourceFormId`), enforces CNIC blocking,
+ * strips sensitive fields, and evaluates the form's configured Eligibility Gate.
+ */
+export async function lookupRegisteredCertificateParticipantInFirestore(params: {
+  form: DeptForm;
+  query: string;
+  refPrefix?: string;
+  origin?: string;
+}): Promise<
+  | {
+      matched: true;
+      record: FormRecord;
+      eligibility: CertificateEligibilityResult;
+    }
+  | {
+      matched: false;
+      blocked?: boolean;
+      reason: string;
+    }
+> {
+  const allowedFormIds = new Set<string>([params.form.id]);
+  const linkedSourceId = params.form.certificateConfig?.registeredSourceFormId?.trim();
+  if (linkedSourceId) {
+    allowedFormIds.add(linkedSourceId);
+  }
+
+  const portalItems = await fetchStudentPortalRecordsFromFirestore(params.query, params.origin);
+  const scopedRecords = portalItems
+    .filter((item) => allowedFormIds.has(item.formId))
+    .map((item) => item.record);
+
+  const lookup = findRegisteredParticipantForCertificateClaim({
+    query: params.query,
+    records: scopedRecords,
+    form: params.form,
+    refPrefix: params.refPrefix,
+  });
+
+  if (!lookup.matched) {
+    return {
+      matched: false,
+      blocked: lookup.blocked,
+      reason: lookup.reason,
+    };
+  }
+
+  return {
+    matched: true,
+    record: sanitizeRecordForPublicCertificateClaim(lookup.record),
+    eligibility: evaluateCertificateEligibility(lookup.record, params.form),
+  };
+}
+
 
 
 

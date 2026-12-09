@@ -131,9 +131,34 @@ export interface CertificateMediaOverlay {
 
 export type SeminarClaimVerificationMode = 'open' | 'pin' | 'roster';
 
+export type CertificateFormMode = 'standard' | 'registered_qr' | 'walkin_form';
+
+export type CertificateEligibilityMode =
+  | 'all'
+  | 'verified'
+  | 'present'
+  | 'paid'
+  | 'present_and_paid';
+
 export interface CertificateConfig {
   enabled: boolean;
   autoSendOnSubmit: boolean;
+  /** Explicit certificate workflow mode: standard (Entry Pass), registered_qr (Type 1), or walkin_form (Type 2) */
+  certificateFormMode?: CertificateFormMode;
+  /** Eligibility gate for Type 1 Registered Student QR downloads */
+  eligibilityMode?: CertificateEligibilityMode;
+  /** Optional linked registration form ID when Type 1 QR certificate claims pull records from another form */
+  registeredSourceFormId?: string;
+  /** Auto-download Certificate PDF+PNG when a registered student scans their personal QR pass */
+  autoDownloadOnPersonalQr?: boolean;
+  /** Offers a 1-tap combined PDF + PNG ZIP bundle (ideal for mobile browsers) */
+  enableZipDownload?: boolean;
+  /** Automatically email the certificate when an admin/staff marks a participant Present */
+  autoEmailOnPresent?: boolean;
+  /** Automatically email the certificate when an admin marks a participant Verified */
+  autoEmailOnVerified?: boolean;
+  /** Automatically queue and retry failed certificate emails with exponential backoff */
+  autoRetryFailedEmails?: boolean;
   /** Enables streamlined Seminar Certificate Claim mode (instant PDF+PNG auto-download + auto-email, no Verification Badge override) */
   instantClaimMode?: boolean;
   /** Per-form anti-abuse verification mode chosen by admin: Open, Event PIN, or Roster Match */
@@ -296,7 +321,24 @@ export interface DeptForm {
 
 export type RecordStatus = 'Verified' | 'Pending' | 'Flagged';
 
-export type CertificateDeliveryStatus = 'Sent' | 'Pending' | 'Failed' | 'Not Enabled';
+export type CertificateDeliveryStatus = 'Sent' | 'Pending' | 'Queued' | 'Failed' | 'Not Enabled';
+
+export interface CertificateRetryJob {
+  id: string;
+  workspaceId: string;
+  formId: string;
+  formTitle: string;
+  recordId: string;
+  participantName: string;
+  recipientEmail: string;
+  triggerSource: 'claim' | 'present' | 'verified' | 'manual';
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string;
+  lastError: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface RecordAttachment {
   id: string;
@@ -321,6 +363,8 @@ export interface FormRecord {
   certificateStatus?: CertificateDeliveryStatus;
   certificateId?: string;
   certificateSentAt?: string;
+  certificateClaimedAt?: string;
+  certificateClaimCount?: number;
   certificateError?: string;
   payment?: RecordPaymentInfo;
   externalResponseId?: string;

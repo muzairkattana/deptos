@@ -26,6 +26,8 @@ import {
   generateSeminarPin,
   isInstantCertificateClaimForm,
   normalizeSeminarPin,
+  resolveCertificateEligibilityMode,
+  resolveCertificateFormMode,
   resolveClaimVerificationMode,
 } from '../utils/seminarCertificateClaim';
 import {
@@ -100,6 +102,9 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
 
   if (!open) return null;
 
+  const certFormMode = resolveCertificateFormMode(form);
+  const eligibilityMode = resolveCertificateEligibilityMode(form);
+  const isRegisteredQrMode = certFormMode === 'registered_qr';
   const isCertMode = isInstantCertificateClaimForm(form);
   const availability = evaluateFormAvailability(
     form,
@@ -116,14 +121,27 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
   const countdown = formatClaimCountdown(form.closeAt, nowMs);
   const verificationMode = resolveClaimVerificationMode(form);
   const pinRequired = Boolean(
-    verificationMode === 'pin' &&
+    !isRegisteredQrMode &&
+      verificationMode === 'pin' &&
       normalizeSeminarPin(form.certificateConfig?.accessPin).length >= 3
   );
-  const rosterRequired = Boolean(isCertMode && verificationMode === 'roster');
+  const rosterRequired = Boolean(
+    !isRegisteredQrMode && isCertMode && verificationMode === 'roster'
+  );
   const rosterCount =
     form.certificateConfig?.rosterAllowedCount ??
     form.certificateConfig?.rosterAllowedHashes?.length ??
     0;
+  const eligibilityLabel =
+    eligibilityMode === 'verified'
+      ? 'Verified Students Only'
+      : eligibilityMode === 'present'
+        ? 'Checked-In (Present) Attendees Only'
+        : eligibilityMode === 'paid'
+          ? 'Paid Registrations Only'
+          : eligibilityMode === 'present_and_paid'
+            ? 'Present + Paid Attendees Only'
+            : 'All Registered Students';
   const activePin = normalizeSeminarPin(form.certificateConfig?.accessPin);
   const logoSrc =
     settings.universityLogoDataUrl || settings.logoDataUrl || DEFAULT_UNIVERSITY_LOGO_PATH;
@@ -272,9 +290,11 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
                   <>
                     <PlayCircle className="w-4 h-4 shrink-0" />
                     <span>
-                      {isCertMode
-                        ? 'Live Certificate Claim Window Open'
-                        : 'Live Registration Window Open'}
+                      {isRegisteredQrMode
+                        ? 'Registered Student QR Certificate Claim Open'
+                        : isCertMode
+                          ? 'Live Walk-In Certificate Claim Window Open'
+                          : 'Live Registration Window Open'}
                     </span>
                   </>
                 ) : (
@@ -294,9 +314,11 @@ export const QrProjectorModal: React.FC<QrProjectorModalProps> = ({
 
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
                 {availability.canAccept
-                  ? isCertMode
-                    ? 'Scan the QR code with your phone, enter your exact full name and email, and receive your official seminar certificate automatically in PDF, PNG, and via email.'
-                    : 'Scan the QR code with your phone camera to open and submit the form directly.'
+                  ? isRegisteredQrMode
+                    ? `Already registered? Scan the QR code, enter your Registration No or Email, and download your official certificate directly in PDF, PNG, or ZIP. Eligibility: ${eligibilityLabel}.`
+                    : isCertMode
+                      ? 'Scan the QR code with your phone, enter your exact full name and email, and receive your official certificate automatically in PDF, PNG, and via email.'
+                      : 'Scan the QR code with your phone camera to open and submit the form directly.'
                   : form.closedMessage?.trim() ||
                     'This session is closed. New submissions and certificate downloads are disabled.'}
               </p>

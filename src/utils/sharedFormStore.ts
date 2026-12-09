@@ -25,6 +25,12 @@ import {
   stripSensitiveRecordData,
   type StudentPortalCloudEntry,
 } from './studentPortalCache.ts';
+import {
+  evaluateCertificateEligibility,
+  findRegisteredParticipantForCertificateClaim,
+  sanitizeRecordForPublicCertificateClaim,
+  type CertificateEligibilityResult,
+} from './certificateAutomationEngine.ts';
 
 export interface StoredPublicFormEntry {
   workspaceId: string;
@@ -420,6 +426,7 @@ export class SharedFormStore {
         certificateStatus:
           raw.certificateStatus === 'Sent' ||
           raw.certificateStatus === 'Pending' ||
+          raw.certificateStatus === 'Queued' ||
           raw.certificateStatus === 'Failed' ||
           raw.certificateStatus === 'Not Enabled'
             ? raw.certificateStatus
@@ -559,5 +566,110 @@ export class SharedFormStore {
     return Array.from(byKey.values())
       .sort((a, b) => (b.entry.submittedAt || '').localeCompare(a.entry.submittedAt || ''))
       .slice(0, 40);
+  }
+
+  /**
+   * Privacy-safe Type 1 Registered Student Certificate lookup scoped strictly to a single form
+   * (and its optional linked registration source form). Blocks CNIC queries, strips sensitive
+   * fields, and evaluates the form's configured Eligibility Gate.
+   */
+  lookupRegisteredCertificateClaim(
+    formId: string,
+    rawQuery: string,
+    orgId?: string
+  ):
+    | { ok: false; status: number; error: string }
+    | {
+        ok: true;
+        matched: false;
+        blocked?: boolean;
+        reason: string;
+        formTitle: string;
+      }
+    | {
+        ok: true;
+        matched: true;
+        record: FormRecord;
+        eligibility: CertificateEligibilityResult;
+        formTitle: string;
+        workspaceId: string;
+      } {
+    const found = this.getPublicForm(formId, orgId);
+    if (!found) {
+      return { ok: false, status: 404, error: 'Certificate portal form not found or not published.' };
+    }
+
+    const { form, branding, workspaceId } = found;
+    const allowedFormIds = new Set<string>([form.id]);
+    const linkedSourceId = form.certificateConfig?.registeredSourceFormId?.trim();
+    if (linkedSourceId) {
+      allowedFormIds.add(linkedSourceId);
+    }
+
+    const candidatesById = new Map<string, FormRecord>();
+    for (const sub of this.state.submissions) {
+      if (!sub?.record?.id) continue;
+      if (sub.workspaceId !== workspaceId) continue;
+      if (!allowedFormIds.has(sub.record.formId)) continue;
+      candidatesById.set(sub.record.id, sub.record);
+    }
+
+    for (const idxEntry of Object.values(this.state.studentIndex || {})) {
+      if (!idxEntry?.recordId || !allowedFormIds.has(idxEntry.formId)) continue;
+      if (idxEntry.workspaceId && idxEntry.workspaceId !== workspaceId) continue;
+      if (candidatesById.has(idxEntry.recordId)) continue;
+
+      const safeData: Record<string, string> = {
+        ...(idxEntry.safeData || {}),
+      };
+      if (idxEntry.studentName && !safeData.fullName) safeData.fullName = idxEntry.studentName;
+      if (idxEntry.regNo && !safeData.regNo) safeData.regNo = idxEntry.regNo;
+      if (idxEntry.email && !safeData.email) safeData.email = idxEntry.email;
+      if (idxEntry.department && !safeData.department) safeData.department = idxEntry.department;
+      if (idxEntry.semester && !safeData.semester) safeData.semester = idxEntry.semester;
+
+      candidatesById.set(idxEntry.recordId, {
+        id: idxEntry.recordId,
+        formId: idxEntry.formId,
+        submittedAt: idxEntry.submittedAt || new Date().toISOString(),
+        status: idxEntry.verificationStatus || 'Pending',
+        syncState: 'Synced',
+        data: safeData,
+        verificationCode: idxEntry.verificationCode,
+        certificateId: idxEntry.certificateId,
+        certificateSentAt: idxEntry.certificateSentAt,
+        certificateStatus: idxEntry.certificateStatus,
+        payment: idxEntry.payment,
+      });
+    }
+
+    const lookup = findRegisteredParticipantForCertificateClaim({
+      query: rawQuery,
+      records: Array.from(candidatesById.values()),
+      form,
+      refPrefix: branding.refPrefix,
+    });
+
+    if (!lookup.matched) {
+      return {
+        ok: true,
+        matched: false,
+        blocked: lookup.blocked,
+        reason: lookup.reason,
+        formTitle: form.title,
+      };
+    }
+
+    const eligibility = evaluateCertificateEligibility(lookup.record, form);
+    const safeRecord = sanitizeRecordForPublicCertificateClaim(lookup.record);
+
+    return {
+      ok: true,
+      matched: true,
+      record: safeRecord,
+      eligibility,
+      formTitle: form.title,
+      workspaceId,
+    };
   }
 }

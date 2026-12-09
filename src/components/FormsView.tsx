@@ -85,6 +85,7 @@ import { ParticipantFieldValue } from './ParticipantFieldValue';
 import { QrProjectorModal } from './QrProjectorModal';
 import { SeminarClaimConfigPanel } from './SeminarClaimConfigPanel';
 import {
+  createRegisteredQrCertificateFormTemplate,
   createSeminarCertificateFormTemplate,
   isInstantCertificateClaimForm,
 } from '../utils/seminarCertificateClaim';
@@ -378,7 +379,23 @@ export const FormsView: React.FC<FormsViewProps> = ({
     onAddForm(seminarForm);
     setLaunchTab('editor');
     onToast(
-      'Created Seminar Certificate Claim Form — set your timer, upload your seminar certificate template, and project the QR code!',
+      'Created Type 2 Walk-In Certificate Form — upload your certificate template and project the QR code!',
+      'success'
+    );
+    setTimeout(() => {
+      launchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const handleCreateRegisteredQrCertForm = () => {
+    const defaultSource = forms.find(
+      (f) => f.certificateConfig?.certificateFormMode !== 'registered_qr'
+    );
+    const registeredForm = createRegisteredQrCertificateFormTemplate(settings, defaultSource);
+    onAddForm(registeredForm);
+    setLaunchTab('editor');
+    onToast(
+      'Created Type 1 Registered Student QR Certificate Portal — choose your Eligibility Gate, upload your certificate template, and share the QR!',
       'success'
     );
     setTimeout(() => {
@@ -537,13 +554,23 @@ export const FormsView: React.FC<FormsViewProps> = ({
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
             <button
               type="button"
+              data-testid="create-registered-qr-cert-form-btn"
+              disabled={readOnly}
+              onClick={handleCreateRegisteredQrCertForm}
+              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <QrCode className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              Registered QR Cert
+            </button>
+            <button
+              type="button"
               data-testid="create-seminar-cert-form-btn"
               disabled={readOnly}
               onClick={handleCreateSeminarCertForm}
               className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Award className="w-4 h-4 shrink-0" />
-              Seminar Cert QR Form
+              Walk-In Cert Form
             </button>
             <button
               type="button"

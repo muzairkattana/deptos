@@ -285,7 +285,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     () =>
       formRecords.filter((r) => {
         const st = getEffectiveCertStatus(r);
-        return st === 'Pending' || st === 'Failed';
+        return st === 'Pending' || st === 'Failed' || st === 'Queued';
       }),
     [formRecords, hasActiveFormCertTemplate]
   );

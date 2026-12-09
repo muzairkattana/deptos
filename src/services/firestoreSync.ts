@@ -1995,12 +1995,16 @@ export function subscribeToCloudChatThreads(
     onThreads([]);
     return () => {};
   }
+  if (isFirestoreQuotaPaused()) {
+    return () => {};
+  }
   const uid = sanitizeFirestoreId(userId, 'user');
   const colPath = `users/${uid}/chatThreads`;
   const q = query(
     collection(db, 'users', uid, 'chatThreads'),
     where('ownerId', '==', uid),
-    orderBy('updatedAt', 'desc')
+    orderBy('updatedAt', 'desc'),
+    limit(50)
   );
   return onSnapshot(
     q,
@@ -2024,6 +2028,10 @@ export function subscribeToCloudChatThreads(
       onThreads(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, colPath);
     }
   );
@@ -2034,7 +2042,7 @@ export function subscribeToCloudChatMessages(
   threadId: string,
   onMessages: (messages: CloudChatMessageDoc[]) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     onMessages([]);
     return () => {};
   }
@@ -2044,7 +2052,8 @@ export function subscribeToCloudChatMessages(
   const q = query(
     collection(db, 'users', uid, 'chatThreads', safeThreadId, 'messages'),
     where('ownerId', '==', uid),
-    orderBy('createdAt', 'asc')
+    orderBy('createdAt', 'asc'),
+    limit(100)
   );
   return onSnapshot(
     q,
@@ -2064,6 +2073,10 @@ export function subscribeToCloudChatMessages(
       onMessages(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, colPath);
     }
   );
@@ -2077,7 +2090,7 @@ export async function createCloudChatThread(params: {
   roleName: string;
   systemInstruction: string;
 }): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(params.userId, 'user');
   const threadId = sanitizeFirestoreId(params.threadId, 'thread');
   const path = `users/${uid}/chatThreads/${threadId}`;
@@ -2107,7 +2120,7 @@ export async function updateCloudChatThreadMeta(params: {
   systemInstruction: string;
   messageCount: number;
 }): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(params.userId, 'user');
   const threadId = sanitizeFirestoreId(params.threadId, 'thread');
   const path = `users/${uid}/chatThreads/${threadId}`;
@@ -2133,7 +2146,7 @@ export async function appendCloudChatMessage(params: {
   text: string;
   model?: string;
 }): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(params.userId, 'user');
   const threadId = sanitizeFirestoreId(params.threadId, 'thread');
   const messageId = sanitizeFirestoreId(params.messageId, 'msg');
@@ -2153,7 +2166,7 @@ export async function appendCloudChatMessage(params: {
 }
 
 export async function deleteCloudChatThread(userId: string, threadId: string): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(userId, 'user');
   const safeThreadId = sanitizeFirestoreId(threadId, 'thread');
   const path = `users/${uid}/chatThreads/${safeThreadId}`;
@@ -2174,7 +2187,7 @@ export async function logCloudImageCreation(params: {
   imageSize: GeminiImageSize;
   caption?: string;
 }): Promise<void> {
-  if (!isFirestoreConfigured || !db) return;
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
   const uid = sanitizeFirestoreId(params.userId, 'user');
   const creationId = sanitizeFirestoreId(params.creationId, 'img');
   const path = `users/${uid}/imageCreations/${creationId}`;
@@ -2199,7 +2212,7 @@ export function subscribeToCloudImageCreations(
   userId: string,
   onItems: (items: CloudImageCreationDoc[]) => void
 ): Unsubscribe {
-  if (!isFirestoreConfigured || !db) {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     onItems([]);
     return () => {};
   }
@@ -2208,7 +2221,8 @@ export function subscribeToCloudImageCreations(
   const q = query(
     collection(db, 'users', uid, 'imageCreations'),
     where('ownerId', '==', uid),
-    orderBy('createdAt', 'desc')
+    orderBy('createdAt', 'desc'),
+    limit(40)
   );
   return onSnapshot(
     q,
@@ -2231,6 +2245,10 @@ export function subscribeToCloudImageCreations(
       onItems(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        tripFirestoreQuotaGuard(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, colPath);
     }
   );
@@ -3043,7 +3061,7 @@ export async function checkStaffSessionStatusViaFirestore(
   sessionId: string | undefined,
   signedInAt: string
 ): Promise<{ active: boolean; reason?: 'paused' | 'revoked' | 'deleted' | 'unreachable' }> {
-  if (!isFirestoreConfigured || !db || !accessId) {
+  if (!isFirestoreConfigured || !db || !accessId || isFirestoreQuotaPaused()) {
     return { active: true, reason: 'unreachable' };
   }
   try {
@@ -3079,7 +3097,10 @@ export async function checkStaffSessionStatusViaFirestore(
       return { active: false, reason: 'revoked' };
     }
     return { active: true };
-  } catch {
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
     return { active: true, reason: 'unreachable' };
   }
 }
@@ -3438,11 +3459,11 @@ export async function checkDepartmentSessionViaFirestore(
   reason?: 'paused' | 'revoked' | 'deleted' | 'unreachable';
   universityBranding?: UniversityBrandingConfig;
 }> {
-  if (!isFirestoreConfigured || !db || !accessDocId) {
+  if (!isFirestoreConfigured || !db || !accessDocId || isFirestoreQuotaPaused()) {
     return { active: true, reason: 'unreachable' };
   }
   try {
-    const snap = await getDocFromServer(doc(db, 'publicForms', accessDocId));
+    const snap = await getDoc(doc(db, 'publicForms', accessDocId));
     if (!snap.exists()) {
       return { active: false, reason: 'deleted' };
     }
@@ -3473,7 +3494,10 @@ export async function checkDepartmentSessionViaFirestore(
         updatedAt: new Date().toISOString(),
       },
     };
-  } catch {
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
     return { active: true, reason: 'unreachable' };
   }
 }

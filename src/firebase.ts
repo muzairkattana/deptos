@@ -1,4 +1,4 @@
-import { initializeApp, getApps } from 'firebase/app';
+import { initializeApp, getApps, onLog } from 'firebase/app';
 import {
   browserSessionPersistence,
   getAuth,
@@ -10,10 +10,17 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  disableNetwork,
+  enableNetwork,
   getFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import { isFirestoreQuotaError, tripFirestoreQuotaGuard } from './utils/firestoreQuotaGuard';
+import {
+  isFirestoreQuotaError,
+  isFirestoreQuotaPaused,
+  subscribeQuotaGuard,
+  tripFirestoreQuotaGuard,
+} from './utils/firestoreQuotaGuard';
 
 export const FIREBASE_CONFIG = {
   apiKey: 'AIzaSyD-ORtu_3qnXt02zQfwjhdGLPfy1RvY-ss',
@@ -34,11 +41,62 @@ export const db: Firestore | null = getFirestore(app);
 export const auth = getAuth(app);
 export const firebaseApp = app;
 
-// Enforce tab-session persistence only so Firebase auth credentials are never cached in localStorage
+let firestoreNetworkDisabled = false;
+let quotaLogSilencedUntil = 0;
+
+function syncFirestoreNetworkForQuota(paused: boolean): void {
+  if (!db) return;
+  if (paused && !firestoreNetworkDisabled) {
+    firestoreNetworkDisabled = true;
+    void disableNetwork(db).catch(() => {});
+  } else if (!paused && firestoreNetworkDisabled) {
+    firestoreNetworkDisabled = false;
+    void enableNetwork(db).catch(() => {});
+  }
+}
+
+// Enforce tab-session persistence and bind Firestore network circuit breaker
 if (typeof window !== 'undefined') {
   void setPersistence(auth, browserSessionPersistence).catch(() => {
     // Non-fatal in restricted storage environments
   });
+
+  if (isFirestoreQuotaPaused()) {
+    syncFirestoreNetworkForQuota(true);
+  }
+
+  subscribeQuotaGuard((state) => {
+    syncFirestoreNetworkForQuota(state.paused);
+  });
+
+  // Intercept internal Firestore SDK write/watch stream quota backoff errors immediately
+  // so the SDK stops retrying and logging repeated resource-exhausted errors
+  onLog(
+    (log) => {
+      const text = `${log.message || ''} ${(log.args || []).map((a) => String(a ?? '')).join(' ')}`;
+      if (isFirestoreQuotaError(text)) {
+        const now = Date.now();
+        if (!isFirestoreQuotaPaused(now)) {
+          tripFirestoreQuotaGuard(text);
+        } else {
+          syncFirestoreNetworkForQuota(true);
+        }
+        if (now > quotaLogSilencedUntil) {
+          quotaLogSilencedUntil = now + 60_000;
+          console.warn(
+            'Firestore daily free-tier quota reached; pausing background cloud sync while local storage stays active.'
+          );
+        }
+        return;
+      }
+      if (log.level === 'error') {
+        console.error(`[${log.type}] ${log.message}`, ...log.args);
+      } else if (log.level === 'warn') {
+        console.warn(`[${log.type}] ${log.message}`, ...log.args);
+      }
+    },
+    { level: 'warn' }
+  );
 }
 
 export const WORKSPACE_SCOPES = [

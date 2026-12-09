@@ -3507,8 +3507,10 @@ export default function App() {
     };
 
     const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (isFirestoreQuotaPaused()) return;
       void runCheckAndHeartbeat(false);
-    }, 15_000);
+    }, 45_000);
     window.addEventListener('storage', handleStorageRevocation);
     window.addEventListener('focus', handleFocusOrVisible);
     document.addEventListener('visibilitychange', handleFocusOrVisible);
@@ -4839,8 +4841,14 @@ export default function App() {
       }
     };
 
-    const intervalId = window.setInterval(() => void verifyDeptSession(), 8000);
-    const onFocus = () => void verifyDeptSession();
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (isFirestoreQuotaPaused()) return;
+      void verifyDeptSession();
+    }, 60_000);
+    const onFocus = () => {
+      if (!isFirestoreQuotaPaused()) void verifyDeptSession();
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;

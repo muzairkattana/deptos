@@ -61,18 +61,18 @@ export interface MailErrorGuidance {
 export const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 export const DEFAULT_BREVO_SMTP_PORT = 587;
 export const DEFAULT_BREVO_SMTP_USER = '';
-export const DEFAULT_UNIVERSITY_SENDER_EMAIL = '23mdbcs468@uetmardan.edu.pk';
+export const DEFAULT_UNIVERSITY_SENDER_EMAIL = 'uzairkattana@gmail.com';
 
 export const VERCEL_MAIL_ENV_TEMPLATE = [
   '# Paste in AI Studio -> Settings -> Secrets OR Vercel -> Project -> Settings -> Environment Variables',
-  '# Generate all keys from your 23mdbcs468@uetmardan.edu.pk Brevo account (never commit real keys to GitHub)',
+  '# Generate all keys from your uzairkattana@gmail.com Brevo account (never commit real keys to GitHub)',
   'BREVO_API_KEY=',
   'BREVO_SMTP_HOST=smtp-relay.brevo.com',
   'BREVO_SMTP_PORT=587',
   'BREVO_SMTP_USER=',
   'BREVO_SMTP_KEY=',
   'BREVO_TRANSPORT=auto',
-  'BREVO_SENDER_EMAIL=23mdbcs468@uetmardan.edu.pk',
+  'BREVO_SENDER_EMAIL=uzairkattana@gmail.com',
   'BREVO_SENDER_NAME=UETMEvents — University of Engineering and Technology Mardan',
 ].join('\n');
 
@@ -152,7 +152,7 @@ export function resolveMailTransportConfig(env: MailEnvInput): ResolvedMailTrans
 
   const smtpUserFallbackWarning =
     Boolean(smtpKey) && !smtpUserIsExplicit
-      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your 23mdbcs468@uetmardan.edu.pk Brevo account to enable SMTP Relay.'
+      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your uzairkattana@gmail.com Brevo account to enable SMTP Relay.'
       : undefined;
 
   return {

@@ -153,7 +153,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         studentName: studentName.trim(),
         studentEmail: studentEmail.trim().toLowerCase(),
         studentPhone: studentPhone.trim() || undefined,
-        coordinatorEmail: coordinatorEmail || '23mdbcs468@uetmardan.edu.pk',
+        coordinatorEmail: coordinatorEmail || 'uzairkattana@gmail.com',
         subject: subject.trim() || `Query regarding ${form.title}`,
         message: message.trim(),
       });

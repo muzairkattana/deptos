@@ -17,7 +17,7 @@ interface VercelResponse extends ServerResponse {
 const BREVO_API_BASE = 'https://api.brevo.com/v3';
 const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 const DEFAULT_BREVO_SMTP_PORT = 587;
-const DEFAULT_UNIVERSITY_SENDER_EMAIL = '23mdbcs468@uetmardan.edu.pk';
+const DEFAULT_UNIVERSITY_SENDER_EMAIL = 'uzairkattana@gmail.com';
 const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
 const LEGACY_UETM_SITE_LOGO_URL =
   'https://www.uetmardan.edu.pk/uetm/assets/site_img/site/small_logo.png';
@@ -276,11 +276,14 @@ function formatFriendlySmtpError(errMessage?: string): string {
 
 function formatFriendlyRestError(errMessage?: string, status?: number): string {
   const raw = String(errMessage || '').trim();
+  if (isSmtpAccountUnactivatedError(raw)) {
+    return 'Brevo has not activated Transactional/SMTP sending on this new account yet. Your API keys and sender are connected properly—please email contact@brevo.com (or open a Brevo support ticket) to request Transactional/SMTP activation, then retry once Brevo approves it.';
+  }
   if (isIpBlockedMailError(raw)) {
-    return 'Brevo Authorized IP Blocking rejected this Vercel IP on REST API v3. In Brevo, open Security → Authorized IPs and click Deactivate on "Blocking of unknown IP addresses", then click Re-Test Connection.';
+    return 'Brevo Authorized IP Blocking rejected this server IP on REST API v3. In Brevo, open Security → Authorized IPs and click Deactivate on "Blocking of unknown IP addresses", then click Re-Test Connection.';
   }
   if (isInvalidLoginMailError(raw) || status === 401) {
-    return raw || 'Brevo REST API v3 key was rejected (HTTP 401). Confirm BREVO_API_KEY in Vercel belongs to your active Brevo account.';
+    return raw || 'Brevo REST API v3 key was rejected (HTTP 401). Confirm BREVO_API_KEY in server secrets belongs to your active Brevo account.';
   }
   return raw || `Email delivery was rejected (HTTP ${status || 502}).`;
 }
@@ -359,7 +362,7 @@ function resolveMailConfig(): ResolvedMailConfig {
 
   const smtpUserFallbackWarning =
     Boolean(smtpKey) && !smtpUserIsExplicit
-      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your 23mdbcs468@uetmardan.edu.pk Brevo account.'
+      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your uzairkattana@gmail.com Brevo account.'
       : undefined;
 
   return {
@@ -554,8 +557,13 @@ function sanitizeBrevoTags(rawTags: unknown, maxTags = 5): string[] {
 }
 
 function sanitizeProxySafeHttpStatus(status: number): number {
-  if (status >= 400 && status <= 599) return status;
-  return 502;
+  if (!Number.isInteger(status) || status < 400 || status > 599) return 500;
+  // Upstream Brevo 401/403 responses can be intercepted and stripped by cloud reverse proxies;
+  // map them to 422 so the structured JSON error explanation always reaches the browser intact.
+  if (status === 401 || status === 403) return 422;
+  if (status === 503) return 429;
+  if (status === 502 || status === 504) return 500;
+  return status;
 }
 
 function validateAttachment(

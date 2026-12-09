@@ -1392,7 +1392,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             source: 'email-hub',
             status: 'failed',
             senderName: senderObj.name,
-            senderEmail: senderObj.email || replyToEmail || '23mdbcs468@uetmardan.edu.pk',
+            senderEmail: senderObj.email || replyToEmail || 'uzairkattana@gmail.com',
             recipientName: `${failedCount} Failed Recipient${failedCount === 1 ? '' : 's'}`,
             recipientEmail: targets.slice(0, 2).map((t) => t.email).join(', '),
             subject: subject.trim(),

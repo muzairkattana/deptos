@@ -587,7 +587,6 @@ export default function App() {
   const [lastFirestoreSyncLabel, setLastFirestoreSyncLabel] = useState<string | null>(null);
   const [firestorePermissionError, setFirestorePermissionError] = useState<string | null>(null);
   const [quotaGuardState, setQuotaGuardState] = useState<QuotaGuardState>(() => getQuotaGuardState());
-  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState(false);
   const [isTabVisible, setIsTabVisible] = useState<boolean>(() =>
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   );
@@ -602,9 +601,6 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeQuotaGuard((nextState) => {
       setQuotaGuardState(nextState);
-      if (nextState.paused) {
-        setQuotaBannerDismissed(false);
-      }
     });
     const onVisibilityChange = () => {
       setIsTabVisible(document.visibilityState !== 'hidden');
@@ -2156,7 +2152,6 @@ export default function App() {
     // User explicitly requested manual Sync Cloud: reset any quota pause & write dedup cache
     clearFirestoreQuotaGuard();
     clearCloudWriteCache();
-    setQuotaBannerDismissed(false);
     loadedToolsCloudWsRef.current.clear();
 
     setIsSyncingFirestore(true);
@@ -9076,48 +9071,6 @@ export default function App() {
             onTouchEnd={handleTouchEnd}
             className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
           >
-            {!isStaffPortal && quotaGuardState.paused && !quotaBannerDismissed && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="mb-5 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-3.5 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <p className="leading-relaxed">
-                    <strong className="font-semibold">Cloud Sync Paused (Working Locally):</strong>{' '}
-                    {quotaGuardState.reason}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearFirestoreQuotaGuard();
-                      setQuotaBannerDismissed(false);
-                      if (firebaseUser) {
-                        void handleSyncFirestoreNow();
-                      } else {
-                        showToast('Cloud sync resumed.', 'success');
-                      }
-                    }}
-                    className="min-h-[34px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Resume Sync
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuotaBannerDismissed(true)}
-                    aria-label="Dismiss cloud sync paused notice"
-                    className="w-8 h-8 rounded-lg text-amber-800 hover:bg-amber-100 flex items-center justify-center shrink-0"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            )}
-
             {!isStaffPortal && firestorePermissionError && (
               <div
                 role="alert"

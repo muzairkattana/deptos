@@ -142,6 +142,10 @@ test('detects SMTP 525 5.7.1 Authorized IP blocking, REST unrecognised IP, 502 u
   assert.equal(isIpBlockedMailError(raw525), true);
   assert.equal(isInvalidLoginMailError(raw525), false);
   assert.equal(isNonRetryableMailAuthError(raw525), true);
+  assert.equal(
+    isIpBlockedMailError('Invalid login: 525 5.7.13 We cannot accept this request as your account is blocked.'),
+    false
+  );
   const guided525 = classifyMailConnectionError(raw525, 'smtp');
   assert.equal(guided525.code, 'ip_blocked_525');
   assert.equal(guided525.fixSteps.length >= 3, true);

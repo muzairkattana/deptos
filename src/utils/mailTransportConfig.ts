@@ -196,7 +196,7 @@ export function isSmtpAccountUnactivatedError(errMessage?: string): boolean {
 export function isIpBlockedMailError(errMessage?: string): boolean {
   const msg = String(errMessage || '').toLowerCase();
   return (
-    msg.includes('525 5.7.1') ||
+    /\b525\s+5\.7\.1\b/.test(msg) ||
     msg.includes('unauthorized ip') ||
     msg.includes('unrecognised ip') ||
     msg.includes('unrecognized ip') ||

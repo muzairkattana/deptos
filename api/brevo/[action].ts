@@ -117,7 +117,7 @@ function isSmtpAccountUnactivatedError(errMessage?: string): boolean {
 function isIpBlockedMailError(errMessage?: string): boolean {
   const msg = String(errMessage || '').toLowerCase();
   return (
-    msg.includes('525 5.7.1') ||
+    /\b525\s+5\.7\.1\b/.test(msg) ||
     msg.includes('unauthorized ip') ||
     msg.includes('unrecognised ip') ||
     msg.includes('unrecognized ip') ||
@@ -1750,7 +1750,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         const recipientEmail = isValidEmailAddress(String(item.to || ''))
           ? String(item.to).trim().toLowerCase()
-          : cfg.senderEmail || 'coordinator@uetmardan.edu.pk';
+          : cfg.senderEmail || 'uzairkattana@gmail.com';
 
         const saved = await writeInboundQueryToFirestore({
           formId: targetFormId,

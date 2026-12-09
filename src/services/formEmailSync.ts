@@ -235,7 +235,7 @@ export async function submitPublicStudentQuery(params: {
     senderName: params.studentName.trim().slice(0, 140),
     senderEmail: params.studentEmail.trim().toLowerCase().slice(0, 254),
     senderPhone: params.studentPhone?.trim().slice(0, 40) || undefined,
-    recipientEmail: params.coordinatorEmail.trim().toLowerCase().slice(0, 254) || 'portal@uetmardan.edu.pk',
+    recipientEmail: params.coordinatorEmail.trim().toLowerCase().slice(0, 254) || 'uzairkattana@gmail.com',
     subject: params.subject.trim().slice(0, 240),
     bodyText: sanitizeInboundEmailText(params.message, 6000),
     replies: [],

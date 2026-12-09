@@ -52,7 +52,7 @@ export const GEMINI_CHAT_ROLES: GeminiRolePreset[] = [
     id: 'dept-advisor',
     name: 'Department Operations Advisor',
     instruction:
-      'You are the DeptOS Senior Operations Advisor for a university academic department. Provide clear, practical guidance on event coordination, form workflows, record audits, certificates, and student communications. Support English, Urdu, and Roman Urdu seamlessly.',
+      'You are the UETMEvents Senior Operations Advisor for a university academic department. Provide clear, practical guidance on event coordination, form workflows, record audits, certificates, and student communications. Support English, Urdu, and Roman Urdu seamlessly.',
   },
   {
     id: 'policy-auditor',

@@ -50,7 +50,11 @@ import {
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   type DepartmentWorkspaceStats,
 } from '../utils/universityAdmin';
-import { extractLogoBrandColor } from '../utils/brandingEngine';
+import {
+  extractLogoBrandColor,
+  normalizeLegacyBrandShortName,
+  SYSTEM_BRAND_NAME,
+} from '../utils/brandingEngine';
 import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PortalRoleMatrixCard } from './PortalRoleMatrixCard';
@@ -220,7 +224,10 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
 
   // University Branding form state
   const [uniName, setUniName] = useState(registry.universityBranding.universityName);
-  const [uniShort, setUniShort] = useState(registry.universityBranding.universityShortName || 'UETM');
+  const [uniShort, setUniShort] = useState(
+    normalizeLegacyBrandShortName(registry.universityBranding.universityShortName) ||
+      SYSTEM_BRAND_NAME
+  );
   const [uniTagline, setUniTagline] = useState(registry.universityBranding.tagline);
   const [uniAddress, setUniAddress] = useState(registry.universityBranding.address);
   const [uniLogo, setUniLogo] = useState(registry.universityBranding.universityLogoDataUrl);
@@ -495,7 +502,8 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
       await onUpdateUniversityBranding(
         {
           universityName: uniName.trim(),
-          universityShortName: uniShort.trim().toUpperCase() || 'UNIV',
+          universityShortName:
+            normalizeLegacyBrandShortName(uniShort) || SYSTEM_BRAND_NAME,
           tagline: uniTagline.trim(),
           address: uniAddress.trim(),
           universityLogoDataUrl: uniLogo,
@@ -532,7 +540,10 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                   University Super Administration
                 </span>
                 <span>·</span>
-                <span>{registry.universityBranding.universityShortName || 'UNIV'}</span>
+                <span>
+                  {normalizeLegacyBrandShortName(registry.universityBranding.universityShortName) ||
+                    SYSTEM_BRAND_NAME}
+                </span>
                 {universityAdminEmail && (
                   <>
                     <span>·</span>

@@ -12,7 +12,7 @@
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Write**: Anonymous write to `/users/u1/forms/f1` -> `PERMISSION_DENIED`.
-2. **Unverified Email Admin Spoof**: Token with `email: "uzairkattana@gmail.com"` and `email_verified: false` attempting admin read on `/users/other/private/info` -> `PERMISSION_DENIED`.
+2. **Unverified Email Admin Spoof**: Token with `email: "23mdbcs468@uetmardan.edu.pk"` and `email_verified: false` attempting admin read on `/users/other/private/info` -> `PERMISSION_DENIED`.
 3. **Cross-Tenant PII Read**: Authenticated user `u2` attempting `get` on `/users/u1/private/info` -> `PERMISSION_DENIED`.
 4. **Identity Spoofing on Create**: User `u1` creating `/users/u1/forms/f1` with `ownerId: "u2"` -> `PERMISSION_DENIED`.
 5. **Shadow / Ghost Field Injection**: User `u1` creating `/users/u1/forms/f1` with extra field `isAdmin: true` -> `PERMISSION_DENIED`.

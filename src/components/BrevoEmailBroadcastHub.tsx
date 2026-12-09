@@ -470,9 +470,21 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
       }
       return prev;
     });
-    setSenderName((prev) => prev || st.defaultSenderName || settings.departmentName || 'Department Portal');
-    setReplyToEmail((prev) => prev || st.suggestedReplyTo || st.defaultSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
-    setTestRecipientEmail((prev) => prev || st.defaultSenderEmail || st.accountEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL);
+    setSenderName((prev) => prev || st.defaultSenderName || settings.departmentName || 'UETMEvents Portal');
+    setReplyToEmail(
+      (prev) =>
+        prev ||
+        st.suggestedReplyTo ||
+        st.configuredSenderEmail ||
+        DEFAULT_UNIVERSITY_SENDER_EMAIL
+    );
+    setTestRecipientEmail(
+      (prev) =>
+        prev ||
+        st.suggestedReplyTo ||
+        st.configuredSenderEmail ||
+        DEFAULT_UNIVERSITY_SENDER_EMAIL
+    );
     setLoadingStatus(false);
   }, [onBrevoStatusChange, settings.departmentName]);
 
@@ -1123,7 +1135,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             formReferenceId: batchFormRef,
             versions,
             attachments: sharedAttachment ? [sharedAttachment] : undefined,
-            tags: sanitizeBrevoTags(['deptos', preset, activeForm?.category || 'broadcast']),
+            tags: sanitizeBrevoTags(['uetmevents', preset, activeForm?.category || 'broadcast']),
             onRetry: (attempt) => {
               retriedCount += 1;
               setDispatchStatusNote(
@@ -1267,7 +1279,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
               textContent: plainText,
               formReferenceId: formRefId,
               attachments: attachments.length > 0 ? attachments : undefined,
-              tags: sanitizeBrevoTags(['deptos', preset, recipient.formCategory || 'event']),
+              tags: sanitizeBrevoTags(['uetmevents', preset, recipient.formCategory || 'event']),
               onRetry: (attempt) => {
                 setDispatchStatusNote(
                   `Transient delay for ${recipient.email} — auto-retrying (attempt ${attempt}/2)…`
@@ -1486,7 +1498,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
         textContent: deliveryPlainText,
         formReferenceId: previewRecipient.formId || activeForm?.id,
         attachments: attachments.length > 0 ? attachments : undefined,
-        tags: sanitizeBrevoTags(['deptos', 'test-email', preset]),
+        tags: sanitizeBrevoTags(['uetmevents', 'test-email', preset]),
       });
 
       if (res.ok) {
@@ -1666,6 +1678,136 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Actionable Account-Switch or Sender-Verification Notice */}
+        {!loadingStatus && brevoStatus?.senderWarning && (
+          <div
+            data-testid="brevo-sender-warning-banner"
+            className="rounded-xl border border-amber-200 bg-amber-50/85 px-4 py-3.5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-1.5">
+                  <p className="text-xs font-bold text-amber-950">
+                    {brevoStatus.accountMismatch
+                      ? 'Brevo API Key Still Connected to Old Account — Switch Server Secrets'
+                      : 'University Sender Email Pending Verification (Emails Still Send Automatically)'}
+                  </p>
+                  <p className="text-[11.5px] text-amber-900 leading-relaxed break-words">
+                    {brevoStatus.senderWarning}
+                  </p>
+
+                  {brevoStatus.accountMismatch ? (
+                    <div className="pt-1 space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                        <div className="rounded-lg bg-white/90 border border-amber-200/80 px-2.5 py-1.5">
+                          <span className="text-amber-700 font-semibold block">
+                            Current Server Key Account
+                          </span>
+                          <span className="font-mono-tabular font-bold text-slate-900 break-all">
+                            {brevoStatus.accountEmail || brevoStatus.defaultSenderEmail}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white/90 border border-emerald-200/90 px-2.5 py-1.5">
+                          <span className="text-emerald-700 font-semibold block">
+                            Target University Account
+                          </span>
+                          <span className="font-mono-tabular font-bold text-slate-900 break-all">
+                            {brevoStatus.unverifiedRequestedEmail ||
+                              brevoStatus.configuredSenderEmail ||
+                              DEFAULT_UNIVERSITY_SENDER_EMAIL}
+                          </span>
+                        </div>
+                      </div>
+                      <ol className="list-decimal list-inside text-[11px] text-amber-900/95 space-y-1 leading-relaxed">
+                        <li>
+                          Sign into{' '}
+                          <a
+                            href="https://app.brevo.com/settings/keys/api"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline font-semibold text-amber-950 hover:text-amber-800"
+                          >
+                            Brevo → SMTP &amp; API → API Keys
+                          </a>{' '}
+                          using{' '}
+                          <strong className="font-mono-tabular">
+                            {brevoStatus.unverifiedRequestedEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL}
+                          </strong>{' '}
+                          and generate a new REST API v3 key (<code className="font-mono-tabular">xkeysib-...</code>).
+                        </li>
+                        <li>
+                          Open the <strong>SMTP</strong> tab in that same Brevo account, copy the new{' '}
+                          <strong>Login</strong> (<code className="font-mono-tabular">...@smtp-brevo.com</code>), and generate an SMTP key (<code className="font-mono-tabular">xsmtpsib-...</code>).
+                        </li>
+                        <li>
+                          Open{' '}
+                          <a
+                            href="https://app.brevo.com/security/authorised_ips"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline font-semibold text-amber-950 hover:text-amber-800"
+                          >
+                            Brevo → Security → Authorized IPs
+                          </a>{' '}
+                          and click <strong>Deactivate</strong> on <em>Blocking of unknown IP addresses</em>.
+                        </li>
+                        <li>
+                          Replace <code className="font-mono-tabular">BREVO_API_KEY</code>,{' '}
+                          <code className="font-mono-tabular">BREVO_SMTP_USER</code>, and{' '}
+                          <code className="font-mono-tabular">BREVO_SMTP_KEY</code> in{' '}
+                          <strong>AI Studio → Settings → Secrets</strong> (and{' '}
+                          <strong>Vercel → Settings → Environment Variables</strong>, then Redeploy), then click{' '}
+                          <strong>Recheck Status</strong>.
+                        </li>
+                      </ol>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-800/90 leading-relaxed">
+                      <strong>How to verify permanently:</strong> Open{' '}
+                      <a
+                        href="https://app.brevo.com/senders/list"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline font-semibold text-amber-950 hover:text-amber-800"
+                      >
+                        Brevo Dashboard → Senders
+                      </a>
+                      , click <strong>Add a Sender</strong>, enter your university email address, and click the confirmation link sent to that inbox. Then click <strong>Recheck Status</strong>.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap sm:flex-col items-center sm:items-end gap-1.5 shrink-0 self-start">
+                <button
+                  type="button"
+                  data-testid="recheck-sender-verification-btn"
+                  onClick={() => void loadBrevoStatus(true)}
+                  className="min-h-[34px] px-3 rounded-lg border border-amber-300 bg-white hover:bg-amber-100/60 text-xs font-semibold text-amber-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
+                  Recheck Status
+                </button>
+                {brevoStatus.accountMismatch && (
+                  <button
+                    type="button"
+                    data-testid="copy-brevo-switch-env-btn"
+                    onClick={() => void handleCopyVercelEnvTemplate()}
+                    className="min-h-[32px] px-3 rounded-lg border border-amber-200 bg-white/90 hover:bg-white text-[11px] font-semibold text-amber-900 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {copiedVercelEnv ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-amber-700" />
+                    )}
+                    {copiedVercelEnv ? 'Copied Env Template' : 'Copy Env Template'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Live Connection Diagnostics & Guided Fix Panel */}
         {showDiagnosticsPanel && (

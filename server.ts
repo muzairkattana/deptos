@@ -852,7 +852,7 @@ async function startServer() {
               method: 'GET',
               headers: {
                 Accept: 'text/plain',
-                'User-Agent': 'DeptOS-LinkShortener/1.0',
+                'User-Agent': 'UETMEvents-LinkShortener/1.0',
               },
               signal: controller.signal,
             });
@@ -941,7 +941,7 @@ async function startServer() {
         return res.status(400).json({ error: 'A valid prompt (1-8000 characters) is required.' });
       }
 
-      const instruction = `You are DeptOS Form Architect for ${deptName || 'Operations'}, ${universityName || 'Organization'}.
+      const instruction = `You are UETMEvents Form Architect for ${deptName || 'Operations'}, ${universityName || 'Organization'}.
 The administrator may speak or type in English, Urdu, or Roman Urdu (e.g., "AI seminar ke liye registration form banao...").
 Generate a complete, well-structured organizational form based on this request:
 "${prompt.trim()}"
@@ -1480,7 +1480,7 @@ CRITICAL ACCURACY & COLUMN ALIGNMENT RULES:
       // Live Google Search Grounding path (must NOT set responseMimeType: application/json)
       if (useGoogleSearch) {
         const ai = getAiClient();
-        const searchSystem = `You are the DeptOS Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'} with live Google Search grounding enabled.
+        const searchSystem = `You are the UETMEvents Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'} with live Google Search grounding enabled.
 Answer using up-to-date, verified web facts combined with organizational context when relevant. Support English, Urdu, and Roman Urdu seamlessly.
 ${styleInstruction}
 
@@ -1516,7 +1516,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 6000) : 'No recor
         });
       }
 
-      const systemInstruction = `You are the DeptOS Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'}.
+      const systemInstruction = `You are the UETMEvents Admin Copilot for ${deptName || 'Operations'}, ${universityName || 'Organization'}.
 You understand English, Urdu, and Roman Urdu seamlessly.
 You help the administrator run forms, enforce limits, audit records & certificates, draft branded notices/letters/certificate email templates, and execute live workspace actions.
 ${styleInstruction}
@@ -2270,7 +2270,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           redirect: 'manual',
           signal: controller.signal,
           headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; DeptOS-FormSync/1.0)',
+            'User-Agent': 'Mozilla/5.0 (compatible; UETMEvents-FormSync/1.0)',
             Accept: 'text/html,text/csv,application/xhtml+xml;q=0.9,*/*;q=0.8',
           },
         });
@@ -2484,7 +2484,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           const systemInstruction =
             typeof msg.systemInstruction === 'string' && msg.systemInstruction.trim()
               ? msg.systemInstruction.trim().slice(0, 3000)
-              : 'You are the DeptOS Live Voice Assistant. Respond concisely, warmly, and clearly in spoken conversational style.';
+              : 'You are the UETMEvents Live Voice Assistant. Respond concisely, warmly, and clearly in spoken conversational style.';
 
           liveSession = await ai.live.connect({
             model: 'gemini-3.8-live',
@@ -2573,11 +2573,11 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   server.listen(PORT, HOST, () => {
-    console.log(`DeptOS server running at http://localhost:${PORT}`);
+    console.log(`UETMEvents server running at http://localhost:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start DeptOS server:', err);
+  console.error('Failed to start UETMEvents server:', err);
   process.exit(1);
 });

@@ -46,7 +46,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('DeptOS ErrorBoundary caught:', error, info.componentStack);
+    console.error('UETMEvents ErrorBoundary caught:', error, info.componentStack);
     if (isDynamicImportChunkError(error)) {
       attemptSafeChunkReload();
     }

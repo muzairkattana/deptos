@@ -221,7 +221,7 @@ test('resolveVerifiedBrevoSender enforces verified Brevo senders and routes unve
     { email: 'inactive@uetmardan.edu.pk', name: 'Inactive', active: false },
   ];
 
-  // Unverified env sender falls back to verified sender + sets suggestedReplyTo
+  // Unverified env sender on a DIFFERENT Brevo account flags accountMismatch=true and guides secret replacement
   const envFallback = resolveVerifiedBrevoSender({
     envSenderEmail: '23mdbcs468@uetmardan.edu.pk',
     envSenderName: 'Event Management Team',
@@ -231,17 +231,22 @@ test('resolveVerifiedBrevoSender enforces verified Brevo senders and routes unve
   assert.equal(envFallback.sender?.email, 'uzairkattana@gmail.com');
   assert.equal(envFallback.sender?.name, 'Event Management Team');
   assert.equal(envFallback.fallbackApplied, true);
+  assert.equal(envFallback.accountMismatch, true);
+  assert.equal(envFallback.connectedAccountEmail, 'uzairkattana@gmail.com');
   assert.equal(envFallback.suggestedReplyTo?.email, '23mdbcs468@uetmardan.edu.pk');
+  assert.ok(envFallback.warning && envFallback.warning.includes('BREVO_API_KEY'));
   assert.ok(envFallback.warning && envFallback.warning.includes('23mdbcs468@uetmardan.edu.pk'));
 
-  // Verified sender passes cleanly with no fallback warning
+  // Verified sender passes cleanly with no fallback warning and no mismatch
   const directVerified = resolveVerifiedBrevoSender({
-    requestedEmail: 'uzairkattana@gmail.com',
-    requestedName: 'CS Department',
-    verifiedSenders,
+    requestedEmail: '23mdbcs468@uetmardan.edu.pk',
+    requestedName: 'UETMEvents',
+    verifiedSenders: [{ email: '23mdbcs468@uetmardan.edu.pk', name: 'UETMEvents', active: true }],
+    accountEmail: '23mdbcs468@uetmardan.edu.pk',
   });
-  assert.equal(directVerified.sender?.email, 'uzairkattana@gmail.com');
+  assert.equal(directVerified.sender?.email, '23mdbcs468@uetmardan.edu.pk');
   assert.equal(directVerified.fallbackApplied, false);
+  assert.equal(directVerified.accountMismatch, false);
   assert.equal(directVerified.warning, undefined);
 
   // Authenticated domain allows any address on that domain
@@ -253,6 +258,7 @@ test('resolveVerifiedBrevoSender enforces verified Brevo senders and routes unve
   });
   assert.equal(domainVerified.sender?.email, 'events@uetmardan.edu.pk');
   assert.equal(domainVerified.fallbackApplied, false);
+  assert.equal(domainVerified.accountMismatch, false);
 });
 
 test('sanitizeBrevoTags, estimateBase64DecodedBytes, and email field fallback handle tricky real-world inputs', () => {

@@ -49,7 +49,7 @@ export function createDefaultSettings(params?: {
   return {
     departmentName,
     universityName,
-    universityShortName: params?.universityShortName?.trim() || 'DeptOS',
+    universityShortName: params?.universityShortName?.trim() || 'UETMEvents',
     tagline: params?.tagline?.trim() || 'Live Departmental Forms & Records',
     address: params?.address?.trim() || '',
     adminName,

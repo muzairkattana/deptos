@@ -328,16 +328,31 @@ const SHORT_NAME_STOPWORDS = new Set([
  * - "National University of Sciences and Technology" -> "NUST"
  * - "Horizon Institute of Technology" -> "HIT"
  */
+export const SYSTEM_BRAND_NAME = 'UETMEvents';
+
+/**
+ * Automatically upgrades legacy "DeptOS" / "CampusOS" saved workspace short names
+ * to the official "UETMEvents" brand while preserving any custom institution short name.
+ */
+export function normalizeLegacyBrandShortName(shortName?: string): string {
+  const clean = (shortName || '').trim();
+  if (!clean) return '';
+  if (/^(deptos|campusos)$/i.test(clean)) {
+    return SYSTEM_BRAND_NAME;
+  }
+  return clean;
+}
+
 export function computeUniversityShortName(
   universityName: string,
   customShortName?: string
 ): string {
-  const custom = (customShortName || '').trim();
+  const custom = normalizeLegacyBrandShortName(customShortName);
   if (custom) {
     return custom.slice(0, 12);
   }
   const clean = (universityName || '').trim();
-  if (!clean) return 'OrgApp';
+  if (!clean) return SYSTEM_BRAND_NAME;
 
   // If already a concise abbreviation or single short word (e.g. "UETM", "NUST", "MIT")
   if (!/\s/.test(clean) && clean.length <= 12) {

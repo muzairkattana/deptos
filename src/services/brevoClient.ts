@@ -37,8 +37,10 @@ export interface BrevoStatusResponse {
   authenticatedDomains?: string[];
   defaultSenderEmail: string;
   defaultSenderName: string;
+  configuredSenderEmail?: string;
   suggestedReplyTo?: string;
   senderFallbackApplied?: boolean;
+  accountMismatch?: boolean;
   unverifiedRequestedEmail?: string;
   senderWarning?: string;
   message?: string;
@@ -247,8 +249,10 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
         : [],
       defaultSenderEmail: data?.defaultSenderEmail || '',
       defaultSenderName: data?.defaultSenderName || '',
+      configuredSenderEmail: data?.configuredSenderEmail || '',
       suggestedReplyTo: data?.suggestedReplyTo || '',
       senderFallbackApplied: Boolean(data?.senderFallbackApplied),
+      accountMismatch: Boolean(data?.accountMismatch),
       unverifiedRequestedEmail: data?.unverifiedRequestedEmail || '',
       senderWarning: data?.senderWarning || '',
       message: data?.message,

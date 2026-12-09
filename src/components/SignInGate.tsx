@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import type { DeptSettings } from '../types';
 import { StudioCreditBadge } from './StudioCreditBadge';
-import universityCampusHeroImg from '../assets/images/university_campus_hero_1796561964116.jpg';
 
 export type LoginPortalSection = 'university' | 'department' | 'staff';
 
@@ -40,7 +39,7 @@ interface SignInGateProps {
 }
 
 const LOGIN_LOGO_IMAGE = '/assets/aistudio/small_logo_3a03b7a5.png';
-const LOGIN_CAMPUS_IMAGE = universityCampusHeroImg;
+const LOGIN_CAMPUS_IMAGE = '/assets/aistudio/uetm_events_16c362c4.jpeg';
 
 const SUITE_CAPABILITIES = [
   {
@@ -78,49 +77,49 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
     universityName?.trim() || 'University of Engineering and Technology Mardan';
 
   return (
-    <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-      {/* Pure Transparent Institutional Emblem (Zero Background) */}
+    <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
+      {/* Pure Transparent Institutional Emblem */}
       <img
         src={logoSrc}
         alt={`${cleanUniversityName} emblem`}
         referrerPolicy="no-referrer"
-        className={`bg-transparent object-contain shrink-0 select-none drop-shadow-[0_4px_14px_rgba(2,6,23,0.52)] ${
-          isDesktop ? 'w-[60px] h-[60px] xl:w-[66px] xl:h-[66px]' : 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
+        className={`bg-transparent object-contain shrink-0 select-none drop-shadow-[0_2px_8px_rgba(15,23,42,0.14)] ${
+          isDesktop ? 'w-[56px] h-[56px] xl:w-[62px] xl:h-[62px]' : 'w-[44px] h-[44px] sm:w-[50px] sm:h-[50px]'
         }`}
       />
 
       {/* Architectural Vertical Hairline Divider */}
       <div
         aria-hidden="true"
-        className={`w-px shrink-0 bg-gradient-to-b from-transparent via-white/45 to-transparent ${
-          isDesktop ? 'h-14' : 'h-11 sm:h-12'
+        className={`w-px shrink-0 bg-gradient-to-b from-transparent via-slate-300/90 to-transparent ${
+          isDesktop ? 'h-12' : 'h-10 sm:h-11'
         }`}
       />
 
       {/* Editorial Institutional Wordmark Stack (Strictly University-Level — Zero Specific Department Mention) */}
       <div className="min-w-0 flex-1">
         <p
-          className={`font-semibold uppercase tracking-[0.13em] text-sky-100/95 leading-[1.25] line-clamp-2 mb-1 drop-shadow-[0_1px_4px_rgba(2,6,23,0.7)] ${
-            isDesktop ? 'text-[10.5px]' : 'text-[9.5px] sm:text-[10px]'
+          className={`font-bold uppercase tracking-[0.11em] text-[var(--brand-primary)] leading-[1.25] line-clamp-2 mb-0.5 ${
+            isDesktop ? 'text-[10.5px]' : 'text-[9px] sm:text-[10px]'
           }`}
         >
           {cleanUniversityName}
         </p>
         <p
-          className={`font-display font-extrabold tracking-[-0.03em] text-white truncate leading-none drop-shadow-[0_2px_12px_rgba(2,6,23,0.62)] ${
-            isDesktop ? 'text-[25px] xl:text-[28px]' : 'text-[20px] sm:text-[22px]'
+          className={`font-display font-extrabold tracking-[-0.03em] text-slate-950 truncate leading-none ${
+            isDesktop ? 'text-[24px] xl:text-[27px]' : 'text-[19px] sm:text-[21px]'
           }`}
         >
           {appShortName}
         </p>
-        <div className="mt-1.5 flex items-center gap-2 min-w-0">
+        <div className="mt-1 flex items-center gap-2 min-w-0">
           <span
             aria-hidden="true"
-            className="w-4 h-[1.5px] bg-sky-300 shrink-0 shadow-[0_0_8px_rgba(125,211,252,0.7)]"
+            className="w-4 h-[1.5px] bg-[var(--brand-primary)]/70 shrink-0 rounded-full"
           />
           <p
-            className={`font-medium tracking-[0.015em] text-white/95 truncate leading-tight drop-shadow-[0_1px_5px_rgba(2,6,23,0.68)] ${
-              isDesktop ? 'text-[12.5px]' : 'text-[11.5px] sm:text-[12px]'
+            className={`font-medium tracking-[0.01em] text-slate-600 truncate leading-tight ${
+              isDesktop ? 'text-[12px]' : 'text-[11px] sm:text-[11.5px]'
             }`}
           >
             University &amp; Department Operations Suite
@@ -310,9 +309,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   return (
     <div
       data-testid="signin-gate-page"
-      className="h-[100dvh] w-full relative overflow-hidden bg-[#061022] flex items-center justify-center p-0 sm:p-4 lg:p-6"
+      className="h-[100dvh] w-full relative overflow-hidden bg-[#E9EFF6] flex items-center justify-center p-0 sm:p-4 lg:p-6"
     >
-      {/* Full-Viewport Ambient Campus Backdrop */}
+      {/* Full-Viewport Soft Watercolor Ambient Backdrop */}
       {!heroImageFailed && (
         <img
           src={LOGIN_CAMPUS_IMAGE}
@@ -320,66 +319,30 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           aria-hidden="true"
           referrerPolicy="no-referrer"
           onError={() => setHeroImageFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-45 blur-xl scale-105 select-none pointer-events-none"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-25 blur-2xl scale-110 select-none pointer-events-none"
         />
       )}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 login-grid-pattern opacity-45 pointer-events-none"
-      />
       <div
         aria-hidden="true"
         className="absolute inset-0 pointer-events-none"
         style={{
           background:
-            'radial-gradient(960px 540px at 14% 10%, rgba(var(--brand-primary-rgb), 0.32), transparent 64%), radial-gradient(780px 460px at 88% 90%, rgba(14, 165, 233, 0.2), transparent 64%), linear-gradient(160deg, rgba(5, 13, 29, 0.72) 0%, rgba(7, 17, 38, 0.78) 50%, rgba(4, 10, 22, 0.9) 100%)',
+            'radial-gradient(960px 540px at 14% 10%, rgba(var(--brand-primary-rgb), 0.12), transparent 64%), radial-gradient(780px 460px at 88% 90%, rgba(14, 165, 233, 0.1), transparent 64%), linear-gradient(160deg, rgba(244, 247, 251, 0.86) 0%, rgba(235, 241, 248, 0.9) 55%, rgba(226, 234, 244, 0.94) 100%)',
         }}
       />
 
       {/* Viewport-Locked Sculpted Architectural Split-Stage Pavilion */}
-      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1140px] lg:h-[min(672px,calc(100dvh-3rem))] xl:h-[min(696px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-white/15 shadow-[0_38px_100px_-22px_rgba(2,6,23,0.9)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
-        {/* Left Sunlit Campus Showcase (Desktop) */}
-        <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#08152C] text-white flex-col justify-between p-8 xl:p-10 min-h-0 h-full">
-          {!heroImageFailed ? (
-            <img
-              src={LOGIN_CAMPUS_IMAGE}
-              alt={`${settings.universityName || 'University'} campus`}
-              loading="eager"
-              decoding="async"
-              fetchPriority="high"
-              referrerPolicy="no-referrer"
-              onError={() => setHeroImageFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-[center_48%] select-none pointer-events-none"
-            />
-          ) : (
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-br from-[#0A1733] via-[#132956] to-[#060D1E]"
-            />
-          )}
-
-          {/* Surgical Top Edge Scrim */}
+      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1160px] lg:h-[min(680px,calc(100dvh-3rem))] xl:h-[min(704px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-slate-900/10 shadow-[0_30px_80px_-24px_rgba(15,23,42,0.22)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
+        {/* Left Sunlit Watercolor Campus Showcase (Desktop) */}
+        <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#FAF9F5] text-slate-900 flex-col justify-between p-7 xl:p-9 min-h-0 h-full">
+          {/* Subtle Top Accent Hairline */}
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 top-0 h-[34%] pointer-events-none"
-            style={{
-              background:
-                'linear-gradient(180deg, rgba(4, 12, 30, 0.84) 0%, rgba(6, 18, 42, 0.48) 58%, rgba(6, 18, 42, 0) 100%)',
-            }}
-          />
-
-          {/* Surgical Bottom Edge Scrim */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-0 bottom-0 h-[42%] pointer-events-none"
-            style={{
-              background:
-                'linear-gradient(0deg, rgba(4, 10, 24, 0.94) 0%, rgba(5, 14, 32, 0.72) 52%, rgba(5, 14, 32, 0) 100%)',
-            }}
+            className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[var(--brand-primary)] via-sky-500/75 to-emerald-500/60"
           />
 
           {/* Top Institutional Crest & Title Lockup */}
-          <header className="relative z-10">
+          <header className="relative z-10 shrink-0">
             <InstitutionalBrandLockup
               logoSrc={logoSrc}
               appShortName={appShortName}
@@ -397,27 +360,68 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             )}
           </header>
 
+          {/* Center Full Panoramic Watercolor Campus Illustration (Full-Bleed & Seamlessly Blended) */}
+          <div className="relative z-10 flex-1 min-h-0 flex items-center justify-center -mx-7 xl:-mx-9 my-1 overflow-hidden">
+            {!heroImageFailed ? (
+              <div className="relative w-full h-full flex items-center justify-center">
+                <img
+                  src={LOGIN_CAMPUS_IMAGE}
+                  alt={`${settings.universityName || 'University'} campus watercolor illustration`}
+                  data-testid="login-campus-illustration"
+                  loading="eager"
+                  decoding="async"
+                  fetchPriority="high"
+                  referrerPolicy="no-referrer"
+                  onError={() => setHeroImageFailed(true)}
+                  className="w-full h-full object-contain object-center mix-blend-multiply select-none pointer-events-none"
+                />
+                {/* Feather top & bottom paper edges organically into #FAF9F5 */}
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-0 h-7 pointer-events-none"
+                  style={{
+                    background:
+                      'linear-gradient(180deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
+                  }}
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-7 pointer-events-none"
+                  style={{
+                    background:
+                      'linear-gradient(0deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
+                  }}
+                />
+              </div>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="w-full h-full bg-gradient-to-br from-slate-100 via-sky-50 to-emerald-50"
+              />
+            )}
+          </div>
+
           {/* Bottom Compact Architectural Overview Bar */}
-          <div className="relative z-10 space-y-3 mt-auto">
-            <p className="login-desktop-lead max-w-[520px] text-[13.5px] xl:text-[14.5px] font-medium leading-relaxed text-white/95 drop-shadow-[0_1px_6px_rgba(2,6,23,0.7)] [text-wrap:balance]">
+          <div className="relative z-10 space-y-2.5 shrink-0">
+            <p className="login-desktop-lead max-w-[540px] text-[13px] xl:text-[13.5px] font-medium leading-relaxed text-slate-600 [text-wrap:balance]">
               Centralized registrations, role-scoped staff check-in portals, and instant verification passes.
             </p>
 
-            <div className="login-desktop-panel rounded-2xl bg-[#051024]/74 backdrop-blur-xl border border-white/16 px-4 py-3.5 shadow-[0_20px_48px_-18px_rgba(2,6,23,0.82)] grid grid-cols-3 divide-x divide-white/14">
+            <div className="login-desktop-panel rounded-2xl bg-white/92 backdrop-blur-md border border-slate-200/90 px-4 py-3 shadow-[0_12px_30px_-16px_rgba(15,23,42,0.14)] grid grid-cols-3 divide-x divide-slate-200/80">
               {SUITE_CAPABILITIES.map((item) => (
                 <div
                   key={item.index}
                   className="px-3 first:pl-0.5 last:pr-0.5 min-w-0"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono-tabular text-[11px] font-semibold text-sky-300 shrink-0">
+                    <span className="font-mono-tabular text-[11px] font-bold text-[var(--brand-primary)] shrink-0">
                       {item.index}.
                     </span>
-                    <p className="text-[12.5px] font-semibold text-white tracking-tight truncate">
+                    <p className="text-[12.5px] font-bold text-slate-900 tracking-tight truncate">
                       {item.title}
                     </p>
                   </div>
-                  <p className="text-[11px] text-slate-200/88 mt-0.5 truncate">
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                     {item.detail}
                   </p>
                 </div>
@@ -426,37 +430,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           </div>
         </aside>
 
-        {/* Mobile & Tablet Sunlit Campus Showcase Crown (< lg) */}
-        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#08152C] text-white px-5 pt-5 pb-10 sm:px-7 sm:pt-6 sm:pb-10 h-[212px] sm:h-[228px] flex flex-col justify-start shrink-0">
-          {!heroImageFailed ? (
-            <img
-              src={LOGIN_CAMPUS_IMAGE}
-              alt={`${settings.universityName || 'University'} campus`}
-              referrerPolicy="no-referrer"
-              onError={() => setHeroImageFailed(true)}
-              className="absolute inset-0 w-full h-full object-cover object-[center_58%] select-none pointer-events-none"
-            />
-          ) : (
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-br from-[#0A1733] via-[#132956] to-[#060D1E]"
-            />
-          )}
+        {/* Mobile & Tablet Sunlit Watercolor Campus Crown (< lg) */}
+        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#FAF9F5] text-slate-900 px-4 pt-4 pb-5 sm:px-6 sm:pt-5 sm:pb-6 flex flex-col gap-1 shrink-0">
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 top-0 h-[62%] pointer-events-none"
-            style={{
-              background:
-                'linear-gradient(180deg, rgba(4, 12, 30, 0.86) 0%, rgba(6, 18, 42, 0.56) 56%, rgba(6, 18, 42, 0) 100%)',
-            }}
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-0 bottom-0 h-[26%] pointer-events-none"
-            style={{
-              background:
-                'linear-gradient(0deg, rgba(4, 10, 24, 0.52) 0%, rgba(4, 10, 24, 0) 100%)',
-            }}
+            className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[var(--brand-primary)] via-sky-500/75 to-emerald-500/60"
           />
           <div className="relative z-10">
             <InstitutionalBrandLockup
@@ -466,10 +444,37 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               size="compact"
             />
           </div>
+          {!heroImageFailed && (
+            <div className="relative -mx-4 sm:-mx-6 -mt-1 overflow-hidden">
+              <img
+                src={LOGIN_CAMPUS_IMAGE}
+                alt={`${settings.universityName || 'University'} campus watercolor illustration`}
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImageFailed(true)}
+                className="w-full aspect-[16/9] max-h-[192px] sm:max-h-[224px] object-contain object-center mix-blend-multiply select-none pointer-events-none"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 top-0 h-5 pointer-events-none"
+                style={{
+                  background:
+                    'linear-gradient(180deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
+                }}
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-5 pointer-events-none"
+                style={{
+                  background:
+                    'linear-gradient(0deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
+                }}
+              />
+            </div>
+          )}
         </header>
 
         {/* Right / Main Sculpted Sign-In Sanctuary */}
-        <main className="login-form-panel relative z-10 -mt-5 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_30px_rgba(4,10,24,0.22)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh lg:border-l lg:border-slate-200/75 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
+        <main className="login-form-panel relative z-10 -mt-4 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_28px_rgba(15,23,42,0.08)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh border-t border-slate-200/80 lg:border-t-0 lg:border-l lg:border-slate-200/80 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
           {/* Core Sign-In Composition */}
           <div className="w-full max-w-[376px] mx-auto my-auto py-2 sm:py-3">
             {/* Same Login Page — 3-Tier Portal Section Switcher (University / Department / Staff) */}

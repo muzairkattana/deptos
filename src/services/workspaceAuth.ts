@@ -355,7 +355,7 @@ export async function syncFormToGoogleSheet(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        properties: { title: `${form.title} — DeptOS Responses` },
+        properties: { title: `${form.title} — UETMEvents Responses` },
         sheets: [{ properties: { title: firstSheetTitle } }],
       }),
     });

@@ -240,7 +240,7 @@ export function parseBackupJson(raw: string): AppStateBackup {
     !Array.isArray(parsed.notes) ||
     !parsed.settings
   ) {
-    throw new Error('Invalid DeptOS backup file format.');
+    throw new Error('Invalid UETMEvents backup file format.');
   }
   return parsed as AppStateBackup;
 }
@@ -249,7 +249,7 @@ export function getAppsScriptTemplate(settings: DeptSettings): string {
   const safeDept = (settings.departmentName || 'Organization Workspace').replace(/'/g, '');
   const safeOrg = (settings.universityName || 'Organization').replace(/'/g, '');
   return `/**
- * DeptOS — Universal Google Apps Script Backend (Free 2-Minute Cloud Deployment)
+ * UETMEvents — Universal Google Apps Script Backend (Free 2-Minute Cloud Deployment)
  * Organization: ${safeOrg} — ${safeDept}
  *
  * Setup:
@@ -265,7 +265,7 @@ function doPost(e) {
     var action = payload.action || 'ping';
 
     if (action === 'ping') {
-      return jsonResponse({ ok: true, service: 'DeptOS Universal Apps Script Backend', org: '${safeOrg}' });
+      return jsonResponse({ ok: true, service: 'UETMEvents Universal Apps Script Backend', org: '${safeOrg}' });
     }
 
     if (action === 'createFormAndSheet') {
@@ -352,7 +352,7 @@ function doPost(e) {
     }
 
     if (action === 'saveWorkspaceSnapshot' && payload.workspaceId && payload.snapshot) {
-      var folderNameSync = 'DeptOS Cloud Sync';
+      var folderNameSync = 'UETMEvents Cloud Sync';
       var syncFolders = DriveApp.getFoldersByName(folderNameSync);
       var syncFolder = syncFolders.hasNext() ? syncFolders.next() : DriveApp.createFolder(folderNameSync);
       var snapName = 'workspace_' + payload.workspaceId + '.json';

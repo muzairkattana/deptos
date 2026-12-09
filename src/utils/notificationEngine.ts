@@ -92,6 +92,7 @@ export function buildWorkspaceNotifications(params: {
   readState?: NotificationReadState;
   offlineQueueCount?: number;
   senderWarning?: string;
+  senderAccountMismatch?: boolean;
   nowMs?: number;
 }): WorkspaceNotificationItem[] {
   const {
@@ -101,6 +102,7 @@ export function buildWorkspaceNotifications(params: {
     readState = { readIds: [], dismissedIds: [] },
     offlineQueueCount = 0,
     senderWarning = '',
+    senderAccountMismatch = false,
     nowMs = Date.now(),
   } = params;
 
@@ -251,13 +253,15 @@ export function buildWorkspaceNotifications(params: {
 
   if (senderWarning.trim()) {
     pushItem({
-      id: 'mail-sender-unverified',
+      id: senderAccountMismatch ? 'mail-account-mismatch' : 'mail-sender-unverified',
       category: 'email',
       severity: 'warning',
-      title: 'University sender email awaits verification',
+      title: senderAccountMismatch
+        ? 'Brevo API key still linked to old account'
+        : 'University sender email awaits verification',
       message: senderWarning.trim(),
       createdAt: new Date(nowMs).toISOString(),
-      actionLabel: 'Verify Sender',
+      actionLabel: senderAccountMismatch ? 'Switch Brevo Account' : 'Verify Sender',
       target: 'bulk_email',
     });
   }

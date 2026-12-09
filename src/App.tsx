@@ -293,7 +293,11 @@ import { SectionLoadingCard, SystemLoadingScreen } from './components/SystemLoad
 import { resolveBootLoadingMode } from './utils/loadingScreen';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
 import type { WorkspaceFeatureItem } from './utils/workspaceSearch';
-import { computeUniversityShortName } from './utils/brandingEngine';
+import {
+  computeUniversityShortName,
+  normalizeLegacyBrandShortName,
+  SYSTEM_BRAND_NAME,
+} from './utils/brandingEngine';
 import { isAppLockConfigured } from './utils/appLock';
 import type { AttendanceMarkedEvent } from './components/AttendanceView';
 import type {
@@ -457,7 +461,7 @@ export default function App() {
               : DEFAULT_SETTINGS.departmentName,
           universityShortName:
             parsed.universityShortName !== undefined
-              ? parsed.universityShortName
+              ? normalizeLegacyBrandShortName(parsed.universityShortName) || SYSTEM_BRAND_NAME
               : DEFAULT_SETTINGS.universityShortName,
         };
       }
@@ -5869,8 +5873,9 @@ export default function App() {
   }, [session, staffSession, formIdSetForInbox, currentWorkspaceScopeId]);
 
   // Fetch Brevo mail status once per admin session so Queries Inbox & Notifications reflect live sender status
+  const isAdminSessionActive = Boolean(session) && !staffSession;
   useEffect(() => {
-    if (!session || staffSession) return;
+    if (!isAdminSessionActive) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     let cancelled = false;
     void fetchBrevoStatus(false)
@@ -5881,7 +5886,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [session?.workspaceId, staffSession]);
+  }, [isAdminSessionActive, session?.workspaceId]);
 
   // Auto-flush offline student queries when coming online & track pending offline queue count
   useEffect(() => {
@@ -6030,6 +6035,7 @@ export default function App() {
         readState: notificationReadState,
         offlineQueueCount: pendingOfflineCount,
         senderWarning: brevoStatusSummary?.senderWarning || '',
+        senderAccountMismatch: Boolean(brevoStatusSummary?.accountMismatch),
       }),
     [
       forms,
@@ -6038,6 +6044,7 @@ export default function App() {
       notificationReadState,
       pendingOfflineCount,
       brevoStatusSummary?.senderWarning,
+      brevoStatusSummary?.accountMismatch,
     ]
   );
 
@@ -6389,7 +6396,7 @@ export default function App() {
       {
         id: 'setting-install-app',
         title: 'Install Mobile App & Offline Mode (PWA)',
-        subtitle: 'Install DeptOS on phone or desktop home screen for full offline data access',
+        subtitle: 'Install UETMEvents on phone or desktop home screen for full offline data access',
         category: 'Setting',
         locationLabel: 'Settings → Mobile App Install',
         keywords: ['install', 'pwa', 'mobile app', 'phone', 'android', 'ios', 'home screen', 'offline app'],
@@ -9216,7 +9223,7 @@ export default function App() {
                   >
                     <optgroup label="University Level (All-University)">
                       <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
-                        University Level — {universityRegistry.universityBranding.universityShortName || 'Central'} (Central Portal)
+                        University Level — {normalizeLegacyBrandShortName(universityRegistry.universityBranding.universityShortName) || SYSTEM_BRAND_NAME} (Central Portal)
                       </option>
                     </optgroup>
                     <optgroup label="Department Portals">

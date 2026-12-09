@@ -331,7 +331,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                             />
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">
+                        <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-4 break-words leading-relaxed">
                           {item.message}
                         </p>
                         <div className="mt-1.5 flex items-center gap-2 text-[10px]">

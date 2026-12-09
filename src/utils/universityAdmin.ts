@@ -4,6 +4,7 @@ import type {
   UniversityBrandingConfig,
   UniversityRegistryState,
 } from '../types';
+import { normalizeLegacyBrandShortName, SYSTEM_BRAND_NAME } from './brandingEngine';
 
 export const DEPT_ACCESS_DOC_PREFIX = 'deptacc_';
 export const UNIVERSITY_MASTER_CONFIG_ID = 'university_master';
@@ -281,7 +282,8 @@ export function createDefaultUniversityRegistry(baseSettings: DeptSettings): Uni
   const universityBranding: UniversityBrandingConfig = {
     universityName:
       baseSettings.universityName?.trim() || 'University of Engineering and Technology Mardan',
-    universityShortName: baseSettings.universityShortName?.trim() || 'UETM',
+    universityShortName:
+      normalizeLegacyBrandShortName(baseSettings.universityShortName) || SYSTEM_BRAND_NAME,
     tagline: baseSettings.tagline?.trim() || 'Academic Excellence · Research · Innovation',
     address: baseSettings.address?.trim() || 'Charsadda Road, Mardan, Khyber Pakhtunkhwa',
     universityLogoDataUrl: baseSettings.universityLogoDataUrl || '',
@@ -334,7 +336,10 @@ export function applyUniversityBrandingToDepartmentSettings(
   const next: DeptSettings = {
     ...deptSettings,
     universityName: uniBranding.universityName || deptSettings.universityName,
-    universityShortName: uniBranding.universityShortName || deptSettings.universityShortName,
+    universityShortName:
+      normalizeLegacyBrandShortName(uniBranding.universityShortName) ||
+      normalizeLegacyBrandShortName(deptSettings.universityShortName) ||
+      SYSTEM_BRAND_NAME,
     tagline: uniBranding.tagline || deptSettings.tagline,
     address: uniBranding.address || deptSettings.address,
     universityLogoDataUrl: uniBranding.universityLogoDataUrl || deptSettings.universityLogoDataUrl,
@@ -451,9 +456,21 @@ export function readLocalUniversityRegistry(): UniversityRegistryState | null {
     if (!parsed || !parsed.universityBranding || !Array.isArray(parsed.departments)) {
       return null;
     }
-    const sanitized = stripCredentialsFromUniversityRegistry(parsed);
-    // Immediately rewrite if legacy cached password hashes existed in localStorage
-    if (parsed.departments.some((d) => Boolean(d.passwordHash || d.passwordSalt))) {
+    const normalizedShort =
+      normalizeLegacyBrandShortName(parsed.universityBranding.universityShortName) ||
+      SYSTEM_BRAND_NAME;
+    const sanitized: UniversityRegistryState = {
+      ...stripCredentialsFromUniversityRegistry(parsed),
+      universityBranding: {
+        ...parsed.universityBranding,
+        universityShortName: normalizedShort,
+      },
+    };
+    // Immediately rewrite if legacy cached password hashes or legacy DeptOS name existed in localStorage
+    if (
+      parsed.departments.some((d) => Boolean(d.passwordHash || d.passwordSalt)) ||
+      parsed.universityBranding.universityShortName !== normalizedShort
+    ) {
       try {
         window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(sanitized));
       } catch {

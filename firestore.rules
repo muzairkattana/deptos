@@ -31,7 +31,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email_verified == true && request.auth.token.email == 'uzairkattana@gmail.com') ||
+        (request.auth.token.email_verified == true && request.auth.token.email == '23mdbcs468@uetmardan.edu.pk') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }

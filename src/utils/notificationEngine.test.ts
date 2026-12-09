@@ -88,4 +88,18 @@ test('buildWorkspaceNotifications respects read and dismissed state and detects 
   assert.equal(unreadFirst.read, false);
   const readQuery = items.find((i) => i.id === 'query-q-1');
   assert.equal(readQuery?.read, true);
+
+  // Account mismatch emits dedicated switch-account alert
+  const mismatchItems = buildWorkspaceNotifications({
+    forms: [makeForm()],
+    records: [],
+    emailThreads: [],
+    senderWarning: 'Server BREVO_API_KEY is still connected to old Brevo account.',
+    senderAccountMismatch: true,
+    nowMs: Date.parse('2026-12-06T12:00:00.000Z'),
+  });
+  assert.equal(mismatchItems.length, 1);
+  assert.equal(mismatchItems[0].id, 'mail-account-mismatch');
+  assert.equal(mismatchItems[0].title, 'Brevo API key still linked to old account');
+  assert.equal(mismatchItems[0].actionLabel, 'Switch Brevo Account');
 });

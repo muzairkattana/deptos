@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "UETM — University Operations & AI Suite",
-  "short_name": "UETM",
+  "name": "UETMEvents — University Operations & Event Suite",
+  "short_name": "UETMEvents",
   "description": "Installable university & department AI management app for forms, records, QR passes, certificates, and campus tools.",
   "start_url": "/",
   "scope": "/",

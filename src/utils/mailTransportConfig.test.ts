@@ -49,19 +49,21 @@ test('resolves SMTP-only mode using Brevo SMTP Relay credentials and institution
   assert.equal(cfg.senderEmail, 'coordinator@uetmardan.edu.pk');
   assert.equal(cfg.misplacedSmtpKeyWarning, undefined);
 
-  // When only BREVO_SMTP_KEY is supplied, warn about implicit fallback login on account switches
+  // When only BREVO_SMTP_KEY is supplied without BREVO_SMTP_USER, do NOT silently fall back to an old account login
   const minimalSmtp = resolveMailTransportConfig({
     BREVO_SMTP_KEY: 'xsmtpsib-minimal-key',
   });
-  assert.equal(minimalSmtp.mode, 'smtp');
-  assert.equal(minimalSmtp.primaryTransport, 'smtp');
+  assert.equal(minimalSmtp.mode, 'none');
+  assert.equal(minimalSmtp.primaryTransport, 'none');
+  assert.equal(minimalSmtp.hasSmtpConfig, false);
   assert.equal(minimalSmtp.smtpUser, DEFAULT_BREVO_SMTP_USER);
+  assert.equal(minimalSmtp.smtpUser, '');
   assert.equal(minimalSmtp.smtpUserIsExplicit, false);
   assert.equal(Boolean(minimalSmtp.smtpUserFallbackWarning), true);
   assert.equal(minimalSmtp.senderEmail, DEFAULT_UNIVERSITY_SENDER_EMAIL);
 });
 
-test('auto-detects xsmtpsib key placed in BREVO_API_KEY and activates SMTP with default login', () => {
+test('auto-detects xsmtpsib key placed in BREVO_API_KEY and activates SMTP when BREVO_SMTP_USER is set', () => {
   const withUser = resolveMailTransportConfig({
     BREVO_API_KEY: 'xsmtpsib-misplaced-key',
     BREVO_SMTP_USER: 'demo-login@smtp-brevo.com',
@@ -77,10 +79,11 @@ test('auto-detects xsmtpsib key placed in BREVO_API_KEY and activates SMTP with 
   const withoutUser = resolveMailTransportConfig({
     BREVO_API_KEY: 'xsmtpsib-misplaced-key',
   });
-  assert.equal(withoutUser.mode, 'smtp');
-  assert.equal(withoutUser.primaryTransport, 'smtp');
-  assert.equal(withoutUser.hasSmtpConfig, true);
-  assert.equal(withoutUser.smtpUser, DEFAULT_BREVO_SMTP_USER);
+  assert.equal(withoutUser.mode, 'none');
+  assert.equal(withoutUser.primaryTransport, 'none');
+  assert.equal(withoutUser.hasSmtpConfig, false);
+  assert.equal(withoutUser.smtpUser, '');
+  assert.equal(Boolean(withoutUser.smtpUserFallbackWarning), true);
   assert.equal(withoutUser.senderEmail, DEFAULT_UNIVERSITY_SENDER_EMAIL);
 });
 

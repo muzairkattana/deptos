@@ -149,6 +149,8 @@ export interface BrevoVerifiedSenderInput {
 export interface ResolvedVerifiedSenderResult {
   sender: { name: string; email: string } | null;
   fallbackApplied: boolean;
+  accountMismatch?: boolean;
+  connectedAccountEmail?: string;
   unverifiedRequestedEmail?: string;
   suggestedReplyTo?: { email: string; name?: string };
   warning?: string;
@@ -156,8 +158,9 @@ export interface ResolvedVerifiedSenderResult {
 
 /**
  * Ensures Brevo always sends from an active verified sender (or authenticated domain).
- * If a requested or env sender email is not verified in Brevo, falls back to the active
- * verified Brevo sender and routes participant replies to the unverified email via Reply-To.
+ * If a requested or env sender email is not verified in Brevo, detects whether the server's
+ * BREVO_API_KEY is still linked to a different Brevo account (accountMismatch) and routes
+ * participant replies to the target university email via Reply-To until switched/verified.
  */
 export function resolveVerifiedBrevoSender(params: {
   requestedEmail?: string;
@@ -201,17 +204,20 @@ export function resolveVerifiedBrevoSender(params: {
         params.envSenderName ||
         activeSenders[0]?.name ||
         params.accountName ||
-        'Department Portal',
+        'UETMEvents Portal',
       100
-    ) || 'Department Portal';
+    ) || 'UETMEvents Portal';
 
   const reqEmail = String(params.requestedEmail || '').trim().toLowerCase();
   const envEmail = String(params.envSenderEmail || '').trim().toLowerCase();
+  const normAccountEmail = isValidEmailAddress(params.accountEmail || '')
+    ? String(params.accountEmail).trim().toLowerCase()
+    : '';
   const primaryVerified =
     activeSenders[0] ||
-    (isValidEmailAddress(params.accountEmail || '')
+    (normAccountEmail
       ? {
-          email: String(params.accountEmail).trim().toLowerCase(),
+          email: normAccountEmail,
           name: sanitizeEmailHeaderText(params.accountName || '', 100),
         }
       : null);
@@ -221,15 +227,22 @@ export function resolveVerifiedBrevoSender(params: {
       return {
         sender: { name: preferredName, email: reqEmail },
         fallbackApplied: false,
+        accountMismatch: false,
+        connectedAccountEmail: normAccountEmail || undefined,
       };
     }
     if (primaryVerified) {
+      const accountMismatch = Boolean(normAccountEmail && normAccountEmail !== reqEmail);
       return {
         sender: { name: preferredName, email: primaryVerified.email },
         fallbackApplied: true,
+        accountMismatch,
+        connectedAccountEmail: normAccountEmail || undefined,
         unverifiedRequestedEmail: reqEmail,
         suggestedReplyTo: { email: reqEmail, name: preferredName },
-        warning: `Sender "${reqEmail}" is not verified yet. Sending via verified sender "${primaryVerified.email}" with replies routed to "${reqEmail}".`,
+        warning: accountMismatch
+          ? `Server BREVO_API_KEY is still connected to Brevo account "${normAccountEmail}" instead of "${reqEmail}". Update BREVO_API_KEY, BREVO_SMTP_USER, and BREVO_SMTP_KEY in Server Secrets / Vercel with keys from your "${reqEmail}" Brevo account.`
+          : `Sender "${reqEmail}" is not verified yet. Sending via verified sender "${primaryVerified.email}" with replies routed to "${reqEmail}".`,
       };
     }
   }
@@ -239,15 +252,22 @@ export function resolveVerifiedBrevoSender(params: {
       return {
         sender: { name: preferredName, email: envEmail },
         fallbackApplied: false,
+        accountMismatch: false,
+        connectedAccountEmail: normAccountEmail || undefined,
       };
     }
     if (primaryVerified) {
+      const accountMismatch = Boolean(normAccountEmail && normAccountEmail !== envEmail);
       return {
         sender: { name: preferredName, email: primaryVerified.email },
         fallbackApplied: true,
+        accountMismatch,
+        connectedAccountEmail: normAccountEmail || undefined,
         unverifiedRequestedEmail: envEmail,
         suggestedReplyTo: { email: envEmail, name: preferredName },
-        warning: `Configured sender "${envEmail}" is not verified yet. Using verified sender "${primaryVerified.email}" with replies routed to "${envEmail}".`,
+        warning: accountMismatch
+          ? `Server BREVO_API_KEY is still connected to Brevo account "${normAccountEmail}" instead of "${envEmail}". Replace BREVO_API_KEY, BREVO_SMTP_USER, and BREVO_SMTP_KEY in Server Secrets / Vercel with keys from your "${envEmail}" Brevo account.`
+          : `Configured sender "${envEmail}" is not verified yet. Using verified sender "${primaryVerified.email}" with replies routed to "${envEmail}".`,
       };
     }
   }
@@ -256,10 +276,11 @@ export function resolveVerifiedBrevoSender(params: {
     return {
       sender: { name: preferredName, email: primaryVerified.email },
       fallbackApplied: false,
+      accountMismatch: false,
+      connectedAccountEmail: normAccountEmail || undefined,
     };
   }
-
-  return { sender: null, fallbackApplied: false };
+  return { sender: null, fallbackApplied: false, accountMismatch: false };
 }
 
 export function validateBrevoAttachment(

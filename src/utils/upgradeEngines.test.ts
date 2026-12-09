@@ -268,6 +268,10 @@ test('computeUniversityShortName automatically creates concise home-screen app n
     'NUST'
   );
   assert.equal(computeUniversityShortName('University of Engineering and Technology Mardan', 'MyUni'), 'MyUni');
+  assert.equal(computeUniversityShortName('University of Engineering and Technology Mardan', 'DeptOS'), 'UETMEvents');
+  assert.equal(computeUniversityShortName('University of Engineering and Technology Mardan', 'deptos'), 'UETMEvents');
+  assert.equal(computeUniversityShortName('University of Engineering and Technology Mardan', 'CampusOS'), 'UETMEvents');
+  assert.equal(computeUniversityShortName('University of Engineering and Technology Mardan', 'UETMEvents'), 'UETMEvents');
 });
 
 test('App Lock validates 4-6 digit PINs, hashes with PBKDF2, verifies accurately, and detects PIN/Biometric lock states', async () => {

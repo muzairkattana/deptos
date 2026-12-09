@@ -17,7 +17,6 @@ interface VercelResponse extends ServerResponse {
 const BREVO_API_BASE = 'https://api.brevo.com/v3';
 const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 const DEFAULT_BREVO_SMTP_PORT = 587;
-const DEFAULT_BREVO_SMTP_USER = 'c6b2ac001@smtp-brevo.com';
 const DEFAULT_UNIVERSITY_SENDER_EMAIL = '23mdbcs468@uetmardan.edu.pk';
 const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
 const LEGACY_UETM_SITE_LOGO_URL =
@@ -46,6 +45,8 @@ interface BrevoVerifiedSenderInput {
 interface ResolvedVerifiedSenderResult {
   sender: { name: string; email: string } | null;
   fallbackApplied: boolean;
+  accountMismatch?: boolean;
+  connectedAccountEmail?: string;
   unverifiedRequestedEmail?: string;
   suggestedReplyTo?: { email: string; name?: string };
   warning?: string;
@@ -329,7 +330,7 @@ function resolveMailConfig(): ResolvedMailConfig {
   const restApiKey = apiKeyIsSmtp ? '' : rawApiKey;
   const smtpKey = rawSmtpKey || (apiKeyIsSmtp ? rawApiKey : '');
   const smtpUserIsExplicit = Boolean(rawSmtpUser);
-  const smtpUser = rawSmtpUser || (smtpKey ? DEFAULT_BREVO_SMTP_USER : '');
+  const smtpUser = rawSmtpUser;
   const senderEmail = rawSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL;
 
   const hasRestApiKey = Boolean(restApiKey);
@@ -358,7 +359,7 @@ function resolveMailConfig(): ResolvedMailConfig {
 
   const smtpUserFallbackWarning =
     Boolean(smtpKey) && !smtpUserIsExplicit
-      ? 'BREVO_SMTP_USER is not explicitly set in server environment variables; falling back to the previous default login. If you switched Brevo accounts, set BREVO_SMTP_USER to your new account’s SMTP Login.'
+      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your 23mdbcs468@uetmardan.edu.pk Brevo account.'
       : undefined;
 
   return {
@@ -624,55 +625,83 @@ function resolveVerifiedSender(params: {
         params.envSenderName ||
         activeSenders[0]?.name ||
         params.accountName ||
-        'Department Portal',
+        'UETMEvents Portal',
       100
-    ) || 'Department Portal';
+    ) || 'UETMEvents Portal';
 
   const reqEmail = String(params.requestedEmail || '').trim().toLowerCase();
   const envEmail = String(params.envSenderEmail || '').trim().toLowerCase();
+  const normAccountEmail = isValidEmailAddress(params.accountEmail || '')
+    ? String(params.accountEmail).trim().toLowerCase()
+    : '';
   const primaryVerified =
     activeSenders[0] ||
-    (isValidEmailAddress(params.accountEmail || '')
+    (normAccountEmail
       ? {
-          email: String(params.accountEmail).trim().toLowerCase(),
+          email: normAccountEmail,
           name: sanitizeEmailHeaderText(params.accountName || '', 100),
         }
       : null);
 
   if (isValidEmailAddress(reqEmail)) {
     if (isVerifiedEmail(reqEmail)) {
-      return { sender: { name: preferredName, email: reqEmail }, fallbackApplied: false };
+      return {
+        sender: { name: preferredName, email: reqEmail },
+        fallbackApplied: false,
+        accountMismatch: false,
+        connectedAccountEmail: normAccountEmail || undefined,
+      };
     }
     if (primaryVerified) {
+      const accountMismatch = Boolean(normAccountEmail && normAccountEmail !== reqEmail);
       return {
         sender: { name: preferredName, email: primaryVerified.email },
         fallbackApplied: true,
+        accountMismatch,
+        connectedAccountEmail: normAccountEmail || undefined,
         unverifiedRequestedEmail: reqEmail,
         suggestedReplyTo: { email: reqEmail, name: preferredName },
-        warning: `Sender "${reqEmail}" is not verified yet. Sending via verified sender "${primaryVerified.email}" with replies routed to "${reqEmail}".`,
+        warning: accountMismatch
+          ? `Server BREVO_API_KEY is still connected to Brevo account "${normAccountEmail}" instead of "${reqEmail}". Replace BREVO_API_KEY, BREVO_SMTP_USER, and BREVO_SMTP_KEY in Server Secrets / Vercel with keys from your "${reqEmail}" Brevo account.`
+          : `Sender "${reqEmail}" is not verified yet. Sending via verified sender "${primaryVerified.email}" with replies routed to "${reqEmail}".`,
       };
     }
   }
 
   if (isValidEmailAddress(envEmail)) {
     if (isVerifiedEmail(envEmail)) {
-      return { sender: { name: preferredName, email: envEmail }, fallbackApplied: false };
+      return {
+        sender: { name: preferredName, email: envEmail },
+        fallbackApplied: false,
+        accountMismatch: false,
+        connectedAccountEmail: normAccountEmail || undefined,
+      };
     }
     if (primaryVerified) {
+      const accountMismatch = Boolean(normAccountEmail && normAccountEmail !== envEmail);
       return {
         sender: { name: preferredName, email: primaryVerified.email },
         fallbackApplied: true,
+        accountMismatch,
+        connectedAccountEmail: normAccountEmail || undefined,
         unverifiedRequestedEmail: envEmail,
         suggestedReplyTo: { email: envEmail, name: preferredName },
-        warning: `Configured sender "${envEmail}" is not verified yet. Using verified sender "${primaryVerified.email}" with replies routed to "${envEmail}".`,
+        warning: accountMismatch
+          ? `Server BREVO_API_KEY is still connected to Brevo account "${normAccountEmail}" instead of "${envEmail}". Replace BREVO_API_KEY, BREVO_SMTP_USER, and BREVO_SMTP_KEY in Server Secrets / Vercel with keys from your "${envEmail}" Brevo account.`
+          : `Configured sender "${envEmail}" is not verified yet. Using verified sender "${primaryVerified.email}" with replies routed to "${envEmail}".`,
       };
     }
   }
 
   if (primaryVerified) {
-    return { sender: { name: preferredName, email: primaryVerified.email }, fallbackApplied: false };
+    return {
+      sender: { name: preferredName, email: primaryVerified.email },
+      fallbackApplied: false,
+      accountMismatch: false,
+      connectedAccountEmail: normAccountEmail || undefined,
+    };
   }
-  return { sender: null, fallbackApplied: false };
+  return { sender: null, fallbackApplied: false, accountMismatch: false };
 }
 
 function resolveEffectiveReplyTo(
@@ -1282,8 +1311,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 resolvedDefault.sender?.name ||
                 accountRes.data?.companyName ||
                 '',
+              configuredSenderEmail: cfg.senderEmail,
               suggestedReplyTo: resolvedDefault.suggestedReplyTo?.email || cfg.senderEmail,
               senderFallbackApplied: resolvedDefault.fallbackApplied,
+              accountMismatch: Boolean(resolvedDefault.accountMismatch),
               unverifiedRequestedEmail: resolvedDefault.unverifiedRequestedEmail || '',
               senderWarning: resolvedDefault.warning || '',
             });

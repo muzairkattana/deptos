@@ -60,12 +60,12 @@ export interface MailErrorGuidance {
 
 export const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 export const DEFAULT_BREVO_SMTP_PORT = 587;
-export const DEFAULT_BREVO_SMTP_USER = 'c6b2ac001@smtp-brevo.com';
+export const DEFAULT_BREVO_SMTP_USER = '';
 export const DEFAULT_UNIVERSITY_SENDER_EMAIL = '23mdbcs468@uetmardan.edu.pk';
 
 export const VERCEL_MAIL_ENV_TEMPLATE = [
-  '# Paste in Vercel -> Project -> Settings -> Environment Variables -> Import .env',
-  '# Fill in your new Brevo account keys below (never commit real keys to GitHub)',
+  '# Paste in AI Studio -> Settings -> Secrets OR Vercel -> Project -> Settings -> Environment Variables',
+  '# Generate all keys from your 23mdbcs468@uetmardan.edu.pk Brevo account (never commit real keys to GitHub)',
   'BREVO_API_KEY=',
   'BREVO_SMTP_HOST=smtp-relay.brevo.com',
   'BREVO_SMTP_PORT=587',
@@ -73,7 +73,7 @@ export const VERCEL_MAIL_ENV_TEMPLATE = [
   'BREVO_SMTP_KEY=',
   'BREVO_TRANSPORT=auto',
   'BREVO_SENDER_EMAIL=23mdbcs468@uetmardan.edu.pk',
-  'BREVO_SENDER_NAME=Department of Computer Science — UET Mardan',
+  'BREVO_SENDER_NAME=UETMEvents — University of Engineering and Technology Mardan',
 ].join('\n');
 
 export function isBrevoSmtpKeyFormat(value?: string): boolean {
@@ -120,7 +120,7 @@ export function resolveMailTransportConfig(env: MailEnvInput): ResolvedMailTrans
       : DEFAULT_BREVO_SMTP_PORT;
 
   const smtpUserIsExplicit = Boolean(rawSmtpUser);
-  const smtpUser = rawSmtpUser || (smtpKey ? DEFAULT_BREVO_SMTP_USER : '');
+  const smtpUser = rawSmtpUser;
   const senderEmail = rawSenderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL;
 
   const hasRestApiKey = Boolean(restApiKey);
@@ -152,7 +152,7 @@ export function resolveMailTransportConfig(env: MailEnvInput): ResolvedMailTrans
 
   const smtpUserFallbackWarning =
     Boolean(smtpKey) && !smtpUserIsExplicit
-      ? 'BREVO_SMTP_USER is not explicitly set in server environment variables; falling back to the previous default login. If you switched Brevo accounts, set BREVO_SMTP_USER to your new account’s SMTP Login.'
+      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your 23mdbcs468@uetmardan.edu.pk Brevo account to enable SMTP Relay.'
       : undefined;
 
   return {

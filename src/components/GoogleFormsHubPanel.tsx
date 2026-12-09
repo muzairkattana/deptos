@@ -208,7 +208,7 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
       if (!silent) {
         onToast(
           added > 0
-            ? `Scraped ${added} new Google Form response(s) into DeptOS!`
+            ? `Scraped ${added} new Google Form response(s) into UETMEvents!`
             : `Scraped ${json.responses.length} row(s) — all responses are already synced.`,
           added > 0 ? 'success' : 'info'
         );
@@ -892,7 +892,7 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
                   Import Google Form Responses CSV (Upload or Paste)
                 </p>
                 <p className="text-[11px] text-slate-600">
-                  In Google Forms → Responses → click &ldquo;Download responses (.csv)&rdquo; or copy rows from Google Sheets and import them straight into DeptOS.
+                  In Google Forms → Responses → click &ldquo;Download responses (.csv)&rdquo; or copy rows from Google Sheets and import them straight into UETMEvents.
                 </p>
               </div>
               <div className="flex items-center gap-2">

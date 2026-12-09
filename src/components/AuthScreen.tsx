@@ -228,7 +228,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               </div>
               <div>
                 <span className="font-display text-lg font-bold text-slate-900 block leading-tight">
-                  {orgName.trim() ? computeUniversityShortName(orgName) : 'CampusOS'}
+                  {orgName.trim() ? computeUniversityShortName(orgName) : 'UETMEvents'}
                 </span>
                 <span className="text-xs font-medium text-[var(--brand-text-on-soft)]">
                   Installable Multi-Tenant University &amp; Dept App

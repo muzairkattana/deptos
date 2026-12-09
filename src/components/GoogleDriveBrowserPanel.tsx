@@ -112,12 +112,12 @@ export const GoogleDriveBrowserPanel: React.FC<GoogleDriveBrowserPanelProps> = (
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
         type: 'application/json',
       });
-      const fileName = `DeptOS-Workspace-Archive-${new Date().toISOString().slice(0, 10)}.json`;
+      const fileName = `UETMEvents-Workspace-Archive-${new Date().toISOString().slice(0, 10)}.json`;
       const uploaded = await archiveBlobToGoogleDrive(
         fileName,
         'application/json',
         blob,
-        `${settings.departmentName} — DeptOS Archives`,
+        `${settings.departmentName} — UETMEvents Archives`,
         liveToken
       );
       onToast(`Archived workspace backup to Google Drive (${fileName}).`, 'success');
@@ -322,7 +322,7 @@ export const GoogleDriveBrowserPanel: React.FC<GoogleDriveBrowserPanelProps> = (
       <ConfirmDialog
         open={confirmArchiveOpen}
         title="Archive Workspace Snapshot to Google Drive?"
-        description={`This will upload a JSON archive containing ${forms.length} form(s), ${records.length} record(s), and ${notes.length} note(s) into "${settings.departmentName} — DeptOS Archives" on your Google Drive.`}
+        description={`This will upload a JSON archive containing ${forms.length} form(s), ${records.length} record(s), and ${notes.length} note(s) into "${settings.departmentName} — UETMEvents Archives" on your Google Drive.`}
         confirmLabel="Upload to Drive"
         onConfirm={executeArchiveSnapshot}
         onCancel={() => setConfirmArchiveOpen(false)}

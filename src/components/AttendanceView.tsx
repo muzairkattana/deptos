@@ -1252,7 +1252,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     <div className="space-y-4 sm:space-y-5" data-testid="attendance-page">
       {/* Top Executive Banner + Form Selector + PDF/Excel Download Actions */}
       <section className="bg-luminous-banner rounded-2xl border border-[var(--brand-border)]/80 p-4 sm:p-6 shadow-xs space-y-4">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-4">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.07em] text-[var(--brand-primary)]">
               <span className="inline-flex items-center gap-1.5 whitespace-nowrap">

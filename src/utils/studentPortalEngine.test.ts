@@ -319,3 +319,100 @@ test('findStudentRegistrations matches slash/dot regNos, university email local-
   assert.equal(findStudentRegistrations({ query: 'Muhammad Uzair', sources }).length, 0);
   assert.equal(findStudentRegistrations({ query: 'Uzair Kattana', sources }).length, 0);
 });
+
+test('Student Portal preserves exact saved +92 or 03 phone number and matches 03, +923, 923, +92 03, and 00923 bidirectionally', async () => {
+  const {
+    buildCloudEntryFromPortalItem,
+    hydratePortalItemFromCloudEntry,
+    matchesCloudEntryQuery,
+  } = await import('./studentPortalCache');
+
+  const form: DeptForm = {
+    id: 'form-phone-test',
+    title: 'Department Seminar',
+    description: '',
+    category: 'Seminar',
+    status: 'Active',
+    deadline: '2026-12-30',
+    venue: 'Hall A',
+    createdAt: '2026-12-01T08:00:00.000Z',
+    fields: [
+      { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+      { id: 'regNo', label: 'Registration No', type: 'text', required: false },
+      { id: 'f_wa', label: 'WhatsApp / Mobile Number', type: 'phone', required: true },
+    ],
+    announcements: { formal: '', friendly: '', urgent: '' },
+  };
+
+  const recPlus92: FormRecord = {
+    id: 'rec-plus92',
+    formId: 'form-phone-test',
+    submittedAt: '2026-12-08T10:00:00.000Z',
+    status: 'Verified',
+    syncState: 'Synced',
+    data: {
+      fullName: 'Muhammad Uzair',
+      regNo: '23MDBCS468',
+      f_wa: '+92 343 3885835',
+    },
+  };
+
+  const recZero3: FormRecord = {
+    id: 'rec-zero3',
+    formId: 'form-phone-test',
+    submittedAt: '2026-12-08T11:00:00.000Z',
+    status: 'Verified',
+    syncState: 'Synced',
+    data: {
+      fullName: 'Hina Shah',
+      regNo: '23MDBCS512',
+      f_wa: '03004112290',
+    },
+  };
+
+  const sources = [
+    {
+      workspaceId: 'ws-primary',
+      portalLabel: 'Computer Science',
+      settings: SETTINGS,
+      forms: [form],
+      records: [recPlus92, recZero3],
+    },
+  ];
+
+  // Saved with +92 (skipping 0): must match ALL 03 / +923 / 923 / +92 03 / 00923 / 3 variants
+  for (const q of [
+    '03433885835',
+    '0343-3885835',
+    '+923433885835',
+    '+92 343 3885835',
+    '923433885835',
+    '+92 0343 3885835',
+    '00923433885835',
+    '3433885835',
+  ]) {
+    const res = findStudentRegistrations({ query: q, sources });
+    assert.equal(res.length, 1, `Expected 1 match for query "${q}"`);
+    assert.equal(res[0].phone, '+92 343 3885835', `Expected exact saved +92 phone for "${q}"`);
+    assert.equal(computeStudentPortalSummary(res)?.phone, '+92 343 3885835');
+  }
+
+  // Saved with 03: must match +923 / +92 3 / 923 / 03 variants and display exact 03004112290
+  for (const q of ['+923004112290', '+92 300 4112290', '923004112290', '0300-4112290']) {
+    const res = findStudentRegistrations({ query: q, sources });
+    assert.equal(res.length, 1, `Expected 1 match for query "${q}"`);
+    assert.equal(res[0].phone, '03004112290');
+    assert.equal(computeStudentPortalSummary(res)?.phone, '03004112290');
+  }
+
+  // Cloud index round-trip preserves exact saved phone and matches both 03 and +923
+  const baseItem = findStudentRegistrations({ query: '03433885835', sources })[0];
+  const cloudEntry = buildCloudEntryFromPortalItem(baseItem);
+  assert.equal(cloudEntry.phone, '+92 343 3885835');
+  assert.equal(matchesCloudEntryQuery(cloudEntry, '03433885835'), true);
+  assert.equal(matchesCloudEntryQuery(cloudEntry, '+923433885835'), true);
+  assert.equal(matchesCloudEntryQuery(cloudEntry, '923433885835'), true);
+  const hydrated = hydratePortalItemFromCloudEntry({ entry: cloudEntry, liveBranding: SETTINGS });
+  assert.equal(hydrated.phone, '+92 343 3885835');
+});
+

@@ -609,97 +609,133 @@ export async function cascadeDeleteFormFromFirestore(params: {
  * Publicly fetches a form schema & safe branding directly from Firestore (/publicForms/{formId})
  * so candidates on mobile phones or other devices can open and fill the form anywhere.
  */
-export async function fetchPublicFormFromFirestore(formId: string): Promise<{
+export async function fetchPublicFormFromFirestore(
+  formId: string,
+  options?: { retries?: number; retryDelayMs?: number }
+): Promise<{
   workspaceId: string;
   form: DeptForm;
   branding: PublicBrandingSnapshot;
 } | null> {
   if (!isFirestoreConfigured || !db) return null;
-  const safeFormId = sanitizeFirestoreId(formId, 'form');
+  const rawFormId = formId.trim();
+  if (!rawFormId) return null;
+  const safeFormId = sanitizeFirestoreId(rawFormId, 'form');
+  const candidateIds = [safeFormId];
+  if (rawFormId !== safeFormId && /^[a-zA-Z0-9_-]{1,120}$/.test(rawFormId)) {
+    candidateIds.push(rawFormId);
+  }
+  const blockedPrefixes = [
+    STAFF_ACCESS_DOC_PREFIX,
+    STAFF_PORTAL_DOC_PREFIX,
+    DEPT_ACCESS_DOC_PREFIX,
+    STUDENT_INDEX_DOC_PREFIX,
+    DELETED_FORM_DOC_PREFIX,
+  ];
+  if (candidateIds.some((id) => blockedPrefixes.some((p) => id.startsWith(p)))) {
+    return null;
+  }
+
+  const maxRetries = Math.max(0, Math.min(3, options?.retries ?? 1));
+  const retryDelayMs = Math.max(200, options?.retryDelayMs ?? 800);
+
+  let snap = null as Awaited<ReturnType<typeof getDoc>> | null;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    lastError = null;
+    try {
+      for (const candidateId of candidateIds) {
+        const res = await getDoc(doc(db, 'publicForms', candidateId));
+        if (res.exists()) {
+          snap = res;
+          break;
+        }
+      }
+      break;
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
+      }
+    }
+  }
+
+  if (lastError && !snap) {
+    throw lastError;
+  }
+  if (!snap || !snap.exists()) return null;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const d = snap.data() as Record<string, any>;
   if (
-    safeFormId.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
-    safeFormId.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
-    safeFormId.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
-    safeFormId.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
-    safeFormId.startsWith(DELETED_FORM_DOC_PREFIX)
+    d.category === '__staff_access__' ||
+    d.category === '__staff_portal__' ||
+    d.category === '__dept_access__' ||
+    d.category === '__student_index__' ||
+    d.category === DELETED_FORM_CATEGORY
   ) {
     return null;
   }
-  try {
-    const snap = await getDoc(doc(db, 'publicForms', safeFormId));
-    if (!snap.exists()) return null;
-    const d = snap.data();
-    if (
-      d.category === '__staff_access__' ||
-      d.category === '__staff_portal__' ||
-      d.category === '__dept_access__' ||
-      d.category === '__student_index__' ||
-      d.category === DELETED_FORM_CATEGORY
-    ) {
-      return null;
-    }
-    const brandingRaw = (d.branding || {}) as Record<string, unknown>;
-    const branding: PublicBrandingSnapshot = {
-      universityName: String(brandingRaw.universityName || ''),
-      universityShortName:
-        typeof brandingRaw.universityShortName === 'string'
-          ? brandingRaw.universityShortName
-          : undefined,
-      departmentName: String(brandingRaw.departmentName || ''),
-      tagline: String(brandingRaw.tagline || ''),
-      address: String(brandingRaw.address || ''),
-      logoDataUrl: String(brandingRaw.logoDataUrl || ''),
-      universityLogoDataUrl: String(brandingRaw.universityLogoDataUrl || ''),
-      refPrefix: String(brandingRaw.refPrefix || 'DEPT'),
-      accentColor: String(brandingRaw.accentColor || '#14532D'),
-    };
-    const form: DeptForm = {
-      id: String(d.formId || snap.id),
-      title: String(d.title || 'Registration Form'),
-      description: String(d.description || ''),
-      category: String(d.category || 'General'),
-      status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
-        ? d.status
-        : 'Active') as DeptForm['status'],
-      deadline: String(d.deadline || ''),
-      venue: String(d.venue || ''),
-      maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
-      preventDuplicates: Boolean(d.preventDuplicates),
-      openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
-      closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
-      closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
-      certificateConfig:
-        d.certificateConfig &&
-        typeof d.certificateConfig === 'object' &&
-        (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
-          isCertificateOwnedByForm(
-            d.certificateConfig as DeptForm['certificateConfig'],
-            String(d.formId || snap.id)
-          ) ||
-          !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
-          ? (d.certificateConfig as DeptForm['certificateConfig'])
-          : undefined,
-      paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
-      quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
-      liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
-      createdAt:
-        typeof d.createdAt?.toDate === 'function'
-          ? d.createdAt.toDate().toISOString()
-          : new Date().toISOString(),
-      fields: sanitizeFormFields(d.fields as FormField[]),
-      announcements:
-        d.announcements && typeof d.announcements === 'object'
-          ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
-          : { formal: '', friendly: '', urgent: '' },
-    };
-    return {
-      workspaceId: String(d.workspaceId || 'ws-primary'),
-      form,
-      branding,
-    };
-  } catch {
-    return null;
-  }
+  const brandingRaw = (d.branding || {}) as Record<string, unknown>;
+  const branding: PublicBrandingSnapshot = {
+    universityName: String(brandingRaw.universityName || ''),
+    universityShortName:
+      typeof brandingRaw.universityShortName === 'string'
+        ? brandingRaw.universityShortName
+        : undefined,
+    departmentName: String(brandingRaw.departmentName || ''),
+    tagline: String(brandingRaw.tagline || ''),
+    address: String(brandingRaw.address || ''),
+    logoDataUrl: String(brandingRaw.logoDataUrl || ''),
+    universityLogoDataUrl: String(brandingRaw.universityLogoDataUrl || ''),
+    refPrefix: String(brandingRaw.refPrefix || 'DEPT'),
+    accentColor: String(brandingRaw.accentColor || '#14532D'),
+  };
+  const form: DeptForm = {
+    id: String(d.formId || snap.id),
+    title: String(d.title || 'Registration Form'),
+    description: String(d.description || ''),
+    category: String(d.category || 'General'),
+    status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
+      ? d.status
+      : 'Active') as DeptForm['status'],
+    deadline: String(d.deadline || ''),
+    venue: String(d.venue || ''),
+    maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
+    preventDuplicates: Boolean(d.preventDuplicates),
+    openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
+    closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
+    closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
+    certificateConfig:
+      d.certificateConfig &&
+      typeof d.certificateConfig === 'object' &&
+      (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
+        isCertificateOwnedByForm(
+          d.certificateConfig as DeptForm['certificateConfig'],
+          String(d.formId || snap.id)
+        ) ||
+        !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
+        ? (d.certificateConfig as DeptForm['certificateConfig'])
+        : undefined,
+    paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
+    quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
+    liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
+    createdAt:
+      typeof d.createdAt?.toDate === 'function'
+        ? d.createdAt.toDate().toISOString()
+        : new Date().toISOString(),
+    fields: sanitizeFormFields(d.fields as FormField[]),
+    announcements:
+      d.announcements && typeof d.announcements === 'object'
+        ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
+        : { formal: '', friendly: '', urgent: '' },
+  };
+  return {
+    workspaceId: String(d.workspaceId || 'ws-primary'),
+    form,
+    branding,
+  };
 }
 
 /**
@@ -3436,8 +3472,11 @@ async function syncSourcesToStudentIndexInFirestore(params: {
         .map((t) => String(t || '').trim())
         .filter((t) => t.startsWith('phone:') || validateStudentLookupQuery(t).valid);
 
+      const firstPhoneSeed = candidateIds.find((t) => t.startsWith('phone:'));
       const lookupSeed =
-        candidateEmails[0] || candidateIds.find((t) => !t.startsWith('phone:')) || '';
+        candidateEmails[0] ||
+        candidateIds.find((t) => !t.startsWith('phone:')) ||
+        (firstPhoneSeed ? firstPhoneSeed.replace(/^phone:/, '0') : '');
       if (!lookupSeed) continue;
 
       const singleSource: StudentPortalWorkspaceSource[] = [

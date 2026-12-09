@@ -19,6 +19,7 @@ import {
   getRecordVerificationCode,
 } from './deptLogic';
 import { hasUploadedCertificateTemplate } from './certificateEngine';
+import { isPhoneColumnHeader, preserveExactPhoneString } from './phoneFormat';
 
 export interface StudentPortalWorkspaceSource {
   workspaceId: string;
@@ -64,6 +65,7 @@ export interface StudentPortalRegistrationItem {
   studentName: string;
   regNo: string;
   email: string;
+  phone: string;
   department: string;
   semester: string;
   verificationStatus: RecordStatus;
@@ -82,6 +84,7 @@ export interface StudentPortalProfileSummary {
   studentName: string;
   regNo: string;
   email: string;
+  phone: string;
   department: string;
   semester: string;
   totalEvents: number;
@@ -116,6 +119,14 @@ export function normalizePhoneLookupToken(raw: string): string {
   // Reject strings containing letters (those are RegNos / Pass Codes, not phone numbers)
   if (/[a-zA-Z]/.test(trimmed)) return '';
   const digits = trimmed.replace(/\D+/g, '');
+  // Handle +92 03XXXXXXXXX / 9203XXXXXXXXX (13 digits with redundant 0 after 92)
+  if (digits.length === 13 && digits.startsWith('9203')) {
+    return `phone:${digits.slice(3)}`;
+  }
+  // Handle 0092 03XXXXXXXXX (15 digits with redundant 0 after 0092)
+  if (digits.length === 15 && digits.startsWith('009203')) {
+    return `phone:${digits.slice(5)}`;
+  }
   if (digits.length === 13 && !trimmed.startsWith('+') && !digits.startsWith('0092')) {
     return '';
   }
@@ -133,6 +144,52 @@ export function normalizePhoneLookupToken(raw: string): string {
   }
   if (digits.length >= 7 && digits.length <= 15 && (trimmed.startsWith('+') || digits.startsWith('00'))) {
     return `phone:${digits.length > 10 ? digits.slice(-10) : digits}`;
+  }
+  return '';
+}
+
+/**
+ * Extracts the student's exact saved Phone / WhatsApp number verbatim (preserving leading '+'
+ * and country code exactly as recorded, e.g. "+92 343 3885835" or "03433885835").
+ */
+export function extractPhoneForStudent(
+  record: Pick<FormRecord, 'data'>,
+  form?: Pick<DeptForm, 'fields'> | null
+): string {
+  const data = record.data || {};
+  if (form?.fields) {
+    const phoneFields = form.fields.filter(
+      (f) => f.type === 'phone' || isPhoneColumnHeader(`${f.id} ${f.label || ''}`)
+    );
+    for (const field of phoneFields) {
+      const raw = String(data[field.id] ?? '').trim();
+      if (raw && !CNIC_VALUE_RE.test(raw)) {
+        return preserveExactPhoneString(raw);
+      }
+    }
+  }
+  for (const [key, rawVal] of Object.entries(data)) {
+    if (key.startsWith('__') || SENSITIVE_LOOKUP_KEY_RE.test(key)) continue;
+    if (!isPhoneColumnHeader(key)) continue;
+    const raw = String(rawVal ?? '').trim();
+    if (raw && !CNIC_VALUE_RE.test(raw)) {
+      return preserveExactPhoneString(raw);
+    }
+  }
+  // Fallback: detect any non-sensitive value that normalizes cleanly as a phone number
+  for (const [key, rawVal] of Object.entries(data)) {
+    if (
+      key.startsWith('__') ||
+      SENSITIVE_LOOKUP_KEY_RE.test(key) ||
+      CUSTOM_ID_KEY_RE.test(key) ||
+      NAME_OR_NON_ID_KEY_RE.test(key)
+    ) {
+      continue;
+    }
+    const raw = String(rawVal ?? '').trim();
+    if (raw && normalizePhoneLookupToken(raw)) {
+      return preserveExactPhoneString(raw);
+    }
   }
   return '';
 }
@@ -401,6 +458,7 @@ export function findStudentRegistrations(params: {
       seenKeys.add(dedupeKey);
 
       const studentName = extractParticipantName(rec, form);
+      const phone = extractPhoneForStudent(rec, form);
       const deptParsed = extractRecordDepartment(rec, form);
       const department =
         deptParsed.source !== 'unspecified'
@@ -476,6 +534,7 @@ export function findStudentRegistrations(params: {
         studentName,
         regNo,
         email,
+        phone,
         department,
         semester,
         verificationStatus: rec.status,
@@ -533,6 +592,7 @@ export function computeStudentPortalSummary(
     studentName: primary.studentName,
     regNo: items.find((i) => i.regNo)?.regNo || '',
     email: items.find((i) => i.email)?.email || '',
+    phone: items.find((i) => i.phone)?.phone || '',
     department: items.find((i) => i.department)?.department || '',
     semester: items.find((i) => i.semester)?.semester || '',
     totalEvents: items.length,

@@ -119,9 +119,7 @@ import {
   writeStaffDeviceHeartbeatToFirestore,
 } from './services/firestoreSync';
 import {
-  appendSubmittedEntryToStudentCache,
   buildCloudEntryFromPortalItem,
-  stripSensitiveRecordData,
 } from './utils/studentPortalCache';
 import {
   extractAllStudentLookupTokens,
@@ -579,12 +577,15 @@ export default function App() {
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Public Fillable Link Mode (?form=<id>&org=<wsId> or /f/<id>) & QR Verification Mode (?verify=<recordId>&code=<code>&org=<wsId>)
+  // Public Fillable Link Mode (?form=<id>&org=<wsId> or /f/<id>?o=<wsId>) & QR Verification Mode (?verify=<recordId>&code=<code>&org=<wsId>)
   const [publicParams, setPublicParams] = useState<{ formId: string; orgId?: string } | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const fId = params.get('form');
     if (fId) {
-      return { formId: fId, orgId: params.get('org') || undefined };
+      return {
+        formId: fId.trim(),
+        orgId: params.get('org') || params.get('o') || undefined,
+      };
     }
     return parseInternalShortFormPath(window.location.pathname, window.location.search);
   });
@@ -596,7 +597,11 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const vId = params.get('verify');
     return vId
-      ? { recordId: vId, code: params.get('code') || '', orgId: params.get('org') || undefined }
+      ? {
+          recordId: vId,
+          code: params.get('code') || '',
+          orgId: params.get('org') || params.get('o') || undefined,
+        }
       : null;
   });
   const [queryParams] = useState<{
@@ -610,7 +615,7 @@ export default function App() {
     if (!qFormId) return null;
     return {
       formId: qFormId,
-      orgId: params.get('org') || undefined,
+      orgId: params.get('org') || params.get('o') || undefined,
       name: params.get('name') || undefined,
       email: params.get('email') || undefined,
     };
@@ -639,6 +644,9 @@ export default function App() {
     fromFirestore?: boolean;
     serverSubmissionCount?: number;
   } | null>(null);
+  const [publicFormLoading, setPublicFormLoading] = useState<boolean>(() => Boolean(publicParams));
+  const [publicFormLoadError, setPublicFormLoadError] = useState<string | null>(null);
+  const [publicFormRetryNonce, setPublicFormRetryNonce] = useState(0);
   const [verifyResolved, setVerifyResolved] = useState<{
     workspaceData: WorkspacePersistedData;
     record: FormRecord;
@@ -971,156 +979,8 @@ export default function App() {
           if (active) setVerifyResolved(hit);
         }
 
-        // 2. Resolve Public Fillable Form if requested (Live Firebase Firestore FIRST so mobile/cross-device links always work!)
-        if (publicParams) {
-          let resolved: {
-            workspaceData: WorkspacePersistedData;
-            form: DeptForm;
-            fromServer?: boolean;
-            fromFirestore?: boolean;
-            serverSubmissionCount?: number;
-          } | null = null;
-
-          if (isFirestoreConfigured && (typeof navigator === 'undefined' || navigator.onLine)) {
-            try {
-              const liveForm = await Promise.race([
-                fetchPublicFormFromFirestore(publicParams.formId),
-                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
-              ]);
-              if (liveForm?.form && !isLegacySampleId(liveForm.form.id)) {
-                cachePublicFormSnapshot(liveForm.form, liveForm.branding);
-                resolved = {
-                  workspaceData: {
-                    workspaceId: liveForm.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
-                    forms: [liveForm.form],
-                    records: [],
-                    contacts: [],
-                    notes: [],
-                    settings: { ...DEFAULT_SETTINGS, ...(liveForm.branding || {}) },
-                    updatedAt: new Date().toISOString(),
-                  },
-                  form: liveForm.form,
-                  fromServer: true,
-                  fromFirestore: true,
-                  serverSubmissionCount: 0,
-                };
-              }
-            } catch {
-              // Fall back to local cached snapshot / IndexedDB preview below
-            }
-          }
-
-          if (!resolved) {
-            const cachedPublic = readCachedPublicFormSnapshot(publicParams.formId);
-            if (cachedPublic?.form && !isLegacySampleId(cachedPublic.form.id)) {
-              resolved = {
-                workspaceData: {
-                  workspaceId:
-                    cachedPublic.form.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
-                  forms: [cachedPublic.form],
-                  records: [],
-                  contacts: [],
-                  notes: [],
-                  settings: { ...DEFAULT_SETTINGS, ...(cachedPublic.branding || {}) },
-                  updatedAt: cachedPublic.cachedAt,
-                },
-                form: cachedPublic.form,
-                fromServer: false,
-                fromFirestore: false,
-                serverSubmissionCount: 0,
-              };
-            }
-          }
-
-          // Also check app server for live per-department/per-university quota counts (works even while Admin tab is closed)
-          if (!isLegacySampleId(publicParams.formId) && (typeof navigator === 'undefined' || navigator.onLine)) {
-            try {
-              const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-              const abortTimer = abortCtrl
-                ? window.setTimeout(() => abortCtrl.abort(), 2500)
-                : null;
-              const serverRes = await fetch(
-                `/api/public-forms/${encodeURIComponent(publicParams.formId)}?optional=1${
-                  publicParams.orgId ? `&orgId=${encodeURIComponent(publicParams.orgId)}` : ''
-                }`,
-                abortCtrl ? { signal: abortCtrl.signal } : undefined
-              );
-              if (abortTimer) window.clearTimeout(abortTimer);
-              if (serverRes.ok) {
-                const serverData = (await serverRes.json()) as {
-                  workspaceId?: string;
-                  form?: DeptForm;
-                  branding?: Partial<DeptSettings>;
-                  submissionCount?: number;
-                  quotaCounts?: DeptForm['liveQuotaCounts'];
-                };
-                if (resolved && serverData.quotaCounts) {
-                  const mergedCounts = computeQuotaCounts(
-                    resolved.form,
-                    resolved.workspaceData.records,
-                    serverData.quotaCounts
-                  );
-                  resolved = {
-                    ...resolved,
-                    form: { ...resolved.form, liveQuotaCounts: mergedCounts },
-                    serverSubmissionCount: Math.max(
-                      resolved.serverSubmissionCount ?? 0,
-                      serverData.submissionCount ?? 0,
-                      mergedCounts.total
-                    ),
-                  };
-                } else if (!resolved && serverData.form) {
-                  resolved = {
-                    workspaceData: {
-                      workspaceId:
-                        serverData.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
-                      forms: [serverData.form],
-                      records: [],
-                      contacts: [],
-                      notes: [],
-                      settings: { ...DEFAULT_SETTINGS, ...(serverData.branding || {}) },
-                      updatedAt: new Date().toISOString(),
-                    },
-                    form: serverData.form,
-                    fromServer: true,
-                    fromFirestore: false,
-                    serverSubmissionCount: serverData.submissionCount ?? 0,
-                  };
-                }
-              }
-            } catch {
-              // Non-blocking: Firestore or local IndexedDB fallback continues seamlessly
-            }
-          }
-
-          if (!resolved && !isLegacySampleId(publicParams.formId)) {
-            const localHit = await OrgDB.findPublicFormAcrossWorkspaces(
-              publicParams.formId,
-              publicParams.orgId
-            );
-            if (localHit) {
-              resolved = { ...localHit, fromServer: false };
-            }
-          }
-          // Enrich server/cloud resolved public forms with any local workspace records (supports same-device / imported-sheet Type 1 Registered QR lookups)
-          if (resolved && resolved.workspaceData.records.length === 0) {
-            try {
-              const localWs = await OrgDB.getWorkspaceData(resolved.workspaceData.workspaceId);
-              if (localWs && localWs.records.length > 0) {
-                resolved = {
-                  ...resolved,
-                  workspaceData: {
-                    ...resolved.workspaceData,
-                    records: localWs.records,
-                  },
-                };
-              }
-            } catch {
-              // Non-blocking: server API and Firestore lookup remain active
-            }
-          }
-          if (active) setPublicResolved(resolved);
-        }
+        // 2. Public Fillable Form resolution runs in its dedicated resilient effect below
+        // so mobile links get immediate UI feedback, a 12-second cloud window, and one-tap retry.
 
         // 3. Load clean local workspace (zero dummy data)
         const savedSession = await OrgDB.getActiveSession();
@@ -1269,7 +1129,206 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [hydrateWorkspace, isLocalAutostart, publicParams, verifyParams]);
+  }, [hydrateWorkspace, isLocalAutostart, verifyParams]);
+
+  // === Dedicated Resilient Public Form Loader (Mobile-Safe 12s Cloud Window + Automatic Retry + Manual Retry) ===
+  useEffect(() => {
+    if (!publicParams) {
+      setPublicFormLoading(false);
+      setPublicFormLoadError(null);
+      return;
+    }
+    let active = true;
+    const resolvePublicForm = async () => {
+      setPublicFormLoading(true);
+      setPublicFormLoadError(null);
+      let firestoreTimedOutOrFailed = false;
+      let resolved: {
+        workspaceData: WorkspacePersistedData;
+        form: DeptForm;
+        fromServer?: boolean;
+        fromFirestore?: boolean;
+        serverSubmissionCount?: number;
+      } | null = null;
+
+      try {
+        if (isFirestoreConfigured && (typeof navigator === 'undefined' || navigator.onLine)) {
+          let timeoutHandle: number | null = null;
+          try {
+            const timeoutToken = Symbol('firestore-timeout');
+            const liveOrTimeout = await Promise.race([
+              fetchPublicFormFromFirestore(publicParams.formId, {
+                retries: 1,
+                retryDelayMs: 800,
+              }),
+              new Promise<typeof timeoutToken>((resolve) => {
+                timeoutHandle = window.setTimeout(() => resolve(timeoutToken), 12000);
+              }),
+            ]);
+            if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
+            if (liveOrTimeout === timeoutToken) {
+              firestoreTimedOutOrFailed = true;
+            } else if (liveOrTimeout?.form && !isLegacySampleId(liveOrTimeout.form.id)) {
+              cachePublicFormSnapshot(liveOrTimeout.form, liveOrTimeout.branding);
+              resolved = {
+                workspaceData: {
+                  workspaceId:
+                    liveOrTimeout.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
+                  forms: [liveOrTimeout.form],
+                  records: [],
+                  contacts: [],
+                  notes: [],
+                  settings: { ...DEFAULT_SETTINGS, ...(liveOrTimeout.branding || {}) },
+                  updatedAt: new Date().toISOString(),
+                },
+                form: liveOrTimeout.form,
+                fromServer: true,
+                fromFirestore: true,
+                serverSubmissionCount: 0,
+              };
+            }
+          } catch {
+            if (timeoutHandle !== null) window.clearTimeout(timeoutHandle);
+            firestoreTimedOutOrFailed = true;
+          }
+        }
+
+        if (!resolved) {
+          const cachedPublic = readCachedPublicFormSnapshot(publicParams.formId);
+          if (cachedPublic?.form && !isLegacySampleId(cachedPublic.form.id)) {
+            resolved = {
+              workspaceData: {
+                workspaceId:
+                  cachedPublic.form.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
+                forms: [cachedPublic.form],
+                records: [],
+                contacts: [],
+                notes: [],
+                settings: { ...DEFAULT_SETTINGS, ...(cachedPublic.branding || {}) },
+                updatedAt: cachedPublic.cachedAt,
+              },
+              form: cachedPublic.form,
+              fromServer: false,
+              fromFirestore: false,
+              serverSubmissionCount: 0,
+            };
+          }
+        }
+
+        // Check app server for live per-department/per-university quota counts or server-hosted form snapshot
+        if (
+          !isLegacySampleId(publicParams.formId) &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
+          try {
+            const abortCtrl =
+              typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const abortTimer = abortCtrl
+              ? window.setTimeout(() => abortCtrl.abort(), 5000)
+              : null;
+            const serverRes = await fetch(
+              `/api/public-forms/${encodeURIComponent(publicParams.formId)}?optional=1${
+                publicParams.orgId ? `&orgId=${encodeURIComponent(publicParams.orgId)}` : ''
+              }`,
+              abortCtrl ? { signal: abortCtrl.signal } : undefined
+            );
+            if (abortTimer) window.clearTimeout(abortTimer);
+            if (serverRes.ok) {
+              const serverData = (await serverRes.json()) as {
+                workspaceId?: string;
+                form?: DeptForm;
+                branding?: Partial<DeptSettings>;
+                submissionCount?: number;
+                quotaCounts?: DeptForm['liveQuotaCounts'];
+              };
+              if (resolved && serverData.quotaCounts) {
+                const mergedCounts = computeQuotaCounts(
+                  resolved.form,
+                  resolved.workspaceData.records,
+                  serverData.quotaCounts
+                );
+                resolved = {
+                  ...resolved,
+                  form: { ...resolved.form, liveQuotaCounts: mergedCounts },
+                  serverSubmissionCount: Math.max(
+                    resolved.serverSubmissionCount ?? 0,
+                    serverData.submissionCount ?? 0,
+                    mergedCounts.total
+                  ),
+                };
+              } else if (!resolved && serverData.form) {
+                resolved = {
+                  workspaceData: {
+                    workspaceId:
+                      serverData.workspaceId || publicParams.orgId || PRIMARY_WORKSPACE_ID,
+                    forms: [serverData.form],
+                    records: [],
+                    contacts: [],
+                    notes: [],
+                    settings: { ...DEFAULT_SETTINGS, ...(serverData.branding || {}) },
+                    updatedAt: new Date().toISOString(),
+                  },
+                  form: serverData.form,
+                  fromServer: true,
+                  fromFirestore: false,
+                  serverSubmissionCount: serverData.submissionCount ?? 0,
+                };
+              }
+            }
+          } catch {
+            // Non-blocking: Firestore or local IndexedDB fallback continues seamlessly
+          }
+        }
+
+        if (!resolved && !isLegacySampleId(publicParams.formId)) {
+          try {
+            const localHit = await OrgDB.findPublicFormAcrossWorkspaces(
+              publicParams.formId,
+              publicParams.orgId
+            );
+            if (localHit) {
+              resolved = { ...localHit, fromServer: false };
+            }
+          } catch {
+            // Non-blocking
+          }
+        }
+
+        // Enrich server/cloud resolved public forms with any local workspace records (same-device Type 1 Registered QR lookups)
+        if (resolved && resolved.workspaceData.records.length === 0) {
+          try {
+            const localWs = await OrgDB.getWorkspaceData(resolved.workspaceData.workspaceId);
+            if (localWs && localWs.records.length > 0) {
+              resolved = {
+                ...resolved,
+                workspaceData: {
+                  ...resolved.workspaceData,
+                  records: localWs.records,
+                },
+              };
+            }
+          } catch {
+            // Non-blocking
+          }
+        }
+
+        if (active) {
+          setPublicResolved(resolved);
+          if (!resolved && firestoreTimedOutOrFailed) {
+            setPublicFormLoadError(
+              'Could not reach the cloud workspace in time. Check your mobile internet connection and tap Retry.'
+            );
+          }
+        }
+      } finally {
+        if (active) setPublicFormLoading(false);
+      }
+    };
+    void resolvePublicForm();
+    return () => {
+      active = false;
+    };
+  }, [publicParams, publicFormRetryNonce]);
 
   // === Persist Active Workspace State to IndexedDB & Publish Shareable Forms to Server ===
   useEffect(() => {
@@ -7187,42 +7246,7 @@ export default function App() {
           instantCertificateClaim: activeClaimBehavior.instantClaim,
         });
 
-        // Save student's newly submitted pass to local offline cache using smart field extraction so custom field IDs never miss lookup
-        const submittedTokens = extractAllStudentLookupTokens(
-          createdRecord,
-          latestFormForCheck,
-          publicSettings.refPrefix
-        );
-        const submittedName = extractParticipantName(createdRecord, latestFormForCheck);
-        appendSubmittedEntryToStudentCache(
-          {
-            recordId: createdRecord.id,
-            formId: latestFormForCheck.id,
-            workspaceId: publicWs.workspaceId || PRIMARY_WORKSPACE_ID,
-            portalLabel: publicSettings.departmentName || publicSettings.universityName,
-            formTitle: latestFormForCheck.title,
-            category: latestFormForCheck.category || 'Event',
-            venue: latestFormForCheck.venue || 'Campus Venue',
-            deadline: latestFormForCheck.deadline || '',
-            submittedAt: createdRecord.submittedAt,
-            studentName: submittedName || 'Participant',
-            regNo: submittedTokens.regNo || '',
-            email: submittedTokens.email || '',
-            department:
-              createdRecord.data.department ||
-              publicSettings.departmentName ||
-              '',
-            semester: createdRecord.data.semester || createdRecord.data.Semester || '',
-            verificationStatus: createdRecord.status,
-            verificationCode,
-            certificateId: createdRecord.certificateId || renderedCertBundle?.certificateId,
-            certificateSentAt: createdRecord.certificateSentAt,
-            certificateStatus: createdRecord.certificateStatus,
-            payment: createdRecord.payment,
-            safeData: stripSensitiveRecordData(createdRecord.data),
-          },
-          submittedTokens.regNo || submittedTokens.email || verificationCode
-        );
+        // Student Portal lookups always run fresh with zero device-cached student profiles.
 
         // For standard (non-instant-certificate-claim) forms, auto-download the official Verification Badge in PNG & PDF
         if (!activeClaimBehavior.suppressVerificationBadge) {
@@ -7332,12 +7356,40 @@ export default function App() {
             </div>
 
             <div className="p-6 sm:p-8 space-y-6">
-              {!publicForm ? (
-                <div className="rounded-2xl bg-red-50 border border-red-200 p-6 text-center space-y-2">
-                  <p className="text-sm font-bold text-red-800">Form Not Found</p>
-                  <p className="text-xs text-red-700">
-                    This registration form link is unavailable or belongs to another workspace.
+              {publicFormLoading ? (
+                <div
+                  data-testid="public-form-loading"
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-8 text-center space-y-3"
+                >
+                  <Loader2 className="w-6 h-6 animate-spin text-[var(--brand-primary)] mx-auto" />
+                  <p className="text-sm font-bold text-slate-900">Loading registration form…</p>
+                  <p className="text-xs text-slate-500">
+                    Fetching live form details from the department cloud workspace.
                   </p>
+                </div>
+              ) : !publicForm ? (
+                <div
+                  data-testid="public-form-not-found"
+                  className="rounded-2xl bg-red-50 border border-red-200 p-6 text-center space-y-3"
+                >
+                  <p className="text-sm font-bold text-red-800">
+                    {publicFormLoadError ? 'Could Not Load Form' : 'Form Not Found'}
+                  </p>
+                  <p className="text-xs text-red-700 leading-relaxed max-w-md mx-auto">
+                    {publicFormLoadError ||
+                      'This registration form link is unavailable, was deleted, or has not finished syncing yet.'}
+                  </p>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      data-testid="retry-public-form-btn"
+                      onClick={() => setPublicFormRetryNonce((n) => n + 1)}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-white hover:bg-red-50/60 border border-red-300 text-red-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors shadow-2xs"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Retry Loading Form
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>

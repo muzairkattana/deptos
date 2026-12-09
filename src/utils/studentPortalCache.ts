@@ -1,11 +1,13 @@
 import type { DeptForm, DeptSettings, FormRecord, RecordStatus } from '../types';
 import {
   extractEmailLocalIdToken,
+  extractPhoneForStudent,
   normalizeLookupToken,
   normalizePhoneLookupToken,
   validateStudentLookupQuery,
   type StudentPortalRegistrationItem,
 } from './studentPortalEngine';
+import { preserveExactPhoneString } from './phoneFormat';
 import { evaluateParticipantEligibility } from './attendanceSessions';
 import { hasUploadedCertificateTemplate } from './certificateEngine';
 import { buildVerificationUrl, getRecordVerificationCode } from './deptLogic';
@@ -31,6 +33,7 @@ export interface StudentPortalCloudEntry {
   studentName: string;
   regNo: string;
   email: string;
+  phone?: string;
   department: string;
   semester: string;
   verificationStatus: RecordStatus;
@@ -86,6 +89,7 @@ export function buildCloudEntryFromPortalItem(
     studentName: item.studentName,
     regNo: item.regNo,
     email: item.email,
+    phone: item.phone || extractPhoneForStudent(item.record, item.form) || '',
     department: item.department,
     semester: item.semester,
     verificationStatus: item.verificationStatus,
@@ -202,6 +206,10 @@ export function hydratePortalItemFromCloudEntry(params: {
     canDownload = true;
   }
 
+  const resolvedPhone = entry.phone
+    ? preserveExactPhoneString(entry.phone)
+    : extractPhoneForStudent(safeRecord, form);
+
   return {
     recordId: entry.recordId,
     formId: entry.formId,
@@ -215,6 +223,7 @@ export function hydratePortalItemFromCloudEntry(params: {
     studentName: entry.studentName,
     regNo: entry.regNo,
     email: entry.email,
+    phone: resolvedPhone,
     department: entry.department,
     semester: entry.semester,
     verificationStatus: entry.verificationStatus,
@@ -261,7 +270,8 @@ export function matchesCloudEntryQuery(entry: StudentPortalCloudEntry, rawQuery:
     (Boolean(entry.regNo) && normalizeLookupToken(entry.regNo) === token) ||
     (Boolean(entry.verificationCode) && normalizeLookupToken(entry.verificationCode) === token) ||
     (Boolean(entry.recordId) && normalizeLookupToken(entry.recordId) === token) ||
-    (Boolean(entry.email) && extractEmailLocalIdToken(entry.email) === token)
+    (Boolean(entry.email) && extractEmailLocalIdToken(entry.email) === token) ||
+    (Boolean(phoneTok) && Boolean(entry.phone) && normalizePhoneLookupToken(entry.phone || '') === phoneTok)
   ) {
     return true;
   }

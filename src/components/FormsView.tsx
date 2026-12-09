@@ -539,48 +539,54 @@ export const FormsView: React.FC<FormsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Departmental Form Studio */}
-      <section className="rounded-[22px] sm:rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-2xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="min-w-0">
+      <section
+        data-testid="form-studio-banner"
+        className="rounded-[22px] sm:rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-2xs"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="min-w-0 max-w-3xl">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight text-balance">
               {restrictedCreatorMode ? 'Form Creator Portal' : 'Form Studio'}
             </h1>
-            <p className="text-xs text-slate-600 mt-1">
+            <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
               {restrictedCreatorMode
                 ? 'Create new forms, edit fields and schedules, open or close forms, and copy shareable links. Submitted participant responses stay private to the Admin.'
                 : 'Build live online registration forms — every mobile submission streams straight into your dashboard in real time.'}
             </p>
           </div>
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+          <div
+            data-testid="form-studio-actions"
+            className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full"
+          >
             <button
               type="button"
-              data-testid="create-registered-qr-cert-form-btn"
+              data-testid="create-manual-form-btn"
               disabled={readOnly}
-              onClick={handleCreateRegisteredQrCertForm}
-              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              onClick={handleCreateBlankForm}
+              className="col-span-2 sm:col-span-1 min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <QrCode className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
-              Registered QR Cert
+              <Plus className="w-4 h-4 shrink-0" />
+              Create Blank Form
             </button>
             <button
               type="button"
               data-testid="create-seminar-cert-form-btn"
               disabled={readOnly}
               onClick={handleCreateSeminarCertForm}
-              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="col-span-2 sm:col-span-1 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Award className="w-4 h-4 shrink-0" />
               Walk-In Cert Form
             </button>
             <button
               type="button"
-              data-testid="create-manual-form-btn"
+              data-testid="create-registered-qr-cert-form-btn"
               disabled={readOnly}
-              onClick={handleCreateBlankForm}
-              className="col-span-2 sm:col-span-1 lg:order-last min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              onClick={handleCreateRegisteredQrCertForm}
+              className="col-span-2 sm:col-span-1 min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold shadow-2xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <Plus className="w-4 h-4 shrink-0" />
-              Create Blank Form
+              <QrCode className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
+              Registered QR Cert
             </button>
             {!restrictedCreatorMode && onOpenFileImporter && (
               <button
@@ -681,8 +687,8 @@ export const FormsView: React.FC<FormsViewProps> = ({
         >
           {/* Header, Instant Live Status Switch & Segmented Sub-tabs */}
           <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-slate-100 space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-              <div className="min-w-0">
+            <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
                   {activeForm.title}
                 </h2>
@@ -722,7 +728,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 shrink-0 w-full lg:w-auto">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 shrink-0 w-full xl:w-auto">
                 {/* Instant Live Status Switch */}
                 <div
                   role="group"

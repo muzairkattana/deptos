@@ -16,10 +16,10 @@ import {
   Lock,
   MapPin,
   MessageSquare,
+  Phone,
   QrCode,
   Search,
   ShieldCheck,
-  Trash2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -34,10 +34,7 @@ import {
 import {
   clearStudentPortalCache,
   hydratePortalItemFromCloudEntry,
-  matchesCloudEntryQuery,
   mergeStudentPortalItems,
-  readStudentPortalCache,
-  saveStudentPortalCache,
   type StudentPortalCloudEntry,
 } from '../utils/studentPortalCache';
 import { fetchStudentPortalRecordsFromFirestore } from '../services/firestoreSync';
@@ -78,11 +75,16 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   onExitToLogin,
   onToast,
 }) => {
-  const initialCache = useMemo(() => readStudentPortalCache(), []);
-  const seedQuery = initialQuery.trim() || initialCache?.lastQuery || '';
+  // Always start completely blank on mount/refresh/navigation unless a valid explicit URL query param was passed.
+  // Never restore old searches or cached profiles from localStorage.
+  const validInitialQuery = useMemo(() => {
+    const clean = initialQuery.trim();
+    if (!clean) return '';
+    return validateStudentLookupQuery(clean).valid ? clean : '';
+  }, [initialQuery]);
 
-  const [queryInput, setQueryInput] = useState(seedQuery);
-  const [submittedQuery, setSubmittedQuery] = useState(seedQuery);
+  const [queryInput, setQueryInput] = useState(validInitialQuery);
+  const [submittedQuery, setSubmittedQuery] = useState(validInitialQuery);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudentFilterTab>('all');
   const [qrModalItem, setQrModalItem] = useState<StudentPortalRegistrationItem | null>(null);
@@ -91,10 +93,26 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   const [cloudItems, setCloudItems] = useState<StudentPortalRegistrationItem[]>([]);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudCheckedQuery, setCloudCheckedQuery] = useState<string>('');
-  const [cacheVersion, setCacheVersion] = useState(0);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
+
+  // Immediately clear any legacy cached student lookup/name from browser storage on mount
+  // and reset on browser back/forward restoration (bfcache) so refreshes/returns are always blank.
+  useEffect(() => {
+    clearStudentPortalCache();
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        clearStudentPortalCache();
+        setQueryInput('');
+        setSubmittedQuery('');
+        setQueryError(null);
+        setCloudItems([]);
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   // Track browser online/offline transitions
   useEffect(() => {
@@ -116,20 +134,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       sources,
     });
   }, [submittedQuery, sources]);
-
-  // Layer 2: Student's own saved offline cache (from prior lookups or form submissions on this phone)
-  const cachedSession = useMemo(() => {
-    void cacheVersion;
-    return readStudentPortalCache();
-  }, [cacheVersion]);
-
-  const offlineCachedItems = useMemo(() => {
-    if (!submittedQuery || !cachedSession?.entries.length) return [];
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://deptos.app';
-    return cachedSession.entries
-      .filter((entry) => matchesCloudEntryQuery(entry, submittedQuery))
-      .map((entry) => hydratePortalItemFromCloudEntry({ entry, origin }));
-  }, [submittedQuery, cachedSession]);
 
   const activeLookupKey = submittedQuery.trim()
     ? `${submittedQuery.trim()}::${firebaseUserId || 'anon'}`
@@ -231,21 +235,11 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     };
   }, [submittedQuery, isOffline, firebaseUserId]);
 
-  // Merge all 3 layers (Local + Cloud + Offline Cache) with deduplication
+  // Merge live Cloud + Local workspace records with deduplication (zero stale localStorage cache)
   const matchedItems = useMemo(() => {
     if (!submittedQuery) return [];
-    return mergeStudentPortalItems(offlineCachedItems, cloudItems, localMatchedItems);
-  }, [submittedQuery, offlineCachedItems, cloudItems, localMatchedItems]);
-
-  // Persist matched results locally so student can reopen QR Passes & status offline at the event gate
-  const [hasSavedOfflinePass, setHasSavedOfflinePass] = useState<boolean>(
-    Boolean(initialCache && initialCache.entries.length > 0)
-  );
-  useEffect(() => {
-    if (!submittedQuery || matchedItems.length === 0) return;
-    saveStudentPortalCache(submittedQuery, matchedItems);
-    setHasSavedOfflinePass(true);
-  }, [submittedQuery, matchedItems]);
+    return mergeStudentPortalItems(cloudItems, localMatchedItems);
+  }, [submittedQuery, cloudItems, localMatchedItems]);
 
   const summary = useMemo(() => computeStudentPortalSummary(matchedItems), [matchedItems]);
 
@@ -303,14 +297,22 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     setActiveTab('all');
   };
 
-  const handleClearOfflineCache = () => {
+  const handleClearSearch = () => {
     clearStudentPortalCache();
-    setHasSavedOfflinePass(false);
-    setCacheVersion((v) => v + 1);
     setQueryInput('');
     setSubmittedQuery('');
+    setQueryError(null);
     setCloudItems([]);
-    onToast?.('Saved offline passes cleared from this device.', 'info');
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('q') || url.searchParams.has('reg')) {
+        url.searchParams.delete('q');
+        url.searchParams.delete('reg');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // Ignore history errors
+    }
   };
 
   const handleDownloadQrPng = async (item: StudentPortalRegistrationItem) => {
@@ -475,24 +477,21 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
+                autoComplete="off"
                 data-testid="student-portal-search-input"
                 value={queryInput}
                 onChange={(e) => {
                   setQueryInput(e.target.value);
                   if (queryError) setQueryError(null);
                 }}
-                placeholder="Registration No (e.g. 23mdbcs468), Email, Phone (+92…), or Pass ID…"
+                placeholder="Registration No (e.g. 23mdbcs468), Email, Phone (03… or +923…), or Pass ID…"
                 aria-label="Student Registration Number, Email, Phone Number, or Pass ID"
                 className="w-full min-h-[46px] pl-10 pr-10 rounded-xl border border-slate-300/90 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[var(--brand-primary)] focus:ring-2 focus:ring-[var(--brand-primary)]/15"
               />
               {queryInput && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setQueryInput('');
-                    setSubmittedQuery('');
-                    setQueryError(null);
-                  }}
+                  onClick={handleClearSearch}
                   aria-label="Clear lookup input"
                   className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 >
@@ -528,7 +527,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              Privacy-Protected Lookup · Works online &amp; offline (CNIC &amp; admin notes stay hidden)
+              Privacy-Protected Live Lookup · Search by Reg No, Email, Phone (03… / +923…), or Pass ID
             </span>
             {sampleHintReg && !submittedQuery && (
               <button
@@ -591,14 +590,9 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             <section className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-2xs space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-text-on-soft)]">
-                      Verified Student Profile
-                    </p>
-                    <span className="text-[10.5px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-md">
-                      Saved offline on this device
-                    </span>
-                  </div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-text-on-soft)]">
+                    Verified Student Profile
+                  </p>
                   <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 mt-0.5 truncate">
                     {summary.studentName}
                   </h2>
@@ -610,7 +604,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                     )}
                     {summary.department && (
                       <>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        {summary.regNo && <span aria-hidden="true" className="text-slate-400">·</span>}
                         <span>{summary.department}</span>
                       </>
                     )}
@@ -618,6 +612,18 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                       <>
                         <span aria-hidden="true" className="text-slate-400">·</span>
                         <span>{summary.semester}</span>
+                      </>
+                    )}
+                    {summary.phone && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        <span
+                          data-testid="student-profile-phone"
+                          className="font-mono-tabular font-semibold text-slate-800 inline-flex items-center gap-1"
+                        >
+                          <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                          {summary.phone}
+                        </span>
                       </>
                     )}
                     {summary.email && (
@@ -628,18 +634,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                     )}
                   </p>
                 </div>
-
-                {hasSavedOfflinePass && (
-                  <button
-                    type="button"
-                    data-testid="student-portal-clear-cache-btn"
-                    onClick={handleClearOfflineCache}
-                    className="self-start text-[11px] font-semibold text-slate-500 hover:text-rose-700 inline-flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Clear Offline Pass
-                  </button>
-                )}
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
@@ -776,6 +770,14 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                                   {item.venue}
                                 </span>
                               </div>
+                              {item.phone && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-slate-500">Phone / WhatsApp</span>
+                                  <span className="font-mono-tabular font-medium text-slate-800">
+                                    {item.phone}
+                                  </span>
+                                </div>
+                              )}
                               {item.deadline && (
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-slate-500">Date / Deadline</span>
@@ -844,6 +846,12 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                               <span className="inline-flex items-center gap-1 font-mono-tabular">
                                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
                                 {item.deadline}
+                              </span>
+                            )}
+                            {item.phone && (
+                              <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-700">
+                                <Phone className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                                {item.phone}
                               </span>
                             )}
                             <span className="font-mono-tabular text-slate-700 font-semibold">

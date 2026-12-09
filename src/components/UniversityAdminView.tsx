@@ -516,7 +516,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     <div className="space-y-5 pb-20 lg:pb-8">
       {/* Executive Command Header */}
       <section className="rounded-xl bg-white border border-slate-200 p-4 sm:p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex items-start gap-4 min-w-0">
             <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl border border-slate-200 bg-slate-50 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
               <img

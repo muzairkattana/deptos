@@ -253,6 +253,11 @@ import {
   getResponderVisibleFields,
   injectAutoSubmissionTimestamps,
 } from './utils/importTimestampParser';
+import {
+  mergeRemoteBrandingIntoSettings,
+  mergeUniversityRegistriesByTimestamp,
+  reconcileLogoUpdateIntoRegistry,
+} from './utils/logoSync';
 import { HomeView } from './components/HomeView';
 import type { FormsLaunchTab } from './components/FormsView';
 import type { ToolSubTab } from './components/ToolsView';
@@ -1857,6 +1862,16 @@ export default function App() {
         setSettings((prev) => ({
           ...prev,
           ...remotePatch,
+          // Preserve custom logos if an older stripped cloud doc omitted them, while applying any synced remote logo
+          logoDataUrl:
+            typeof remotePatch.logoDataUrl === 'string' && remotePatch.logoDataUrl.trim()
+              ? remotePatch.logoDataUrl
+              : prev.logoDataUrl,
+          universityLogoDataUrl:
+            typeof remotePatch.universityLogoDataUrl === 'string' &&
+            remotePatch.universityLogoDataUrl.trim()
+              ? remotePatch.universityLogoDataUrl
+              : prev.universityLogoDataUrl,
           // Preserve staff portal key, staff accounts & merged audit logs safely
           staffPortalKey: remotePatch.staffPortalKey || prev.staffPortalKey,
           staffAccounts:
@@ -3653,17 +3668,33 @@ export default function App() {
       return;
     }
     const unsub = subscribeToUniversityRegistry((remoteRegistry) => {
-      setUniversityRegistry(remoteRegistry);
-      universityRegistryRef.current = remoteRegistry;
-      saveLocalUniversityRegistry(remoteRegistry);
+      const merged = mergeUniversityRegistriesByTimestamp(
+        universityRegistryRef.current,
+        remoteRegistry
+      );
+      setUniversityRegistry(merged);
+      universityRegistryRef.current = merged;
+      saveLocalUniversityRegistry(merged);
       void fetch('/api/university/sync-registry', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'DeptOS-Admin',
         },
-        body: JSON.stringify(remoteRegistry),
+        body: JSON.stringify(merged),
       }).catch(() => {});
+
+      // Propagate remote university & active department logo updates immediately into the open portal settings
+      const currentWsId = activeWorkspaceIdRef.current;
+      const matchingDept = merged.departments.find((d) => d.workspaceId === currentWsId);
+      setSettings((prev) => {
+        const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
+          prev,
+          merged.universityBranding,
+          matchingDept
+        );
+        return changed ? nextSettings : prev;
+      });
     });
     return () => unsub();
   }, [
@@ -3678,18 +3709,59 @@ export default function App() {
     quotaGuardState.paused,
   ]);
 
-  // Ensure Express server has latest University Registry on startup for University Admin
+  // Bidirectional sync with Express server on startup & when opening University Admin so newer online department logos from other devices or department portals are pulled immediately (never clobbered)
   useEffect(() => {
     if (booting || departmentSession || staffSession || (!firebaseUser && !isLocalAutostart)) return;
-    void fetch('/api/university/sync-registry', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'DeptOS-Admin',
-      },
-      body: JSON.stringify(universityRegistryRef.current),
-    }).catch(() => {});
-  }, [booting, firebaseUser, isLocalAutostart, departmentSession, staffSession]);
+    let cancelled = false;
+    void (async () => {
+      let merged = universityRegistryRef.current;
+      try {
+        const pullRes = await fetch('/api/university/registry', {
+          headers: { 'X-Requested-With': 'DeptOS-Admin' },
+        });
+        if (pullRes.ok && !cancelled) {
+          const pullBody = (await pullRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            registry?: Partial<UniversityRegistryState>;
+          };
+          if (pullBody.ok && pullBody.registry) {
+            merged = mergeUniversityRegistriesByTimestamp(
+              universityRegistryRef.current,
+              pullBody.registry
+            );
+            setUniversityRegistry(merged);
+            universityRegistryRef.current = merged;
+            saveLocalUniversityRegistry(merged);
+
+            const currentWsId = activeWorkspaceIdRef.current;
+            const matchingDept = merged.departments.find((d) => d.workspaceId === currentWsId);
+            setSettings((prev) => {
+              const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
+                prev,
+                merged.universityBranding,
+                matchingDept
+              );
+              return changed ? nextSettings : prev;
+            });
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+      if (cancelled) return;
+      void fetch('/api/university/sync-registry', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'DeptOS-Admin',
+        },
+        body: JSON.stringify(merged),
+      }).catch(() => {});
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [booting, firebaseUser, isLocalAutostart, departmentSession, staffSession, activeTab === 'university']);
 
   // Compute live cross-department analytics stats from OrgDB + active React state
   useEffect(() => {
@@ -4307,19 +4379,95 @@ export default function App() {
         updatedAt: now,
       };
 
-      // Update department's OrgDB workspace metadata & live settings if currently open
+      // Update department's OrgDB workspace metadata, live settings, Firestore workspaceConfig, Express server snapshot & public forms
       try {
-        const wsData = await OrgDB.getWorkspaceData(updatedDept.workspaceId);
-        if (wsData) {
-          const nextSettings = applyUniversityBrandingToDepartmentSettings(
-            wsData.settings,
-            current.universityBranding,
-            updatedDept
-          );
-          await OrgDB.saveWorkspaceData({ ...wsData, settings: nextSettings, updatedAt: now });
-          if (session?.workspaceId === updatedDept.workspaceId) {
-            setSettings(nextSettings);
+        let wsData = await OrgDB.getWorkspaceData(updatedDept.workspaceId);
+        if (!wsData) {
+          try {
+            const serverRes = await fetch(
+              `/api/university/workspaces/${encodeURIComponent(updatedDept.workspaceId)}`,
+              { headers: { 'X-Requested-With': 'DeptOS-Admin' } }
+            );
+            if (serverRes.ok) {
+              const serverBody = (await serverRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                data?: WorkspacePersistedData | null;
+              };
+              if (serverBody.ok && serverBody.data) {
+                wsData = serverBody.data;
+              }
+            }
+          } catch {
+            // Non-blocking
           }
+        }
+        const baseWsData: WorkspacePersistedData =
+          wsData ||
+          createBlankWorkspaceData(updatedDept.workspaceId, {
+            universityName: current.universityBranding.universityName,
+            departmentName: updatedDept.departmentName,
+            adminName: updatedDept.coordinatorName,
+            adminEmail: updatedDept.email,
+            tagline: current.universityBranding.tagline,
+            includeStarterForm: false,
+          });
+        const nextSettings = applyUniversityBrandingToDepartmentSettings(
+          baseWsData.settings,
+          current.universityBranding,
+          updatedDept
+        );
+        const updatedWsPayload: WorkspacePersistedData = {
+          ...baseWsData,
+          settings: nextSettings,
+          updatedAt: now,
+        };
+        await OrgDB.saveWorkspaceData(updatedWsPayload);
+        if (session?.workspaceId === updatedDept.workspaceId) {
+          setSettings(nextSettings);
+        }
+
+        // Mirror updated department logo & settings to Express server immediately
+        void fetch(`/api/university/workspaces/${encodeURIComponent(updatedDept.workspaceId)}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'DeptOS-Admin',
+          },
+          body: JSON.stringify({ data: updatedWsPayload }),
+        }).catch(() => {});
+
+        // Push updated department settings & active public forms to Firebase Firestore immediately
+        const deptConfigDocId = getWorkspaceConfigDocId(
+          updatedDept.workspaceId,
+          PRIMARY_WORKSPACE_ID
+        );
+        if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+          void saveWorkspaceConfigToFirestore(
+            nextSettings,
+            firebaseUser.uid,
+            deptConfigDocId
+          ).catch(() => {});
+        }
+        const liveDeptBranding = extractPublicBranding(nextSettings);
+        for (const deptForm of (updatedWsPayload.forms || []).slice(0, 25)) {
+          if (!deptForm.title?.trim()) continue;
+          if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+            void publishPublicFormToFirestore(
+              deptForm,
+              liveDeptBranding,
+              updatedDept.workspaceId,
+              firebaseUser.uid
+            ).catch(() => {});
+          }
+          void fetch(`/api/public-forms/${encodeURIComponent(deptForm.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              workspaceId: updatedDept.workspaceId,
+              form: deptForm,
+              branding: liveDeptBranding,
+            }),
+          }).catch(() => {});
         }
       } catch {
         // Non-blocking
@@ -4340,12 +4488,12 @@ export default function App() {
       showToast(
         emailChanged || passwordChanged
           ? `Updated login credentials for ${updatedDept.departmentName}. Previous sessions revoked.`
-          : `Saved details for ${updatedDept.departmentName}.`,
+          : `Saved & synced ${updatedDept.departmentName} details and logo online.`,
         'success'
       );
       return { ok: true };
     },
-    [persistUniversityRegistry, session?.workspaceId, showToast]
+    [firebaseUser, persistUniversityRegistry, session?.workspaceId, showToast]
   );
 
   const handleToggleDepartmentActive = useCallback(
@@ -4837,12 +4985,18 @@ export default function App() {
           }
           if (res.ok) {
             const payload = (await res.json().catch(() => ({}))) as {
+              department?: Partial<DepartmentPortalAccount>;
               universityBranding?: UniversityBrandingConfig;
             };
-            if (payload.universityBranding && !cancelled) {
-              setSettings((prev) =>
-                applyUniversityBrandingToDepartmentSettings(prev, payload.universityBranding!)
-              );
+            if ((payload.universityBranding || payload.department) && !cancelled) {
+              setSettings((prev) => {
+                const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
+                  prev,
+                  payload.universityBranding,
+                  payload.department
+                );
+                return changed ? nextSettings : prev;
+              });
             }
           }
         } catch {
@@ -4864,13 +5018,23 @@ export default function App() {
           await handleDepartmentSignOut(message);
           return;
         }
-        if (status.universityBranding) {
-          setSettings((prev) =>
-            applyUniversityBrandingToDepartmentSettings(prev, status.universityBranding!)
-          );
+        if (status.universityBranding || status.department) {
+          setSettings((prev) => {
+            const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
+              prev,
+              status.universityBranding,
+              status.department
+            );
+            return changed ? nextSettings : prev;
+          });
         }
       }
     };
+
+    // Pull latest university & department logo immediately on session start as well as on focus/interval
+    if (!isFirestoreQuotaPaused()) {
+      void verifyDeptSession();
+    }
 
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
@@ -4904,9 +5068,50 @@ export default function App() {
     showToast('Signed out.', 'info');
   };
 
-  const handleUpdateSettings = useCallback((patch: Partial<DeptSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<DeptSettings>) => {
+      const nextSettings: DeptSettings = { ...settingsRef.current, ...patch };
+      setSettings(nextSettings);
+
+      const brandingChanged =
+        patch.logoDataUrl !== undefined ||
+        patch.universityLogoDataUrl !== undefined ||
+        patch.departmentName !== undefined;
+      if (!brandingChanged) return;
+
+      const activeWsId = activeWorkspaceIdRef.current || PRIMARY_WORKSPACE_ID;
+      const nowIso = new Date().toISOString();
+
+      // Reconcile department or university logo change back into University Registry & online cloud/server sync immediately
+      if (!departmentSessionRef.current && !staffSessionRef.current) {
+        const reconciled = reconcileLogoUpdateIntoRegistry(
+          universityRegistryRef.current,
+          activeWsId,
+          {
+            logoDataUrl: patch.logoDataUrl,
+            universityLogoDataUrl: patch.universityLogoDataUrl,
+            departmentName: patch.departmentName,
+          },
+          nowIso
+        );
+        if (reconciled.changed) {
+          void persistUniversityRegistry(reconciled.nextRegistry, {
+            changedDeptIds: reconciled.changedDeptId ? [reconciled.changedDeptId] : undefined,
+            syncAllDepts: reconciled.universityBrandingChanged,
+          });
+        }
+      }
+
+      // Immediately push updated logo into Firestore workspaceConfig without waiting for debounce
+      if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+        const configDocId = getWorkspaceConfigDocId(activeWsId, PRIMARY_WORKSPACE_ID);
+        void saveWorkspaceConfigToFirestore(nextSettings, firebaseUser.uid, configDocId).catch(
+          () => {}
+        );
+      }
+    },
+    [firebaseUser, persistUniversityRegistry]
+  );
 
   const reportFirestoreWriteError = useCallback(
     (err: unknown) => {

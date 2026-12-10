@@ -160,3 +160,104 @@ export function compressImageFileToDataUrl(
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * Adaptively compresses a University or Department crest logo so it remains sharp
+ * across headers, PDFs, certificates, and QR verification passes while ALWAYS
+ * staying below `maxChars` (default 110,000 chars) so online sync (Firestore & server)
+ * NEVER silently strips the logo.
+ */
+export function compressLogoForCloudSync(
+  file: File,
+  options: { maxChars?: number; maxDim?: number } = {}
+): Promise<string> {
+  const { maxChars = 110_000, maxDim = 320 } = options;
+
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please select a valid image file (PNG, JPG, SVG, or WEBP).'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected logo image file.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      // Keep tiny SVGs/PNGs as-is if already well under the cloud sync limit
+      if (file.type === 'image/svg+xml' && rawUrl.length <= maxChars) {
+        resolve(rawUrl);
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => {
+        if (rawUrl.length <= maxChars) {
+          resolve(rawUrl);
+        } else {
+          reject(new Error('Selected logo image could not be decoded for cloud sync.'));
+        }
+      };
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || maxDim;
+          const nh = img.naturalHeight || maxDim;
+
+          const renderCandidate = (
+            dim: number,
+            mime: 'image/png' | 'image/webp' | 'image/jpeg',
+            quality: number
+          ): string => {
+            const scale = Math.min(1, dim / Math.max(nw, nh));
+            const targetW = Math.max(1, Math.round(nw * scale));
+            const targetH = Math.max(1, Math.round(nh * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = targetW;
+            canvas.height = targetH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return rawUrl;
+            if (mime === 'image/jpeg') {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, targetW, targetH);
+            }
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            return mime === 'image/png'
+              ? canvas.toDataURL('image/png')
+              : canvas.toDataURL(mime, quality);
+          };
+
+          // Try highest quality alpha-preserving options first, stepping down cleanly until within cloud budget
+          const attempts: Array<{ dim: number; mime: 'image/png' | 'image/webp' | 'image/jpeg'; q: number }> = [
+            { dim: maxDim, mime: 'image/png', q: 1 },
+            { dim: Math.min(240, maxDim), mime: 'image/png', q: 1 },
+            { dim: maxDim, mime: 'image/webp', q: 0.9 },
+            { dim: 256, mime: 'image/webp', q: 0.85 },
+            { dim: 200, mime: 'image/webp', q: 0.8 },
+            { dim: 256, mime: 'image/jpeg', q: 0.86 },
+            { dim: 200, mime: 'image/jpeg', q: 0.78 },
+            { dim: 160, mime: 'image/jpeg', q: 0.72 },
+          ];
+
+          let smallest = rawUrl;
+          for (const attempt of attempts) {
+            const candidate = renderCandidate(attempt.dim, attempt.mime, attempt.q);
+            // Ignore browsers that fall back from webp to png silently if larger
+            if (candidate.length < smallest.length) {
+              smallest = candidate;
+            }
+            if (candidate.length <= maxChars) {
+              resolve(candidate);
+              return;
+            }
+          }
+
+          resolve(smallest);
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+

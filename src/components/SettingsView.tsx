@@ -172,8 +172,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const { accentColor } = await uploadUniversityLogoAndSyncTheme(file);
       onToast(
         settings.autoMatchThemeToLogo
-          ? `University logo updated, app icon synced & theme matched to ${accentColor}!`
-          : 'University logo & mobile app icon updated in IndexedDB.',
+          ? `University logo synced online & theme matched to ${accentColor}!`
+          : 'University logo saved & synced online across portals.',
         'success'
       );
     } catch (err) {
@@ -190,8 +190,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const { accentColor } = await uploadLogoAndSyncTheme(file);
       onToast(
         settings.autoMatchThemeToLogo
-          ? `Department logo updated & theme synced to ${accentColor}!`
-          : 'Department crest logo saved to IndexedDB.',
+          ? `Department logo synced online & theme matched to ${accentColor}!`
+          : 'Department logo saved & synced online across portals.',
         'success'
       );
     } catch (err) {

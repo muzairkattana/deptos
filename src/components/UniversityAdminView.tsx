@@ -55,7 +55,8 @@ import {
   normalizeLegacyBrandShortName,
   SYSTEM_BRAND_NAME,
 } from '../utils/brandingEngine';
-import { compressImageFileToDataUrl } from '../utils/mobileFileShare';
+import { compressLogoForCloudSync } from '../utils/mobileFileShare';
+import { CLOUD_LOGO_TARGET_MAX_CHARS } from '../utils/logoSync';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PortalRoleMatrixCard } from './PortalRoleMatrixCard';
 import { UniversityExecutiveDigestPanel } from './UniversityExecutiveDigestPanel';
@@ -406,14 +407,16 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await compressImageFileToDataUrl(file, {
-        maxDim: 360,
-        preserveAlpha: true,
-        quality: 0.9,
+      const dataUrl = await compressLogoForCloudSync(file, {
+        maxChars: CLOUD_LOGO_TARGET_MAX_CHARS,
+        maxDim: 320,
       });
       if (target === 'create') setCreateLogo(dataUrl);
       else setEditLogo(dataUrl);
-      onToast('Department logo attached. It will appear in this department’s emails and reports.', 'success');
+      onToast(
+        'Department logo ready for online sync. Save changes to update across all portals and devices.',
+        'success'
+      );
     } catch {
       onToast('Could not read the selected logo image.', 'error');
     }
@@ -475,17 +478,16 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await compressImageFileToDataUrl(file, {
-        maxDim: 520,
-        preserveAlpha: true,
-        quality: 0.9,
+      const dataUrl = await compressLogoForCloudSync(file, {
+        maxChars: CLOUD_LOGO_TARGET_MAX_CHARS,
+        maxDim: 360,
       });
       setUniLogo(dataUrl);
       const color = await extractLogoBrandColor(dataUrl);
       if (color) {
         setUniAccent(color);
       }
-      onToast('Official University Logo loaded. Click Save Branding to apply to all portals.', 'success');
+      onToast('Official University Logo loaded and optimized for online sync. Click Save Branding to apply to all portals.', 'success');
     } catch {
       onToast('Could not read the selected image file.', 'error');
     }

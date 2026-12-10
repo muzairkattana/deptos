@@ -2486,12 +2486,12 @@ export async function syncStaffPortalSnapshotToFirestore(
     refPrefix: truncateString(payload.branding.refPrefix || 'DEPT', 24),
     accentColor: truncateString(payload.branding.accentColor || '#1B3B8C', 32),
   };
-  if (payload.branding.logoDataUrl && payload.branding.logoDataUrl.length <= 90_000) {
+  if (payload.branding.logoDataUrl && payload.branding.logoDataUrl.length <= 160_000) {
     safeBranding.logoDataUrl = payload.branding.logoDataUrl;
   }
   if (
     payload.branding.universityLogoDataUrl &&
-    payload.branding.universityLogoDataUrl.length <= 90_000
+    payload.branding.universityLogoDataUrl.length <= 160_000
   ) {
     safeBranding.universityLogoDataUrl = payload.branding.universityLogoDataUrl;
   }
@@ -3149,7 +3149,7 @@ export async function saveUniversityRegistryToFirestore(
         ? Math.max(1, Math.floor(d.credentialVersion))
         : 1,
     active: d.active !== false,
-    logoDataUrl: d.logoDataUrl && d.logoDataUrl.length <= 120_000 ? d.logoDataUrl : '',
+    logoDataUrl: d.logoDataUrl && d.logoDataUrl.length <= 180_000 ? d.logoDataUrl : '',
     allowCustomDepartmentLogo: d.allowCustomDepartmentLogo !== false,
     isPrimary: Boolean(d.isPrimary),
     createdAt: truncateString(d.createdAt || new Date().toISOString(), 64),
@@ -3282,7 +3282,7 @@ export async function syncDepartmentAccessDocToFirestore(
   ) {
     brandingPayload.universityLogoDataUrl = universityBranding.universityLogoDataUrl;
   }
-  if (dept.logoDataUrl && dept.logoDataUrl.length <= 160_000) {
+  if (dept.logoDataUrl && dept.logoDataUrl.length <= 180_000) {
     brandingPayload.logoDataUrl = dept.logoDataUrl;
   }
 
@@ -3457,6 +3457,7 @@ export async function checkDepartmentSessionViaFirestore(
 ): Promise<{
   active: boolean;
   reason?: 'paused' | 'revoked' | 'deleted' | 'unreachable';
+  department?: Partial<DepartmentPortalAccount>;
   universityBranding?: UniversityBrandingConfig;
 }> {
   if (!isFirestoreConfigured || !db || !accessDocId || isFirestoreQuotaPaused()) {
@@ -3481,6 +3482,16 @@ export async function checkDepartmentSessionViaFirestore(
     }
     return {
       active: true,
+      department: {
+        id: String(b.departmentId || accessDocId),
+        workspaceId: String(b.workspaceId || 'ws-primary'),
+        departmentName: String(b.departmentName || 'Department'),
+        shortCode: String(b.shortCode || 'DEPT'),
+        refPrefix: String(b.refPrefix || 'DEPT/2026'),
+        hodName: String(b.hodName || ''),
+        coordinatorName: String(b.coordinatorName || ''),
+        logoDataUrl: typeof b.logoDataUrl === 'string' ? b.logoDataUrl : '',
+      },
       universityBranding: {
         universityName: String(b.universityName || ''),
         universityShortName:

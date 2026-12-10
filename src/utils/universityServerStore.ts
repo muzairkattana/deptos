@@ -339,6 +339,25 @@ export class UniversityServerStore {
       const nextMap = new Map<string, DepartmentPortalAccount>();
       for (const raw of registry.departments.slice(0, 100)) {
         if (!raw || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+        const existingDept = this.departments.get(raw.id.trim().slice(0, 80));
+        const incomingUpdatedMs = Date.parse(String(raw.updatedAt || '')) || 0;
+        const existingUpdatedMs = existingDept ? Date.parse(existingDept.updatedAt || '') || 0 : 0;
+        const incomingLogo =
+          typeof raw.logoDataUrl === 'string' && raw.logoDataUrl.length <= 220_000
+            ? raw.logoDataUrl
+            : '';
+        // If server already holds a strictly newer department logo (e.g. updated online by another device or the department portal), keep the newer logo
+        const resolvedLogo =
+          existingDept &&
+          existingUpdatedMs > incomingUpdatedMs &&
+          existingDept.logoDataUrl
+            ? existingDept.logoDataUrl
+            : incomingLogo;
+        const resolvedUpdatedAt =
+          existingDept && existingUpdatedMs > incomingUpdatedMs
+            ? existingDept.updatedAt
+            : String(raw.updatedAt || new Date().toISOString());
+
         const clean: DepartmentPortalAccount = {
           id: raw.id.trim().slice(0, 80),
           workspaceId: String(raw.workspaceId || 'ws-primary').trim().slice(0, 80),
@@ -355,14 +374,11 @@ export class UniversityServerStore {
               ? Math.max(1, Math.floor(raw.credentialVersion))
               : 1,
           active: raw.active !== false,
-          logoDataUrl:
-            typeof raw.logoDataUrl === 'string' && raw.logoDataUrl.length <= 220_000
-              ? raw.logoDataUrl
-              : '',
+          logoDataUrl: resolvedLogo,
           allowCustomDepartmentLogo: raw.allowCustomDepartmentLogo !== false,
           isPrimary: Boolean(raw.isPrimary),
           createdAt: String(raw.createdAt || new Date().toISOString()),
-          updatedAt: String(raw.updatedAt || new Date().toISOString()),
+          updatedAt: resolvedUpdatedAt,
           lastLoginAt: typeof raw.lastLoginAt === 'string' ? raw.lastLoginAt : undefined,
         };
         nextMap.set(clean.id, clean);
@@ -811,6 +827,7 @@ export class UniversityServerStore {
     | {
         ok: true;
         session: DepartmentPortalSession;
+        department: Omit<DepartmentPortalAccount, 'passwordHash' | 'passwordSalt'>;
         universityBranding: UniversityBrandingConfig | null;
       }
     | { ok: false; reason: 'invalid' | 'revoked' | 'paused' } {
@@ -835,6 +852,8 @@ export class UniversityServerStore {
       return { ok: false, reason: 'revoked' };
     }
 
+    const { passwordHash: _h, passwordSalt: _s, ...safeDept } = dept;
+
     return {
       ok: true,
       session: {
@@ -851,6 +870,7 @@ export class UniversityServerStore {
         signedInAt: stored.signedInAt,
         source: 'server',
       },
+      department: safeDept,
       universityBranding: this.universityBranding,
     };
   }
@@ -915,6 +935,32 @@ export class UniversityServerStore {
     return this.universityBranding;
   }
 
+  /**
+   * Returns a credential-safe snapshot of the university branding + department registry
+   * so any University Admin device can pull newer online department logo & profile changes.
+   */
+  getRegistrySnapshot(): {
+    universityBranding: UniversityBrandingConfig | null;
+    departments: Array<Omit<DepartmentPortalAccount, 'passwordHash' | 'passwordSalt'>>;
+    updatedAt: string;
+  } {
+    const safeDepts: Array<Omit<DepartmentPortalAccount, 'passwordHash' | 'passwordSalt'>> = [];
+    let latestMs = this.universityBranding?.updatedAt
+      ? Date.parse(this.universityBranding.updatedAt) || 0
+      : 0;
+    for (const dept of this.departments.values()) {
+      const { passwordHash: _h, passwordSalt: _s, ...safeDept } = dept;
+      safeDepts.push(safeDept);
+      const deptMs = Date.parse(dept.updatedAt || '') || 0;
+      if (deptMs > latestMs) latestMs = deptMs;
+    }
+    return {
+      universityBranding: this.universityBranding,
+      departments: safeDepts,
+      updatedAt: latestMs > 0 ? new Date(latestMs).toISOString() : new Date().toISOString(),
+    };
+  }
+
   private deletedFormIds = new Set<string>();
 
   deleteFormFromWorkspace(workspaceId: string, formId: string): boolean {
@@ -963,6 +1009,7 @@ export class UniversityServerStore {
           .filter((r) => r?.formId && !this.deletedFormIds.has(r.formId) && formIds.has(r.formId))
           .slice(0, 2000)
       : [];
+    const nowIso = data.updatedAt || new Date().toISOString();
     const snapshot: WorkspacePersistedData = {
       workspaceId: cleanWsId,
       forms,
@@ -970,9 +1017,27 @@ export class UniversityServerStore {
       contacts: Array.isArray(data.contacts) ? data.contacts.slice(0, 500) : [],
       notes: Array.isArray(data.notes) ? data.notes.slice(0, 300) : [],
       settings: data.settings,
-      updatedAt: data.updatedAt || new Date().toISOString(),
+      updatedAt: nowIso,
     };
     this.workspaces.set(cleanWsId, snapshot);
+
+    // Automatically mirror department logo updates from workspace settings back into the master department record
+    if (
+      data.settings &&
+      typeof data.settings.logoDataUrl === 'string' &&
+      data.settings.logoDataUrl.length <= 220_000
+    ) {
+      for (const [deptId, dept] of this.departments.entries()) {
+        if (dept.workspaceId === cleanWsId && dept.logoDataUrl !== data.settings.logoDataUrl) {
+          this.departments.set(deptId, {
+            ...dept,
+            logoDataUrl: data.settings.logoDataUrl,
+            updatedAt: nowIso,
+          });
+        }
+      }
+    }
+
     this.saveToDisk();
     return snapshot;
   }

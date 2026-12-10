@@ -507,6 +507,10 @@ async function startServer() {
     return requireAdminStaffControl(req, res, next);
   };
 
+  app.get('/api/university/registry', requireUniversityAdminControl, (_req, res) => {
+    return res.json({ ok: true, registry: universityStore.getRegistrySnapshot() });
+  });
+
   app.post('/api/university/sync-registry', requireUniversityAdminControl, (req, res) => {
     const source =
       req.body?.registry && typeof req.body.registry === 'object' ? req.body.registry : req.body;
@@ -517,7 +521,7 @@ async function startServer() {
           : undefined,
       departments: Array.isArray(source?.departments) ? source.departments : undefined,
     });
-    return res.json({ ok: true, ...result });
+    return res.json({ ok: true, ...result, registry: universityStore.getRegistrySnapshot() });
   });
 
   app.post('/api/university/department-login', (req, res) => {
@@ -580,6 +584,7 @@ async function startServer() {
       ok: true,
       active: true,
       session: verified.session,
+      department: verified.department,
       universityBranding: verified.universityBranding,
     });
   });

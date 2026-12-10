@@ -10,6 +10,9 @@ import {
   type BrandPalette,
 } from '../utils/brandingEngine';
 
+import { compressLogoForCloudSync } from '../utils/mobileFileShare';
+import { CLOUD_LOGO_TARGET_MAX_CHARS } from '../utils/logoSync';
+
 interface BrandingContextValue {
   settings: DeptSettings;
   palette: BrandPalette;
@@ -29,15 +32,6 @@ interface BrandingProviderProps {
   settings: DeptSettings;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
   children: React.ReactNode;
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read selected logo file.'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export const BrandingProvider: React.FC<BrandingProviderProps> = ({
@@ -91,10 +85,13 @@ export const BrandingProvider: React.FC<BrandingProviderProps> = ({
     palette.primary,
   ]);
 
-  // Upload University / Main App Logo -> updates App Icon, Main Logo, & Auto-Adaptive Theme
+  // Upload University / Main App Logo -> cloud-compressed so it syncs online across all portals & devices
   const uploadUniversityLogoAndSyncTheme = useCallback(
     async (file: File): Promise<{ accentColor: string }> => {
-      const dataUrl = await readFileAsDataUrl(file);
+      const dataUrl = await compressLogoForCloudSync(file, {
+        maxChars: CLOUD_LOGO_TARGET_MAX_CHARS,
+        maxDim: 320,
+      });
       setIsExtractingColor(true);
       try {
         const extracted = await extractLogoBrandColor(dataUrl, settings.accentColor || '#1B3B8C');
@@ -112,10 +109,13 @@ export const BrandingProvider: React.FC<BrandingProviderProps> = ({
     [onUpdateSettings, settings.accentColor, settings.autoMatchThemeToLogo]
   );
 
-  // Upload Department / Unit Crest Logo -> updates department crest across headers, PDFs, certificates & optionally theme
+  // Upload Department / Unit Crest Logo -> cloud-compressed so it syncs online to Firestore, server & University Admin
   const uploadLogoAndSyncTheme = useCallback(
     async (file: File): Promise<{ accentColor: string }> => {
-      const dataUrl = await readFileAsDataUrl(file);
+      const dataUrl = await compressLogoForCloudSync(file, {
+        maxChars: CLOUD_LOGO_TARGET_MAX_CHARS,
+        maxDim: 320,
+      });
       setIsExtractingColor(true);
       try {
         const extracted = await extractLogoBrandColor(dataUrl, settings.accentColor || '#1B3B8C');

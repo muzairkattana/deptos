@@ -704,6 +704,7 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return (
       params.get('portal') === 'student' ||
+      params.get('portal') === '1' ||
       params.get('student-portal') === '1' ||
       params.get('student') === '1'
     );

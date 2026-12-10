@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -2412,6 +2413,23 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     const rawOrg = typeof req.query.o === 'string' ? req.query.o.trim() : typeof req.query.org === 'string' ? req.query.org.trim() : '';
     const safeOrg = /^[a-zA-Z0-9_-]{1,80}$/.test(rawOrg) ? `&org=${encodeURIComponent(rawOrg)}` : '';
     return res.redirect(302, `/?form=${encodeURIComponent(rawId)}${safeOrg}`);
+  });
+
+  // Serve the official illustrated Student Portal Quick-Access PDF directly with application/pdf headers
+  app.get('/UETMEvents_Student_Portal_Guide.pdf', (_req, res) => {
+    const candidates = [
+      path.resolve(__dirname, 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
+      path.resolve(__dirname, 'dist', 'UETMEvents_Student_Portal_Guide.pdf'),
+      path.resolve(process.cwd(), 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
+    ];
+    const pdfPath = candidates.find((candidate) => fs.existsSync(candidate));
+    if (!pdfPath) {
+      return res.status(404).json({ error: 'Student Portal Guide PDF is not available.' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="UETMEvents_Student_Portal_Guide.pdf"');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.sendFile(pdfPath);
   });
 
   // Mount Vite dev middleware or static dist

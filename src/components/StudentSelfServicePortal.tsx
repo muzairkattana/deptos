@@ -433,6 +433,17 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                 Offline Mode
               </span>
             )}
+            <a
+              href="/UETMEvents_Student_Portal_Guide.pdf"
+              download="UETMEvents_Student_Portal_Guide.pdf"
+              data-testid="student-portal-guide-pdf-btn"
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)]/70 hover:bg-[var(--brand-soft)] text-xs font-semibold text-[var(--brand-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              title="Download step-by-step illustrated Student Portal Guide (PDF)"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Guide PDF</span>
+              <span className="hidden sm:inline">Student Guide (PDF)</span>
+            </a>
             {onExitToLogin && (
               <button
                 type="button"

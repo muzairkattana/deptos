@@ -173,3 +173,189 @@ test('reconcileRemoteRecordsWithDeletions removes records whose parent form was 
   assert.equal(recResult.changed, true);
   assert.deepEqual(recResult.nextRecords.map((r) => r.id), ['rec-1']);
 });
+
+test('SharedFormStore permanently purges deleted form from student lookup and prevents resurrection when registering in another form', async () => {
+  const { SharedFormStore } = await import('./sharedFormStore.ts');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+
+  const tmpDir = path.join(os.tmpdir(), `shared-form-del-test-${Date.now()}`);
+  try {
+    const store = new SharedFormStore(tmpDir);
+    const branding = {
+      universityName: 'UET Mardan',
+      departmentName: 'Computer Science',
+      tagline: 'Events',
+      address: 'Mardan',
+      logoDataUrl: '',
+      universityLogoDataUrl: '',
+      refPrefix: 'CS/2026',
+      accentColor: '#1B3B8C',
+    };
+    const formA: DeptForm = {
+      ...makeForm('form-old-deleted', 'Old Seminar'),
+      fields: [
+        { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+        { id: 'regNo', label: 'Registration No', type: 'text', required: true },
+      ],
+    };
+    const formB: DeptForm = {
+      ...makeForm('form-new-active', 'New Coding Contest'),
+      fields: [
+        { id: 'fullName', label: 'Full Name', type: 'text', required: true },
+        { id: 'regNo', label: 'Registration No', type: 'text', required: true },
+      ],
+    };
+
+    store.upsertPublicForm({ workspaceId: 'ws-cs', form: formA, branding });
+    store.upsertPublicForm({ workspaceId: 'ws-cs', form: formB, branding });
+
+    const subA = store.submitPublicEntry({
+      formId: formA.id,
+      orgId: 'ws-cs',
+      data: { fullName: 'Muhammad Uzair', regNo: '23mdbcs468' },
+    });
+    assert.equal(subA.ok, true);
+
+    store.upsertStudentIndexEntries([
+      {
+        recordId: subA.ok ? subA.record.id : 'rec-a',
+        formId: formA.id,
+        workspaceId: 'ws-cs',
+        portalLabel: 'Computer Science',
+        formTitle: formA.title,
+        category: 'Event',
+        venue: 'Main Hall',
+        deadline: '2026-12-31',
+        submittedAt: '2026-12-02T10:00:00.000Z',
+        studentName: 'Muhammad Uzair',
+        regNo: '23mdbcs468',
+        email: 'student@uetmardan.edu.pk',
+        department: 'Computer Science',
+        semester: '7th',
+        verificationStatus: 'Verified',
+        verificationCode: 'CS-1001',
+        safeData: { fullName: 'Muhammad Uzair', regNo: '23mdbcs468' },
+      },
+    ]);
+
+    assert.equal(store.lookupStudentRegistrations('23mdbcs468').length, 1);
+
+    // Permanently delete Form A
+    store.deleteForm('ws-cs', formA.id);
+    assert.equal(store.getPublicForm(formA.id), null);
+    assert.equal(store.getDeletedFormIds().includes(formA.id), true);
+    assert.equal(store.lookupStudentRegistrations('23mdbcs468').length, 0);
+
+    // Stale client attempts to re-publish Form A & re-sync its studentIndex entry — must be blocked
+    store.upsertPublicForm({ workspaceId: 'ws-cs', form: formA, branding });
+    const upsertedDeleted = store.upsertStudentIndexEntries([
+      {
+        recordId: 'rec-stale-a',
+        formId: formA.id,
+        workspaceId: 'ws-cs',
+        portalLabel: 'Computer Science',
+        formTitle: formA.title,
+        category: 'Event',
+        venue: 'Main Hall',
+        deadline: '2026-12-31',
+        submittedAt: '2026-12-02T10:00:00.000Z',
+        studentName: 'Muhammad Uzair',
+        regNo: '23mdbcs468',
+        email: 'student@uetmardan.edu.pk',
+        department: 'Computer Science',
+        semester: '7th',
+        verificationStatus: 'Verified',
+        verificationCode: 'CS-1001',
+        safeData: { fullName: 'Muhammad Uzair', regNo: '23mdbcs468' },
+      },
+    ]);
+    assert.equal(upsertedDeleted, 0);
+    assert.equal(store.getPublicForm(formA.id), null);
+
+    // Register the same student in another form (Form B) — lookup must return ONLY Form B
+    const subB = store.submitPublicEntry({
+      formId: formB.id,
+      orgId: 'ws-cs',
+      data: { fullName: 'Muhammad Uzair', regNo: '23mdbcs468' },
+    });
+    assert.equal(subB.ok, true);
+
+    const results = store.lookupStudentRegistrations('23mdbcs468');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].entry.formId, formB.id);
+  } finally {
+    if (fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UniversityServerStore scrubs deleted forms across ALL workspaces and rejects stale snapshots', async () => {
+  const { UniversityServerStore } = await import('./universityServerStore.ts');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+
+  const tmpFile = path.join(os.tmpdir(), `univ-store-del-test-${Date.now()}.json`);
+  try {
+    const store = new UniversityServerStore(tmpFile);
+    const fDel = makeForm('form-del-x', 'Deleted Form');
+    const fKeep = makeForm('form-keep-y', 'Active Form');
+    const rDel = makeRecord('rec-del-1', fDel.id);
+    const rKeep = makeRecord('rec-keep-1', fKeep.id);
+    const dummySettings = {
+      universityName: 'UET Mardan',
+      departmentName: 'CS',
+    } as unknown as import('../types.ts').DeptSettings;
+
+    store.saveWorkspaceSnapshot('ws-1', {
+      workspaceId: 'ws-1',
+      forms: [fDel, fKeep],
+      records: [rDel, rKeep],
+      contacts: [],
+      notes: [],
+      settings: dummySettings,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    store.saveWorkspaceSnapshot('ws-2', {
+      workspaceId: 'ws-2',
+      forms: [fDel],
+      records: [rDel],
+      contacts: [],
+      notes: [],
+      settings: dummySettings,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    store.deleteFormFromWorkspace('ws-1', fDel.id);
+    assert.equal(store.getDeletedFormIds().includes(fDel.id), true);
+    assert.deepEqual(
+      store.getWorkspaceSnapshot('ws-1')?.forms.map((f) => f.id),
+      [fKeep.id]
+    );
+    assert.deepEqual(store.getWorkspaceSnapshot('ws-2')?.forms, []);
+    assert.deepEqual(store.getWorkspaceSnapshot('ws-2')?.records, []);
+
+    // Stale device attempting to re-save fDel must have it stripped out
+    const saved = store.saveWorkspaceSnapshot('ws-1', {
+      workspaceId: 'ws-1',
+      forms: [fDel, fKeep],
+      records: [rDel, rKeep],
+      contacts: [],
+      notes: [],
+      settings: dummySettings,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    });
+    assert.deepEqual(
+      saved.forms.map((f) => f.id),
+      [fKeep.id]
+    );
+    assert.deepEqual(
+      saved.records.map((r) => r.formId),
+      [fKeep.id]
+    );
+  } finally {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  }
+});
+

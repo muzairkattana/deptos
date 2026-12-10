@@ -90,6 +90,7 @@ import {
   deleteStaffAccountFromFirestore,
   deleteStaffActionFromFirestore,
   deleteStaffDeviceDocsInFirestore,
+  fetchDeletedFormIdsFromFirestore,
   fetchLiveContactsOnce,
   fetchLiveNotesOnce,
   fetchPublicFormFromFirestore,
@@ -135,6 +136,7 @@ import {
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import {
   buildCloudEntryFromPortalItem,
+  clearStudentPortalCache,
 } from './utils/studentPortalCache';
 import {
   extractAllStudentLookupTokens,
@@ -3831,15 +3833,67 @@ export default function App() {
     activeTab,
   ]);
 
+  const propagatedCloudDeleteIdsRef = useRef<Set<string>>(new Set());
+
+  // Permanently scrub deleted form IDs from ALL local IndexedDB workspaces and cross-workspace state
+  const purgeDeletedFormsFromAllLocalWorkspaces = useCallback(async (deletedIds: Set<string>) => {
+    if (!deletedIds || deletedIds.size === 0) return;
+    setCrossWorkspaceSnapshots((prev) => {
+      let changed = false;
+      const next: Record<string, WorkspacePersistedData> = {};
+      for (const [wsId, ws] of Object.entries(prev)) {
+        if (!ws) continue;
+        const nextForms = (ws.forms || []).filter((f) => f?.id && !deletedIds.has(f.id));
+        const nextRecords = (ws.records || []).filter((r) => r?.formId && !deletedIds.has(r.formId));
+        if (nextForms.length !== (ws.forms || []).length || nextRecords.length !== (ws.records || []).length) {
+          changed = true;
+          next[wsId] = { ...ws, forms: nextForms, records: nextRecords };
+        } else {
+          next[wsId] = ws;
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    try {
+      const allWorkspaces = await OrgDB.listAllWorkspaceData();
+      for (const ws of allWorkspaces) {
+        if (!ws || !ws.workspaceId) continue;
+        const nextForms = (ws.forms || []).filter((f) => f?.id && !deletedIds.has(f.id));
+        const nextRecords = (ws.records || []).filter((r) => r?.formId && !deletedIds.has(r.formId));
+        if (nextForms.length !== (ws.forms || []).length || nextRecords.length !== (ws.records || []).length) {
+          await OrgDB.saveWorkspaceData({
+            ...ws,
+            forms: nextForms,
+            records: nextRecords,
+            updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore transient IndexedDB read/write errors
+    }
+  }, []);
+
   // Cross-workspace loader for University Executive Digest & Dedicated Student Self-Service Portal
   const refreshCrossWorkspaceSnapshots = useCallback(async () => {
     setLoadingCrossWorkspaces(true);
     try {
+      const deletedSet = new Set<string>([
+        ...permanentDeletedFormIdsRef.current,
+        ...loadPermanentDeletedFormIds(),
+      ]);
       const allWorkspaces = await OrgDB.listAllWorkspaceData();
       const map: Record<string, WorkspacePersistedData> = {};
       for (const ws of allWorkspaces) {
         if (ws && ws.workspaceId) {
-          map[ws.workspaceId] = ws;
+          const cleanForms = (ws.forms || []).filter((f) => f?.id && !deletedSet.has(f.id));
+          const cleanRecords = (ws.records || []).filter((r) => r?.formId && !deletedSet.has(r.formId));
+          map[ws.workspaceId] = {
+            ...ws,
+            forms: cleanForms,
+            records: cleanRecords,
+          };
         }
       }
       setCrossWorkspaceSnapshots(map);
@@ -3849,6 +3903,114 @@ export default function App() {
       setLoadingCrossWorkspaces(false);
     }
   }, []);
+
+  // Global cross-device deleted-form tombstone sync (runs on boot and whenever an admin signs in):
+  // Ensures fresh devices, other accounts, and Department Portal deletions stay permanently deleted
+  // across Cloud Firestore, the Express server, local IndexedDB workspaces, and Student Portal.
+  useEffect(() => {
+    if (booting) return;
+    let cancelled = false;
+    const syncDeletedTombstones = async () => {
+      const serverDeletedSet = new Set<string>();
+      const cloudDeletedSet = new Set<string>();
+
+      try {
+        const res = await fetch('/api/public-forms/deleted-ids', { cache: 'no-store' });
+        if (res.ok) {
+          const payload = (await res.json()) as { ok?: boolean; deletedFormIds?: string[] };
+          if (payload?.ok && Array.isArray(payload.deletedFormIds)) {
+            for (const id of payload.deletedFormIds) {
+              if (typeof id === 'string' && id.trim()) serverDeletedSet.add(id.trim());
+            }
+          }
+        }
+      } catch {
+        // Offline or static hosting — continue with cloud + local tombstones
+      }
+
+      if (firebaseUser && isFirestoreConfigured && !isFirestoreQuotaPaused()) {
+        try {
+          const fsIds = await fetchDeletedFormIdsFromFirestore();
+          for (const id of fsIds) {
+            if (typeof id === 'string' && id.trim()) cloudDeletedSet.add(id.trim());
+          }
+        } catch {
+          // Ignore transient Firestore read errors
+        }
+      }
+
+      if (cancelled) return;
+
+      const localBefore = loadPermanentDeletedFormIds();
+      const mergedIds = Array.from(
+        new Set<string>([...localBefore, ...serverDeletedSet, ...cloudDeletedSet])
+      );
+
+      if (mergedIds.length > 0) {
+        permanentDeletedFormIdsRef.current = recordPermanentDeletedFormIds(mergedIds);
+        const deletedSet = permanentDeletedFormIdsRef.current;
+
+        const filteredForms = formsRef.current.filter((f) => f?.id && !deletedSet.has(f.id));
+        const filteredRecords = recordsRef.current.filter(
+          (r) => r?.formId && !deletedSet.has(r.formId)
+        );
+        if (
+          filteredForms.length !== formsRef.current.length ||
+          filteredRecords.length !== recordsRef.current.length
+        ) {
+          formsRef.current = filteredForms;
+          recordsRef.current = filteredRecords;
+          setForms(filteredForms);
+          setRecords(filteredRecords);
+          setSelectedFormIdState((prev) => (prev && deletedSet.has(prev) ? filteredForms[0]?.id || '' : prev));
+        }
+
+        clearStudentPortalCache();
+        void purgeDeletedFormsFromAllLocalWorkspaces(deletedSet);
+
+        // Propagate any Firestore/local tombstones back to the server store so Student Portal API stays in sync
+        const missingOnServer = mergedIds.filter((id) => !serverDeletedSet.has(id));
+        if (missingOnServer.length > 0 && (firebaseUser || departmentSessionRef.current || staffSessionRef.current)) {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'DeptOS-Admin',
+          };
+          const deptTok = departmentSessionRef.current?.token;
+          if (deptTok && !deptTok.startsWith('local-') && !deptTok.startsWith('cloud-')) {
+            headers.Authorization = `Bearer ${deptTok}`;
+          }
+          void fetch('/api/public-forms/deleted-ids', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ deletedFormIds: missingOnServer.slice(0, 200) }),
+          }).catch(() => {});
+        }
+
+        // Propagate any server/local tombstones (e.g. deleted from a Department Portal without Firebase Auth
+        // or while offline) to Cloud Firestore once an authenticated Firebase admin is online.
+        if (firebaseUser && isFirestoreConfigured && !isFirestoreQuotaPaused()) {
+          const missingInCloud = mergedIds
+            .filter(
+              (id) => !cloudDeletedSet.has(id) && !propagatedCloudDeleteIdsRef.current.has(id)
+            )
+            .slice(0, 10);
+          for (const pendingFormId of missingInCloud) {
+            if (cancelled || isFirestoreQuotaPaused()) break;
+            propagatedCloudDeleteIdsRef.current.add(pendingFormId);
+            await cascadeDeleteFormFromFirestore({
+              formId: pendingFormId,
+              ownerId: firebaseUser.uid,
+            }).catch(() => {});
+          }
+        }
+      }
+    };
+
+    void syncDeletedTombstones();
+    return () => {
+      cancelled = true;
+    };
+  }, [booting, firebaseUser?.uid, purgeDeletedFormsFromAllLocalWorkspaces]);
 
   useEffect(() => {
     if (booting) return;
@@ -5425,6 +5587,7 @@ export default function App() {
 
   const handleDeleteForm = (formId: string) => {
     const now = Date.now();
+    const deletedRecords = recordsRef.current.filter((r) => r.formId === formId);
     const deletion = applyFormDeletionState(
       formsRef.current,
       recordsRef.current,
@@ -5441,6 +5604,7 @@ export default function App() {
     lastLocalFormEditRef.current.set(formId, now);
     remoteFormWorkspaceMapRef.current.delete(formId);
     knownRemoteFormIdsRef.current.delete(formId);
+    clearStudentPortalCache();
 
     formsRef.current = deletion.nextForms;
     recordsRef.current = deletion.nextRecords;
@@ -5466,7 +5630,7 @@ export default function App() {
       certDelHeaders['X-Requested-With'] = 'DeptOS-Admin';
     }
 
-    // Immediately persist the deletion to IndexedDB & server workspace snapshot (no debounce race!)
+    // Immediately persist the deletion to IndexedDB (active + ALL workspaces) & server workspace snapshot
     const flushedPayload: WorkspacePersistedData = {
       workspaceId: activeWsId,
       forms: deletion.nextForms,
@@ -5477,6 +5641,7 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
     void OrgDB.saveWorkspaceData(flushedPayload).catch(() => {});
+    void purgeDeletedFormsFromAllLocalWorkspaces(new Set([formId]));
     void fetch(`/api/university/workspaces/${encodeURIComponent(activeWsId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...certDelHeaders },
@@ -5494,11 +5659,14 @@ export default function App() {
       { method: 'DELETE', headers: certDelHeaders }
     ).catch(() => {});
 
-    // Cascade-delete form, tombstone, ALL submissions, verificationPasses & student index in Firestore
+    // Cascade-delete form, tombstone, ALL submissions, verificationPasses, stuidx_* & staffptl_* in Firestore
     if (isFirestoreConfigured) {
       void cascadeDeleteFormFromFirestore({
         formId,
         knownRecordIds: deletion.deletedRecordIds,
+        knownRecords: deletedRecords,
+        deletedForm: deletion.deletedForm,
+        refPrefix: settingsRef.current.refPrefix,
         workspaceId: activeWsId,
         ownerId: firebaseUser?.uid || departmentSessionRef.current?.departmentId || 'admin',
       }).catch(reportFirestoreWriteError);

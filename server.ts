@@ -2098,6 +2098,42 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return res.json({ ok: true, deleted });
   });
 
+  // Permanent cross-device deleted form tombstone registry (must be registered BEFORE /:formId)
+  app.get('/api/public-forms/deleted-ids', (_req, res) => {
+    const deletedFormIds = Array.from(
+      new Set([
+        ...sharedFormStore.getDeletedFormIds(),
+        ...universityStore.getDeletedFormIds(),
+      ])
+    );
+    res.json({ ok: true, deletedFormIds });
+  });
+
+  app.post('/api/public-forms/deleted-ids', (req, res) => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    const hasDeptSession = Boolean(bearer && universityStore.isActiveDepartmentToken(bearer));
+    const hasStaffSession = Boolean(bearer && staffStore.verifySession(bearer));
+    if (!hasDeptSession && !hasStaffSession && req.headers['x-requested-with'] !== 'DeptOS-Admin') {
+      return res.status(403).json({ ok: false, error: 'Unauthorized deleted-ids sync request.' });
+    }
+    const rawIds = Array.isArray(req.body?.deletedFormIds) ? req.body.deletedFormIds : [];
+    const cleanIds = rawIds
+      .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+      .map((id: string) => id.trim())
+      .slice(0, 500);
+    if (cleanIds.length > 0) {
+      sharedFormStore.recordDeletedFormIds(cleanIds);
+      universityStore.recordDeletedFormIds(cleanIds);
+    }
+    const deletedFormIds = Array.from(
+      new Set([
+        ...sharedFormStore.getDeletedFormIds(),
+        ...universityStore.getDeletedFormIds(),
+      ])
+    );
+    return res.json({ ok: true, deletedFormIds });
+  });
+
   app.get('/api/public-forms/:formId', (req, res) => {
     const orgId = typeof req.query.orgId === 'string' ? req.query.orgId : undefined;
     const found = sharedFormStore.getPublicForm(req.params.formId, orgId);

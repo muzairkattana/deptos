@@ -207,6 +207,52 @@ export class SharedFormStore {
     return { ok: true, formId, workspaceId };
   }
 
+  getDeletedFormIds(): string[] {
+    if (!Array.isArray(this.state.deletedFormIds)) return [];
+    return Array.from(new Set(this.state.deletedFormIds.filter((id) => typeof id === 'string' && id.trim())));
+  }
+
+  recordDeletedFormIds(ids: string[]): void {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    if (!Array.isArray(this.state.deletedFormIds)) {
+      this.state.deletedFormIds = [];
+    }
+    let changed = false;
+    for (const rawId of ids) {
+      if (!isValidId(rawId)) continue;
+      const cleanFormId = rawId.trim();
+      if (!this.state.deletedFormIds.includes(cleanFormId)) {
+        this.state.deletedFormIds.push(cleanFormId);
+        changed = true;
+      }
+      if (this.state.forms[cleanFormId]) {
+        delete this.state.forms[cleanFormId];
+        changed = true;
+      }
+      const prevSubCount = this.state.submissions.length;
+      this.state.submissions = this.state.submissions.filter(
+        (s) => s.record.formId !== cleanFormId
+      );
+      if (this.state.submissions.length !== prevSubCount) {
+        changed = true;
+      }
+      if (this.state.studentIndex && typeof this.state.studentIndex === 'object') {
+        for (const [key, idxEntry] of Object.entries(this.state.studentIndex)) {
+          if (idxEntry?.formId === cleanFormId) {
+            delete this.state.studentIndex[key];
+            changed = true;
+          }
+        }
+      }
+    }
+    if (this.state.deletedFormIds.length > 2000) {
+      this.state.deletedFormIds = this.state.deletedFormIds.slice(-2000);
+    }
+    if (changed) {
+      this.persistToDisk();
+    }
+  }
+
   getPublicForm(formId: string, orgId?: string): {
     workspaceId: string;
     form: DeptForm;
@@ -215,7 +261,11 @@ export class SharedFormStore {
     quotaCounts: LiveQuotaUsageSnapshot;
   } | null {
     if (!isValidId(formId)) return null;
-    const entry = this.state.forms[formId.trim()];
+    const cleanFormId = formId.trim();
+    if (Array.isArray(this.state.deletedFormIds) && this.state.deletedFormIds.includes(cleanFormId)) {
+      return null;
+    }
+    const entry = this.state.forms[cleanFormId];
     if (!entry) return null;
     if (orgId && isValidId(orgId) && entry.workspaceId !== orgId.trim()) {
       return null;
@@ -357,10 +407,13 @@ export class SharedFormStore {
     if (!isValidId(workspaceId)) return [];
     const targetWs = workspaceId.trim();
     const targetForm = formId && isValidId(formId) ? formId.trim() : null;
+    const deletedSet = new Set(this.state.deletedFormIds || []);
+    if (targetForm && deletedSet.has(targetForm)) return [];
     return this.state.submissions
       .filter(
         (s) =>
           s.workspaceId === targetWs &&
+          !deletedSet.has(s.record.formId) &&
           (!targetForm || s.record.formId === targetForm)
       )
       .map((s) => s.record);
@@ -445,12 +498,15 @@ export class SharedFormStore {
     if (!this.state.studentIndex || typeof this.state.studentIndex !== 'object') {
       this.state.studentIndex = {};
     }
+    const deletedSet = new Set(this.state.deletedFormIds || []);
     let upserted = 0;
     for (const raw of rawEntries.slice(0, 1000)) {
       if (!raw || typeof raw !== 'object') continue;
       const recordId = String(raw.recordId || '').trim().slice(0, 120);
       const formId = String(raw.formId || '').trim().slice(0, 120);
       if (!isValidId(recordId) || !isValidId(formId)) continue;
+      // Never allow stale clients to re-insert a permanently deleted form into the student lookup index
+      if (deletedSet.has(formId)) continue;
       const safeStatus: FormRecord['status'] =
         raw.verificationStatus === 'Verified' || raw.verificationStatus === 'Flagged'
           ? raw.verificationStatus
@@ -532,12 +588,14 @@ export class SharedFormStore {
     const check = validateStudentLookupQuery(rawQuery);
     if (!check.valid) return [];
 
+    const deletedSet = new Set(this.state.deletedFormIds || []);
     const formsByWs = new Map<string, DeptForm[]>();
     const brandingByWs = new Map<string, PublicBrandingSnapshot>();
     const formEntryById = new Map<string, StoredPublicFormEntry>();
 
     for (const fEntry of Object.values(this.state.forms)) {
       if (!fEntry?.form?.id) continue;
+      if (deletedSet.has(fEntry.form.id)) continue;
       formEntryById.set(fEntry.form.id, fEntry);
       const list = formsByWs.get(fEntry.workspaceId) || [];
       list.push(fEntry.form);
@@ -549,7 +607,9 @@ export class SharedFormStore {
 
     const recordsByWs = new Map<string, FormRecord[]>();
     for (const sub of this.state.submissions) {
-      if (!sub?.record?.id) continue;
+      if (!sub?.record?.id || !sub.record.formId) continue;
+      if (deletedSet.has(sub.record.formId)) continue;
+      if (!formEntryById.has(sub.record.formId)) continue;
       const list = recordsByWs.get(sub.workspaceId) || [];
       list.push(sub.record);
       recordsByWs.set(sub.workspaceId, list);
@@ -588,6 +648,7 @@ export class SharedFormStore {
     >();
 
     for (const item of matched) {
+      if (deletedSet.has(item.formId)) continue;
       const storedForm = formEntryById.get(item.formId);
       byKey.set(`${item.formId}:${item.recordId}`, {
         entry: buildCloudEntryFromPortalItem(item),
@@ -608,6 +669,7 @@ export class SharedFormStore {
     // Also search synced studentIndex entries (covers Admin/Department synced Firestore records)
     for (const idxEntry of Object.values(this.state.studentIndex || {})) {
       if (!idxEntry?.formId || !idxEntry?.recordId) continue;
+      if (deletedSet.has(idxEntry.formId)) continue;
       if (!matchesCloudEntryQuery(idxEntry, rawQuery)) continue;
       const key = `${idxEntry.formId}:${idxEntry.recordId}`;
       const storedForm = formEntryById.get(idxEntry.formId);

@@ -127,12 +127,17 @@ import {
 } from '../utils/certificatePersistence';
 import { upsertImmutableCreatedAtDoc } from '../utils/firestoreWriteQueue';
 import {
+  clearCloudWriteCache,
   isFirestoreQuotaError,
   isFirestoreQuotaPaused,
   markCloudWriteSynced,
   shouldSkipDuplicateCloudWrite,
   tripFirestoreQuotaGuard,
 } from '../utils/firestoreQuotaGuard';
+import {
+  loadPermanentDeletedFormIds,
+  recordPermanentDeletedFormIds,
+} from '../utils/formDeletion';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 
 export const STUDENT_INDEX_DOC_PREFIX = 'stuidx_';
@@ -323,7 +328,12 @@ export async function publishPublicFormToFirestore(
   ownerId: string
 ): Promise<void> {
   if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return;
-  const formId = sanitizeFirestoreId(form.id, 'form');
+  const rawFormId = String(form.id || '').trim();
+  const formId = sanitizeFirestoreId(rawFormId, 'form');
+  const localDeleted = loadPermanentDeletedFormIds();
+  if (localDeleted.has(rawFormId) || localDeleted.has(formId)) {
+    return;
+  }
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const safeWorkspaceId = sanitizeFirestoreId(workspaceId, 'ws-primary');
   const docPath = `publicForms/${formId}`;
@@ -414,6 +424,18 @@ export async function publishPublicFormToFirestore(
 
   try {
     const ref = doc(db, 'publicForms', formId);
+    const tombstoneId = `${DELETED_FORM_DOC_PREFIX}${formId}`.slice(0, 120);
+    // Never resurrect a form that already has a cloud tombstone in Firestore
+    try {
+      const tombSnap = await getDoc(doc(db, 'publicForms', tombstoneId));
+      if (tombSnap.exists()) {
+        recordPermanentDeletedFormIds([rawFormId, formId]);
+        return;
+      }
+    } catch {
+      // Proceed if tombstone check cannot complete (offline/transient)
+    }
+
     await upsertImmutableCreatedAtDoc({
       docPath,
       checkExists: async () => (await getDoc(ref)).exists(),
@@ -444,14 +466,90 @@ export async function deletePublicFormFromFirestore(formId: string): Promise<voi
 }
 
 /**
+ * Checks whether a specific form has a permanent deletion tombstone (`publicForms/delform_<id>`)
+ * in Firestore. Works publicly (no auth required) via `allow get` on `/publicForms/{formId}`.
+ */
+export async function isFormTombstonedInFirestore(formId: string): Promise<boolean> {
+  if (!isFirestoreConfigured || !db) return false;
+  const rawFormId = String(formId || '').trim();
+  if (!rawFormId) return false;
+  const safeFormId = sanitizeFirestoreId(rawFormId, 'form');
+  const tombstoneId = `${DELETED_FORM_DOC_PREFIX}${safeFormId}`.slice(0, 120);
+  try {
+    const snap = await getDoc(doc(db, 'publicForms', tombstoneId));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetches all permanently deleted form IDs recorded as tombstones in Firestore
+ * (for signed-in Admin sessions) so fresh accounts and secondary devices immediately
+ * learn about every deleted form before syncing.
+ */
+export async function fetchDeletedFormIdsFromFirestore(): Promise<string[]> {
+  if (!isFirestoreConfigured || !db || !auth?.currentUser || isFirestoreQuotaPaused()) {
+    return [];
+  }
+  const deletedIds = new Set<string>();
+  try {
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+    for (let page = 0; page < 4; page += 1) {
+      const q: Query<DocumentData> = lastDoc
+        ? query(
+            collection(db, 'publicForms'),
+            where('category', '==', DELETED_FORM_CATEGORY),
+            startAfter(lastDoc),
+            limit(500)
+          )
+        : query(
+            collection(db, 'publicForms'),
+            where('category', '==', DELETED_FORM_CATEGORY),
+            limit(500)
+          );
+      const snap = await getDocs(q);
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data();
+        const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+          string,
+          unknown
+        >;
+        if (typeof b.deletedFormId === 'string' && b.deletedFormId.trim()) {
+          deletedIds.add(b.deletedFormId.trim());
+        }
+        if (typeof b.deletedSafeFormId === 'string' && b.deletedSafeFormId.trim()) {
+          deletedIds.add(b.deletedSafeFormId.trim());
+        }
+        if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)) {
+          const suffix = docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length).trim();
+          if (suffix) deletedIds.add(suffix);
+        }
+      }
+      if (snap.docs.length < 500) break;
+      lastDoc = snap.docs[snap.docs.length - 1];
+    }
+  } catch {
+    // Non-fatal
+  }
+  if (deletedIds.size > 0) {
+    recordPermanentDeletedFormIds(deletedIds);
+  }
+  return Array.from(deletedIds);
+}
+
+/**
  * Permanently deletes a form and ALL associated submissions, verification passes,
- * and student-portal index entries across Firestore, and writes a durable tombstone
- * document (`publicForms/delform_<formId>`) so other devices/tabs/accounts immediately
- * purge the form and never resurrect it via stale cache or reconnect sync.
+ * student-portal index entries, and staff portal snapshots across Firestore, and writes
+ * a security-rules-compliant durable tombstone (`publicForms/delform_<formId>`) so other
+ * devices, tabs, fresh accounts, and Student Portal never show or resurrect it.
  */
 export async function cascadeDeleteFormFromFirestore(params: {
   formId: string;
   knownRecordIds?: string[];
+  knownRecords?: FormRecord[];
+  deletedForm?: DeptForm | null;
+  refPrefix?: string;
   workspaceId?: string;
   ownerId?: string;
 }): Promise<{
@@ -460,6 +558,7 @@ export async function cascadeDeleteFormFromFirestore(params: {
   deletedSubmissions: number;
   deletedPasses: number;
   prunedStudentIndexDocs: number;
+  prunedStaffPortalDocs: number;
 }> {
   const result = {
     deletedFormDoc: false,
@@ -467,34 +566,43 @@ export async function cascadeDeleteFormFromFirestore(params: {
     deletedSubmissions: 0,
     deletedPasses: 0,
     prunedStudentIndexDocs: 0,
+    prunedStaffPortalDocs: 0,
   };
   if (!isFirestoreConfigured || !db) return result;
   const firestoreDb = db;
   const rawFormId = params.formId.trim();
   const safeFormId = sanitizeFirestoreId(rawFormId, 'form');
   const safeWorkspaceId = sanitizeFirestoreId(params.workspaceId || 'ws-primary', 'ws-primary');
-  const safeOwnerId = sanitizeFirestoreId(params.ownerId || auth?.currentUser?.uid || 'admin', 'admin');
+  const effectiveOwnerId = auth?.currentUser?.uid || params.ownerId || 'admin';
+  const safeOwnerId = sanitizeFirestoreId(effectiveOwnerId, 'admin');
   const targetFormIds = new Set<string>([rawFormId, safeFormId]);
 
-  // 1. Delete the live publicForms/{formId} document
-  try {
-    await deleteDoc(doc(firestoreDb, 'publicForms', safeFormId));
-    result.deletedFormDoc = true;
-  } catch {
-    // Continue cascade even if doc was already deleted
+  recordPermanentDeletedFormIds([rawFormId, safeFormId]);
+  clearCloudWriteCache(`publicForm:${safeFormId}`);
+  clearCloudWriteCache('stuidx:');
+
+  // 1. Delete the live publicForms/{formId} document (both safe & raw IDs if distinct)
+  for (const candidateFormId of targetFormIds) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(candidateFormId)) continue;
+    try {
+      await deleteDoc(doc(firestoreDb, 'publicForms', candidateFormId));
+      result.deletedFormDoc = true;
+    } catch {
+      // Continue cascade even if doc was already deleted
+    }
   }
 
-  // 2. Write a durable tombstone doc so all connected & future clients permanently ignore this formId
+  // 2. Write a durable, firestore.rules-compliant tombstone doc (`formId === tombstoneId`)
+  //    so all connected, secondary, and future accounts permanently ignore this formId.
   try {
     const tombstoneId = `${DELETED_FORM_DOC_PREFIX}${safeFormId}`.slice(0, 120);
-    await setDoc(doc(firestoreDb, 'publicForms', tombstoneId), {
-      formId: safeFormId,
-      ownerId: safeOwnerId,
+    const tombstoneRef = doc(firestoreDb, 'publicForms', tombstoneId);
+    const tombstoneMutable = {
       workspaceId: safeWorkspaceId,
       title: 'Deleted Form Tombstone',
       description: '',
       category: DELETED_FORM_CATEGORY,
-      status: 'Closed',
+      status: 'Closed' as const,
       fields: [],
       branding: {
         __kind: 'deleted_form_tombstone_v1',
@@ -502,28 +610,105 @@ export async function cascadeDeleteFormFromFirestore(params: {
         deletedSafeFormId: safeFormId,
         deletedAt: new Date().toISOString(),
       },
-      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    };
+    await upsertImmutableCreatedAtDoc({
+      docPath: `publicForms/${tombstoneId}`,
+      checkExists: async () => (await getDoc(tombstoneRef)).exists(),
+      update: () => updateDoc(tombstoneRef, tombstoneMutable),
+      create: () =>
+        setDoc(tombstoneRef, {
+          formId: tombstoneId,
+          ownerId: safeOwnerId,
+          ...tombstoneMutable,
+          createdAt: serverTimestamp(),
+        }),
     });
     result.wroteTombstone = true;
   } catch {
-    // Non-fatal if rules/network reject; local & server tombstones still protect
+    // Non-fatal if user is not signed into Firebase Auth (e.g., Department Portal); server tombstone still protects
   }
 
-  // 3. Delete ALL submissions in /submissions matching formId + knownRecordIds
+  // 3. Paginate and delete ALL submissions in /submissions matching formId + knownRecordIds
   const submissionIdsToDelete = new Set<string>();
+  const collectedStudentIndexDocIds = new Set<string>();
+  const refPrefix = params.refPrefix || 'ORG/2026';
+
+  const collectIndexKeysForRecord = async (rec: FormRecord) => {
+    try {
+      const extracted = extractAllStudentLookupTokens(rec, params.deletedForm || undefined, refPrefix);
+      const canonicalKeys: string[] = [];
+      for (const em of extracted.emails) {
+        if (em.trim()) canonicalKeys.push(`email:${em.trim().toLowerCase()}`);
+      }
+      for (const tok of extracted.idTokens) {
+        const cleanTok = String(tok || '').trim();
+        if (!cleanTok) continue;
+        if (cleanTok.startsWith('phone:')) {
+          canonicalKeys.push(cleanTok);
+        } else {
+          const norm = normalizeLookupToken(cleanTok);
+          if (norm.length >= 4) canonicalKeys.push(`token:${norm}`);
+          const phoneKey = normalizePhoneLookupToken(cleanTok);
+          if (phoneKey) canonicalKeys.push(phoneKey);
+        }
+      }
+      for (const ck of canonicalKeys) {
+        const hash = await sha256HexClient(ck);
+        collectedStudentIndexDocIds.add(`${STUDENT_INDEX_DOC_PREFIX}${hash.slice(0, 36)}`);
+      }
+    } catch {
+      // Ignore individual key hashing errors
+    }
+  };
+
   for (const recId of params.knownRecordIds || []) {
     if (recId && recId.trim()) {
       submissionIdsToDelete.add(sanitizeFirestoreId(recId, 'rec'));
     }
   }
+  for (const rec of params.knownRecords || []) {
+    if (rec?.id) {
+      submissionIdsToDelete.add(sanitizeFirestoreId(rec.id, 'rec'));
+      await collectIndexKeysForRecord(rec);
+    }
+  }
+
   for (const candidateFormId of targetFormIds) {
     try {
-      const subsSnap = await getDocs(
-        query(collection(firestoreDb, 'submissions'), where('formId', '==', candidateFormId), limit(500))
-      );
-      for (const sDoc of subsSnap.docs) {
-        submissionIdsToDelete.add(sDoc.id);
+      let lastSub: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let page = 0; page < 8; page += 1) {
+        const q: Query<DocumentData> = lastSub
+          ? query(
+              collection(firestoreDb, 'submissions'),
+              where('formId', '==', candidateFormId),
+              startAfter(lastSub),
+              limit(500)
+            )
+          : query(
+              collection(firestoreDb, 'submissions'),
+              where('formId', '==', candidateFormId),
+              limit(500)
+            );
+        const subsSnap = await getDocs(q);
+        for (const sDoc of subsSnap.docs) {
+          submissionIdsToDelete.add(sDoc.id);
+          const d = sDoc.data();
+          if (d?.data && typeof d.data === 'object') {
+            const { data: dataMap } = extractCleanSubmissionDataAndPayment(d.data, d.payment);
+            await collectIndexKeysForRecord({
+              id: String(d.recordId || sDoc.id),
+              formId: String(d.formId || candidateFormId),
+              submittedAt: String(d.submittedAt || ''),
+              status: 'Pending',
+              syncState: 'Synced',
+              data: dataMap,
+              verificationCode: typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
+            });
+          }
+        }
+        if (subsSnap.docs.length < 500) break;
+        lastSub = subsSnap.docs[subsSnap.docs.length - 1];
       }
     } catch {
       // Ignore query failures and still delete knownRecordIds
@@ -552,64 +737,164 @@ export async function cascadeDeleteFormFromFirestore(params: {
     );
   }
 
-  // 4. Delete any remaining /verificationPasses docs matching formId
+  // 4. Paginate and delete any remaining /verificationPasses docs matching formId
   for (const candidateFormId of targetFormIds) {
     try {
-      const passSnap = await getDocs(
-        query(collection(firestoreDb, 'verificationPasses'), where('formId', '==', candidateFormId), limit(500))
-      );
-      for (let i = 0; i < passSnap.docs.length; i += BATCH) {
-        const chunk = passSnap.docs.slice(i, i + BATCH);
-        await Promise.all(
-          chunk.map(async (pDoc) => {
-            try {
-              await deleteDoc(doc(firestoreDb, 'verificationPasses', pDoc.id));
-              result.deletedPasses += 1;
-            } catch {
-              // Ignore
-            }
-          })
-        );
+      let lastPass: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let page = 0; page < 8; page += 1) {
+        const q: Query<DocumentData> = lastPass
+          ? query(
+              collection(firestoreDb, 'verificationPasses'),
+              where('formId', '==', candidateFormId),
+              startAfter(lastPass),
+              limit(500)
+            )
+          : query(
+              collection(firestoreDb, 'verificationPasses'),
+              where('formId', '==', candidateFormId),
+              limit(500)
+            );
+        const passSnap = await getDocs(q);
+        for (let i = 0; i < passSnap.docs.length; i += BATCH) {
+          const chunk = passSnap.docs.slice(i, i + BATCH);
+          await Promise.all(
+            chunk.map(async (pDoc) => {
+              try {
+                await deleteDoc(doc(firestoreDb, 'verificationPasses', pDoc.id));
+                result.deletedPasses += 1;
+              } catch {
+                // Ignore
+              }
+            })
+          );
+        }
+        if (passSnap.docs.length < 500) break;
+        lastPass = passSnap.docs[passSnap.docs.length - 1];
       }
     } catch {
       // Ignore query errors
     }
   }
 
-  // 5. Prune deleted form entries from /publicForms/stuidx_* documents so Student Portal never shows deleted forms
+  // 5. Prune deleted form entries from ALL matching /publicForms/stuidx_* documents:
+  //    (a) Directly targeted stuidx_* docs computed from every deleted student record (100% deterministic!)
+  //    (b) Paginated sweep of ALL __student_index__ docs to catch any remaining stale references.
+  const prunedIdxIds = new Set<string>();
+  const pruneSingleStudentIndexDoc = async (docId: string, existingData?: Record<string, unknown>) => {
+    if (prunedIdxIds.has(docId)) return;
+    prunedIdxIds.add(docId);
+    try {
+      let data = existingData;
+      if (!data) {
+        const snap = await getDoc(doc(firestoreDb, 'publicForms', docId));
+        if (!snap.exists()) return;
+        data = snap.data() as Record<string, unknown>;
+      }
+      const branding = data?.branding as { entriesJson?: string } | undefined;
+      if (!branding?.entriesJson) return;
+      const entries = JSON.parse(branding.entriesJson) as StudentPortalCloudEntry[];
+      if (!Array.isArray(entries)) return;
+      const remaining = entries.filter((e) => {
+        const eid = String(e?.formId || '').trim();
+        return eid && !targetFormIds.has(eid) && !targetFormIds.has(sanitizeFirestoreId(eid, 'form'));
+      });
+      if (remaining.length === entries.length) return;
+      if (remaining.length === 0) {
+        await deleteDoc(doc(firestoreDb, 'publicForms', docId));
+      } else {
+        await updateDoc(doc(firestoreDb, 'publicForms', docId), {
+          branding: {
+            __kind: 'student_portal_index_v1',
+            entriesJson: JSON.stringify(remaining),
+            updatedAt: new Date().toISOString(),
+          },
+          updatedAt: serverTimestamp(),
+        });
+      }
+      result.prunedStudentIndexDocs += 1;
+    } catch {
+      // Ignore malformed/inaccessible index docs
+    }
+  };
+
+  // 5a. Direct targeted prune first
+  const directIdxList = Array.from(collectedStudentIndexDocIds);
+  for (let i = 0; i < directIdxList.length; i += BATCH) {
+    await Promise.all(directIdxList.slice(i, i + BATCH).map((id) => pruneSingleStudentIndexDoc(id)));
+  }
+
+  // 5b. Paginated collection sweep
   try {
-    const idxSnap = await getDocs(
-      query(collection(firestoreDb, 'publicForms'), where('category', '==', '__student_index__'), limit(500))
+    let lastIdx: QueryDocumentSnapshot<DocumentData> | null = null;
+    for (let page = 0; page < 8; page += 1) {
+      const q: Query<DocumentData> = lastIdx
+        ? query(
+            collection(firestoreDb, 'publicForms'),
+            where('category', '==', '__student_index__'),
+            startAfter(lastIdx),
+            limit(500)
+          )
+        : query(
+            collection(firestoreDb, 'publicForms'),
+            where('category', '==', '__student_index__'),
+            limit(500)
+          );
+      const idxSnap = await getDocs(q);
+      for (let i = 0; i < idxSnap.docs.length; i += BATCH) {
+        const chunk = idxSnap.docs.slice(i, i + BATCH);
+        await Promise.all(
+          chunk.map((idxDoc) =>
+            pruneSingleStudentIndexDoc(idxDoc.id, idxDoc.data() as Record<string, unknown>)
+          )
+        );
+      }
+      if (idxSnap.docs.length < 500) break;
+      lastIdx = idxSnap.docs[idxSnap.docs.length - 1];
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 6. Prune deleted form & its records from any /publicForms/staffptl_* Staff Portal snapshots
+  try {
+    const staffSnap = await getDocs(
+      query(collection(firestoreDb, 'publicForms'), where('category', '==', '__staff_portal__'), limit(100))
     );
-    for (let i = 0; i < idxSnap.docs.length; i += BATCH) {
-      const chunk = idxSnap.docs.slice(i, i + BATCH);
-      await Promise.all(
-        chunk.map(async (idxDoc) => {
-          try {
-            const branding = idxDoc.data()?.branding as { entriesJson?: string } | undefined;
-            if (!branding?.entriesJson) return;
-            const entries = JSON.parse(branding.entriesJson) as StudentPortalCloudEntry[];
-            if (!Array.isArray(entries)) return;
-            const remaining = entries.filter((e) => !targetFormIds.has(String(e?.formId || '')));
-            if (remaining.length === entries.length) return;
-            if (remaining.length === 0) {
-              await deleteDoc(doc(firestoreDb, 'publicForms', idxDoc.id));
-            } else {
-              await updateDoc(doc(firestoreDb, 'publicForms', idxDoc.id), {
-                branding: {
-                  __kind: 'student_portal_index_v1',
-                  entriesJson: JSON.stringify(remaining),
-                  updatedAt: new Date().toISOString(),
-                },
-                updatedAt: serverTimestamp(),
-              });
-            }
-            result.prunedStudentIndexDocs += 1;
-          } catch {
-            // Ignore malformed index docs
-          }
-        })
-      );
+    for (const sDoc of staffSnap.docs) {
+      try {
+        const d = sDoc.data();
+        const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+          string,
+          unknown
+        >;
+        if (typeof b.snapshotJson !== 'string') continue;
+        const parsed = JSON.parse(b.snapshotJson) as {
+          forms?: DeptForm[];
+          records?: FormRecord[];
+          [k: string]: unknown;
+        };
+        if (!parsed || typeof parsed !== 'object') continue;
+        const origForms = Array.isArray(parsed.forms) ? parsed.forms : [];
+        const origRecs = Array.isArray(parsed.records) ? parsed.records : [];
+        const nextForms = origForms.filter((f) => !targetFormIds.has(String(f?.id || '')));
+        const nextRecs = origRecs.filter((r) => !targetFormIds.has(String(r?.formId || '')));
+        if (nextForms.length !== origForms.length || nextRecs.length !== origRecs.length) {
+          await updateDoc(doc(firestoreDb, 'publicForms', sDoc.id), {
+            branding: {
+              ...b,
+              snapshotJson: JSON.stringify({
+                ...parsed,
+                forms: nextForms,
+                records: nextRecs,
+              }),
+            },
+            updatedAt: serverTimestamp(),
+          });
+          result.prunedStaffPortalDocs += 1;
+        }
+      } catch {
+        // Ignore individual staff portal snapshot errors
+      }
     }
   } catch {
     // Non-fatal
@@ -654,10 +939,16 @@ export async function fetchPublicFormFromFirestore(
 
   let snap = null as Awaited<ReturnType<typeof getDoc>> | null;
   let lastError: unknown = null;
+  const tombstoneId = `${DELETED_FORM_DOC_PREFIX}${safeFormId}`.slice(0, 120);
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     lastError = null;
     try {
+      const tombSnap = await getDoc(doc(db, 'publicForms', tombstoneId)).catch(() => null);
+      if (tombSnap && tombSnap.exists()) {
+        recordPermanentDeletedFormIds([rawFormId, safeFormId]);
+        return null;
+      }
       for (const candidateId of candidateIds) {
         const res = await getDoc(doc(db, 'publicForms', candidateId));
         if (res.exists()) {
@@ -900,9 +1191,14 @@ export function subscribeToLivePublicForms(
             unknown
           >;
           const rawId = typeof b.deletedFormId === 'string' ? b.deletedFormId.trim() : '';
-          const safeId = typeof d?.formId === 'string' ? d.formId.trim() : '';
+          const safeBrandingId =
+            typeof b.deletedSafeFormId === 'string' ? b.deletedSafeFormId.trim() : '';
+          const legacyFieldId = typeof d?.formId === 'string' ? d.formId.trim() : '';
           if (rawId) tombstonedIds.add(rawId);
-          if (safeId) tombstonedIds.add(safeId);
+          if (safeBrandingId) tombstonedIds.add(safeBrandingId);
+          if (legacyFieldId && !legacyFieldId.startsWith(DELETED_FORM_DOC_PREFIX)) {
+            tombstonedIds.add(legacyFieldId);
+          }
           const suffix = docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
             ? docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length)
             : '';
@@ -3591,6 +3887,8 @@ export interface StudentPortalIndexSyncStats {
 async function syncSourcesToStudentIndexInFirestore(params: {
   sources: StudentPortalWorkspaceSource[];
   ownerId: string;
+  deletedFormIds?: ReadonlySet<string>;
+  authoritativeLiveFormIds?: ReadonlySet<string>;
 }): Promise<StudentPortalIndexSyncStats> {
   const stats: StudentPortalIndexSyncStats = {
     totalRecords: 0,
@@ -3605,11 +3903,28 @@ async function syncSourcesToStudentIndexInFirestore(params: {
   const firestoreDb = db;
   const safeOwnerId = sanitizeFirestoreId(params.ownerId, 'university_admin');
 
-  // Build global cross-workspace form map so records never miss their parent form metadata
+  // Combine local permanent tombstones, caller-supplied deleted IDs, and live Firestore tombstones
+  const deletedSet = new Set<string>(loadPermanentDeletedFormIds());
+  if (params.deletedFormIds) {
+    for (const id of params.deletedFormIds) {
+      if (id && id.trim()) deletedSet.add(id.trim());
+    }
+  }
+  if (auth?.currentUser) {
+    const cloudDeleted = await fetchDeletedFormIdsFromFirestore();
+    for (const id of cloudDeleted) deletedSet.add(id);
+  }
+  const isDeletedFormId = (fid: string): boolean => {
+    const clean = String(fid || '').trim();
+    if (!clean) return true;
+    return deletedSet.has(clean) || deletedSet.has(sanitizeFirestoreId(clean, 'form'));
+  };
+
+  // Build global cross-workspace form map (excluding deleted forms)
   const globalFormMap = new Map<string, DeptForm>();
   for (const src of params.sources) {
     for (const f of src.forms) {
-      if (f?.id && !globalFormMap.has(f.id)) {
+      if (f?.id && !isDeletedFormId(f.id) && !globalFormMap.has(f.id)) {
         globalFormMap.set(f.id, f);
       }
     }
@@ -3638,12 +3953,17 @@ async function syncSourcesToStudentIndexInFirestore(params: {
 
   for (const src of params.sources) {
     const safeWsId = sanitizeFirestoreId(src.workspaceId, 'ws-primary');
-    const localFormMap = new Map(src.forms.map((f) => [f.id, f]));
+    const localFormMap = new Map(
+      src.forms.filter((f) => f?.id && !isDeletedFormId(f.id)).map((f) => [f.id, f])
+    );
     const refPrefix = src.settings.refPrefix || 'ORG/2026';
 
     for (const rec of src.records) {
-      stats.totalRecords += 1;
+      if (!rec?.formId || isDeletedFormId(rec.formId)) continue;
       const form = localFormMap.get(rec.formId) || globalFormMap.get(rec.formId);
+      // Skip orphaned submissions whose parent form does not exist
+      if (!form) continue;
+      stats.totalRecords += 1;
       const extracted = extractAllStudentLookupTokens(rec, form, refPrefix);
       const candidateEmails = extracted.emails.filter((e) => validateStudentLookupQuery(e).valid);
       const candidateIds = extracted.idTokens
@@ -3662,7 +3982,7 @@ async function syncSourcesToStudentIndexInFirestore(params: {
           workspaceId: safeWsId,
           portalLabel: src.portalLabel || src.settings.departmentName || src.settings.universityName,
           settings: src.settings,
-          forms: form ? [form] : src.forms,
+          forms: [form],
           records: [rec],
         },
       ];
@@ -3702,6 +4022,31 @@ async function syncSourcesToStudentIndexInFirestore(params: {
     void mirrorStudentEntriesToServer(uniqueEntries);
   }
 
+  // Cache live-vs-deleted checks for any legacy prevEntries encountered inside existing stuidx_* docs
+  const remoteFormLiveCache = new Map<string, boolean>();
+  const isPrevEntryFormStillLive = async (fId: string): Promise<boolean> => {
+    const clean = String(fId || '').trim();
+    if (!clean || isDeletedFormId(clean)) return false;
+    if (globalFormMap.has(clean)) return true;
+    if (params.authoritativeLiveFormIds) {
+      return params.authoritativeLiveFormIds.has(clean);
+    }
+    const cached = remoteFormLiveCache.get(clean);
+    if (typeof cached === 'boolean') return cached;
+    try {
+      const live = await fetchPublicFormFromFirestore(clean, { retries: 0 });
+      const exists = Boolean(live);
+      remoteFormLiveCache.set(clean, exists);
+      if (!exists) {
+        deletedSet.add(clean);
+      }
+      return exists;
+    } catch {
+      // Transient network error: preserve until confirmed deleted
+      return true;
+    }
+  };
+
   const bucketList = Array.from(buckets.values());
   stats.totalKeys = bucketList.length;
 
@@ -3729,7 +4074,7 @@ async function syncSourcesToStudentIndexInFirestore(params: {
           const ref = doc(firestoreDb, 'publicForms', docId);
           const snap = await getDoc(ref);
 
-          // Merge with any existing entries from OTHER departments/workspaces for the same student!
+          // Merge with live entries from OTHER departments/workspaces while PURGING any deleted forms!
           const mergedMap = new Map<string, StudentPortalCloudEntry>();
           let prevEntriesJson = '';
           if (snap.exists()) {
@@ -3740,7 +4085,8 @@ async function syncSourcesToStudentIndexInFirestore(params: {
                 const prevEntries = JSON.parse(prevBranding.entriesJson) as StudentPortalCloudEntry[];
                 if (Array.isArray(prevEntries)) {
                   for (const pe of prevEntries) {
-                    if (pe?.formId && pe?.recordId) {
+                    if (!pe?.formId || !pe?.recordId) continue;
+                    if (await isPrevEntryFormStillLive(pe.formId)) {
                       mergedMap.set(`${pe.formId}:${pe.recordId}`, pe);
                     }
                   }
@@ -3910,6 +4256,31 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
   const wsIdByFormId = new Map<string, string>();
   const allForms: DeptForm[] = [];
 
+  // First pass: collect ALL cloud deleted-form tombstones so tombstoned forms & their records are never returned
+  const tombstonedFormIds = new Set<string>(loadPermanentDeletedFormIds());
+  for (const docSnap of formDocs) {
+    const d = docSnap.data();
+    if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX) || d?.category === DELETED_FORM_CATEGORY) {
+      const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+        string,
+        unknown
+      >;
+      if (typeof b.deletedFormId === 'string' && b.deletedFormId.trim()) {
+        tombstonedFormIds.add(b.deletedFormId.trim());
+      }
+      if (typeof b.deletedSafeFormId === 'string' && b.deletedSafeFormId.trim()) {
+        tombstonedFormIds.add(b.deletedSafeFormId.trim());
+      }
+      if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)) {
+        const suffix = docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length).trim();
+        if (suffix) tombstonedFormIds.add(suffix);
+      }
+    }
+  }
+  if (tombstonedFormIds.size > 0) {
+    recordPermanentDeletedFormIds(tombstonedFormIds);
+  }
+
   for (const docSnap of formDocs) {
     if (
       docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
@@ -3932,6 +4303,13 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
     }
     const wsId = String(d.workspaceId || 'ws-primary');
     const formId = String(d.formId || docSnap.id);
+    if (
+      tombstonedFormIds.has(formId) ||
+      tombstonedFormIds.has(docSnap.id) ||
+      tombstonedFormIds.has(sanitizeFirestoreId(formId, 'form'))
+    ) {
+      continue;
+    }
     const rawBranding = (d.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
       string,
       unknown
@@ -4011,6 +4389,14 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
     if (isInternalSubmissionDoc(docSnap.id, rawData, formId)) {
       continue;
     }
+    // Strictly skip orphaned submissions whose parent form has been deleted or tombstoned!
+    if (
+      tombstonedFormIds.has(formId) ||
+      tombstonedFormIds.has(sanitizeFirestoreId(formId, 'form')) ||
+      !wsIdByFormId.has(formId)
+    ) {
+      continue;
+    }
 
     const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(d.data, d.payment);
     const rec: FormRecord = {
@@ -4034,7 +4420,7 @@ async function fetchAllAuthenticatedFormsAndRecordsFromFirestore(): Promise<{
       certificateId: typeof d.certificateId === 'string' ? d.certificateId : undefined,
       payment,
     };
-    const wsId = wsIdByFormId.get(formId) || 'ws-primary';
+    const wsId = wsIdByFormId.get(formId)!;
     const list = recordsByWs.get(wsId) || [];
     list.push(rec);
     recordsByWs.set(wsId, list);
@@ -4074,11 +4460,18 @@ export async function syncAllFirestoreSubmissionsToStudentIndex(
     return { totalRecords: 0, totalKeys: 0, written: 0, skipped: 0, failed: 0 };
   }
   try {
-    const { sources: cloudSources } = await fetchAllAuthenticatedFormsAndRecordsFromFirestore();
+    const { sources: cloudSources, allForms } = await fetchAllAuthenticatedFormsAndRecordsFromFirestore();
     const mergedSources: StudentPortalWorkspaceSource[] = [...cloudSources, ...extraSources];
+    const authoritativeLiveFormIds = new Set<string>(allForms.map((f) => f.id));
+    for (const src of extraSources) {
+      for (const f of src.forms) {
+        if (f?.id) authoritativeLiveFormIds.add(f.id);
+      }
+    }
     return await syncSourcesToStudentIndexInFirestore({
       sources: mergedSources,
       ownerId,
+      authoritativeLiveFormIds,
     });
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
@@ -4166,6 +4559,8 @@ export async function fetchStudentPortalRecordsFromFirestore(
   const docIds = await computeStudentLookupDocIds(rawQuery);
   if (docIds.length === 0) return [];
 
+  const localDeletedSet = loadPermanentDeletedFormIds();
+
   const fromPublicIndex = async (): Promise<StudentPortalRegistrationItem[]> => {
     try {
       const snaps = await Promise.all(
@@ -4184,9 +4579,10 @@ export async function fetchStudentPortalRecordsFromFirestore(
           const parsed = JSON.parse(branding.entriesJson) as StudentPortalCloudEntry[];
           if (Array.isArray(parsed)) {
             for (const entry of parsed) {
-              if (entry?.formId && entry?.recordId) {
-                parsedMap.set(`${entry.formId}:${entry.recordId}`, entry);
-              }
+              if (!entry?.formId || !entry?.recordId) continue;
+              const safeFid = sanitizeFirestoreId(entry.formId, 'form');
+              if (localDeletedSet.has(entry.formId) || localDeletedSet.has(safeFid)) continue;
+              parsedMap.set(`${entry.formId}:${entry.recordId}`, entry);
             }
           }
         } catch {
@@ -4196,32 +4592,45 @@ export async function fetchStudentPortalRecordsFromFirestore(
       const parsedEntries = Array.from(parsedMap.values());
       if (parsedEntries.length === 0) return [];
 
-      // Hydrate each matched entry with its live publicForm (so certificate templates & multi-session configs are live!)
+      // Verify each referenced form is STILL LIVE in Firestore (not deleted or tombstoned!)
+      // Deleted forms are strictly excluded from Student Portal even if a stale stuidx_* entry remains.
       const uniqueFormIds = Array.from(new Set(parsedEntries.map((e) => e.formId).filter(Boolean)));
       const formLookup = new Map<
         string,
-        { form: DeptForm; branding: PublicBrandingSnapshot } | null
+        { status: 'live'; form: DeptForm; branding: PublicBrandingSnapshot } | { status: 'deleted' } | { status: 'error' }
       >();
       await Promise.all(
         uniqueFormIds.map(async (fId) => {
           try {
-            const res = await fetchPublicFormFromFirestore(fId);
-            formLookup.set(fId, res ? { form: res.form, branding: res.branding } : null);
+            const res = await fetchPublicFormFromFirestore(fId, { retries: 0 });
+            if (res) {
+              formLookup.set(fId, { status: 'live', form: res.form, branding: res.branding });
+            } else {
+              formLookup.set(fId, { status: 'deleted' });
+            }
           } catch {
-            formLookup.set(fId, null);
+            formLookup.set(fId, { status: 'error' });
           }
         })
       );
 
-      return parsedEntries.map((entry) => {
-        const live = formLookup.get(entry.formId);
-        return hydratePortalItemFromCloudEntry({
-          entry,
-          liveForm: live?.form || null,
-          liveBranding: live?.branding || null,
-          origin,
-        });
-      });
+      const liveEntries: StudentPortalRegistrationItem[] = [];
+      for (const entry of parsedEntries) {
+        const check = formLookup.get(entry.formId);
+        // Strictly hide any registration belonging to a deleted/tombstoned form
+        if (check?.status === 'deleted') {
+          continue;
+        }
+        liveEntries.push(
+          hydratePortalItemFromCloudEntry({
+            entry,
+            liveForm: check?.status === 'live' ? check.form : null,
+            liveBranding: check?.status === 'live' ? check.branding : null,
+            origin,
+          })
+        );
+      }
+      return liveEntries;
     } catch {
       return [];
     }

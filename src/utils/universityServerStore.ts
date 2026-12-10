@@ -963,18 +963,53 @@ export class UniversityServerStore {
 
   private deletedFormIds = new Set<string>();
 
-  deleteFormFromWorkspace(workspaceId: string, formId: string): boolean {
+  getDeletedFormIds(): string[] {
+    return Array.from(this.deletedFormIds);
+  }
+
+  recordDeletedFormIds(ids: string[]): boolean {
+    if (!Array.isArray(ids) || ids.length === 0) return false;
+    let changed = false;
+    const cleanIds: string[] = [];
+    for (const rawId of ids) {
+      const cleanFormId = sanitizeText(rawId, 120, '');
+      if (!cleanFormId) continue;
+      if (!this.deletedFormIds.has(cleanFormId)) {
+        this.deletedFormIds.add(cleanFormId);
+        changed = true;
+      }
+      cleanIds.push(cleanFormId);
+    }
+    if (cleanIds.length === 0) return false;
+    const idSet = new Set(cleanIds);
+    for (const [wsId, existing] of this.workspaces.entries()) {
+      const nextForms = existing.forms.filter((f) => !idSet.has(f.id));
+      const nextRecords = existing.records.filter((r) => !idSet.has(r.formId));
+      if (nextForms.length !== existing.forms.length || nextRecords.length !== existing.records.length) {
+        this.workspaces.set(wsId, {
+          ...existing,
+          forms: nextForms,
+          records: nextRecords,
+          updatedAt: new Date().toISOString(),
+        });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveToDisk();
+    }
+    return changed;
+  }
+
+  deleteFormFromWorkspace(_workspaceId: string, formId: string): boolean {
     const cleanFormId = sanitizeText(formId, 120, '');
     if (!cleanFormId) return false;
     this.deletedFormIds.add(cleanFormId);
 
-    const cleanWsId = sanitizeText(workspaceId, 120, '');
-    const targetIds = cleanWsId ? [cleanWsId] : Array.from(this.workspaces.keys());
+    // Always scrub the deleted formId across ALL stored workspaces so no mirrored/secondary
+    // workspace snapshot can keep a copy alive for another account or fresh login.
     let changed = false;
-
-    for (const wsId of targetIds) {
-      const existing = this.workspaces.get(wsId);
-      if (!existing) continue;
+    for (const [wsId, existing] of this.workspaces.entries()) {
       const nextForms = existing.forms.filter((f) => f.id !== cleanFormId);
       const nextRecords = existing.records.filter((r) => r.formId !== cleanFormId);
       if (nextForms.length !== existing.forms.length || nextRecords.length !== existing.records.length) {

@@ -45,6 +45,10 @@ import {
   downloadCertificatePng,
 } from '../utils/certificateEngine';
 import { saveOrShareBlob } from '../utils/mobileFileShare';
+import {
+  loadPermanentDeletedFormIds,
+  recordPermanentDeletedFormIds,
+} from '../utils/formDeletion';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface StudentSelfServicePortalProps {
@@ -96,6 +100,9 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
+  const [deletedFormIds, setDeletedFormIds] = useState<Set<string>>(() =>
+    loadPermanentDeletedFormIds()
+  );
 
   // Immediately unlock any leftover login viewport lock, reset scroll to top, clear legacy cache,
   // and reset on browser back/forward restoration (bfcache) so the portal always opens cleanly at top.
@@ -135,14 +142,39 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     };
   }, []);
 
+  // Sync server-side deleted form tombstones so fresh devices/browsers never display deleted forms
+  useEffect(() => {
+    if (isOffline) return;
+    let active = true;
+    fetch('/api/public-forms/deleted-ids', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { ok?: boolean; deletedFormIds?: string[] } | null) => {
+        if (!active || !payload?.ok || !Array.isArray(payload.deletedFormIds)) return;
+        if (payload.deletedFormIds.length > 0) {
+          recordPermanentDeletedFormIds(payload.deletedFormIds);
+        }
+        setDeletedFormIds(loadPermanentDeletedFormIds());
+      })
+      .catch(() => {
+        // Offline or static hosting fallback — local + Firestore tombstones still apply
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOffline]);
+
   // Layer 1: Local IndexedDB workspace records (when accessed on same device)
   const localMatchedItems = useMemo(() => {
     if (!submittedQuery) return [];
+    const effectiveDeleted = new Set<string>([
+      ...deletedFormIds,
+      ...loadPermanentDeletedFormIds(),
+    ]);
     return findStudentRegistrations({
       query: submittedQuery,
       sources,
-    });
-  }, [submittedQuery, sources]);
+    }).filter((item) => !effectiveDeleted.has(item.formId));
+  }, [submittedQuery, sources, deletedFormIds]);
 
   const activeLookupKey = submittedQuery.trim()
     ? `${submittedQuery.trim()}::${firebaseUserId || 'anon'}`
@@ -245,10 +277,17 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   }, [submittedQuery, isOffline, firebaseUserId]);
 
   // Merge live Cloud + Local workspace records with deduplication (zero stale localStorage cache)
+  // and strictly exclude any permanently deleted form IDs across cloud, server, and local tombstones.
   const matchedItems = useMemo(() => {
     if (!submittedQuery) return [];
-    return mergeStudentPortalItems(cloudItems, localMatchedItems);
-  }, [submittedQuery, cloudItems, localMatchedItems]);
+    const effectiveDeleted = new Set<string>([
+      ...deletedFormIds,
+      ...loadPermanentDeletedFormIds(),
+    ]);
+    return mergeStudentPortalItems(cloudItems, localMatchedItems).filter(
+      (item) => !effectiveDeleted.has(item.formId)
+    );
+  }, [submittedQuery, cloudItems, localMatchedItems, deletedFormIds]);
 
   const summary = useMemo(() => computeStudentPortalSummary(matchedItems), [matchedItems]);
 

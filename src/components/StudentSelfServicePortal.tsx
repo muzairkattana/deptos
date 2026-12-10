@@ -16,7 +16,6 @@ import {
   Lock,
   MapPin,
   MessageSquare,
-  Phone,
   QrCode,
   Search,
   ShieldCheck,
@@ -376,7 +375,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     params.set('query', item.formId);
     if (item.workspaceId) params.set('org', item.workspaceId);
     if (item.studentName) params.set('name', item.studentName);
-    if (item.email) params.set('email', item.email);
     return `/?${params.toString()}`;
   };
 
@@ -403,7 +401,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       className="min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col"
     >
       {/* Top Institutional Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+      <header className="relative z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0">
@@ -610,26 +608,10 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                     )}
                     {summary.semester && (
                       <>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
+                        {(summary.regNo || summary.department) && (
+                          <span aria-hidden="true" className="text-slate-400">·</span>
+                        )}
                         <span>{summary.semester}</span>
-                      </>
-                    )}
-                    {summary.phone && (
-                      <>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
-                        <span
-                          data-testid="student-profile-phone"
-                          className="font-mono-tabular font-semibold text-slate-800 inline-flex items-center gap-1"
-                        >
-                          <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                          {summary.phone}
-                        </span>
-                      </>
-                    )}
-                    {summary.email && (
-                      <>
-                        <span aria-hidden="true" className="text-slate-400">·</span>
-                        <span className="truncate">{summary.email}</span>
                       </>
                     )}
                   </p>
@@ -770,14 +752,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                                   {item.venue}
                                 </span>
                               </div>
-                              {item.phone && (
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-slate-500">Phone / WhatsApp</span>
-                                  <span className="font-mono-tabular font-medium text-slate-800">
-                                    {item.phone}
-                                  </span>
-                                </div>
-                              )}
                               {item.deadline && (
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-slate-500">Date / Deadline</span>
@@ -846,12 +820,6 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                               <span className="inline-flex items-center gap-1 font-mono-tabular">
                                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
                                 {item.deadline}
-                              </span>
-                            )}
-                            {item.phone && (
-                              <span className="inline-flex items-center gap-1 font-mono-tabular text-slate-700">
-                                <Phone className="w-3.5 h-3.5 shrink-0 text-slate-400" />
-                                {item.phone}
                               </span>
                             )}
                             <span className="font-mono-tabular text-slate-700 font-semibold">
@@ -1107,7 +1075,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               <div>
                 <p className="text-base font-extrabold text-slate-900">{qrModalItem.studentName}</p>
                 <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
-                  {qrModalItem.regNo || qrModalItem.email} · {qrModalItem.verificationCode}
+                  {qrModalItem.regNo ? `${qrModalItem.regNo} · ` : ''}{qrModalItem.verificationCode}
                 </p>
               </div>
 

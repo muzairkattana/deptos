@@ -280,11 +280,43 @@ function extractSemesterForStudent(record: FormRecord, form?: DeptForm | null): 
 
 const SENSITIVE_LOOKUP_KEY_RE =
   /(?:^|[\s_-])(cnic|nic|national[\s_-]?id|b[\s_-]?form|passport|password|passcode|pin)(?:$|[\s_-])/i;
+const PRIVATE_CONTACT_KEY_RE =
+  /(?:^|[\s_-])(email|e[\s_-]?mail|mail|phone|mobile|cell|whatsapp|wa|contact|tel|telephone|phone[\s_-]?number|mobile[\s_-]?number|whatsapp[\s_-]?number|contact[\s_-]?number|home[\s_-]?address|street[\s_-]?address|residential[\s_-]?address|address)(?:$|[\s_-])/i;
 const NAME_OR_NON_ID_KEY_RE =
   /(?:^|[\s_-])(name|full[\s_-]?name|student[\s_-]?name|participant[\s_-]?name|father[\s_-]?name|guardian|department|dept|faculty|university|campus|address|city|gender|section|semester|remarks|notes)(?:$|[\s_-])/i;
 const CNIC_VALUE_RE = /^\d{5}[-\s]?\d{7}[-\s]?\d$/;
 const CUSTOM_ID_KEY_RE =
   /(?:^|[\s_-])(reg|registration|roll|cms|student[\s_-]?id|student[\s_-]?no|student[\s_-]?number|uni[\s_-]?id|university[\s_-]?id|seat[\s_-]?no|id[\s_-]?no|id[\s_-]?number|emp|employee[\s_-]?id)(?:$|[\s_-])/i;
+
+/**
+ * Determines whether a registration field contains personal/private contact or identity
+ * data (email, phone/WhatsApp, CNIC/passport, or residential address) that must NEVER be
+ * shown publicly on Student Self-Service Portal results or public verification passes.
+ */
+export function isPrivateStudentDisplayField(
+  field: { id?: string; label?: string; type?: string },
+  value?: unknown
+): boolean {
+  const fieldType = String(field.type ?? '').trim().toLowerCase();
+  if (fieldType === 'email' || fieldType === 'phone') return true;
+
+  const signature = `${field.id ?? ''} ${field.label ?? ''}`.trim();
+  if (
+    SENSITIVE_LOOKUP_KEY_RE.test(signature) ||
+    PRIVATE_CONTACT_KEY_RE.test(signature) ||
+    isPhoneColumnHeader(signature)
+  ) {
+    return true;
+  }
+
+  const rawValue = String(value ?? '').trim();
+  if (!rawValue) return false;
+  if (EMAIL_LOOKUP_REGEX.test(rawValue) || EMBEDDED_EMAIL_REGEX.test(rawValue)) return true;
+  if (CNIC_VALUE_RE.test(rawValue)) return true;
+  if (normalizePhoneLookupToken(rawValue)) return true;
+
+  return false;
+}
 
 /**
  * Extracts all privacy-safe exact lookup identifiers (email, reg/roll/CMS ID, verification code,

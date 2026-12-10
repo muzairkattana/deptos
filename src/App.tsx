@@ -139,6 +139,7 @@ import {
 import {
   extractAllStudentLookupTokens,
   findStudentRegistrations,
+  isPrivateStudentDisplayField,
 } from './utils/studentPortalEngine';
 import {
   collectCurrentDeviceTelemetry,
@@ -7361,14 +7362,18 @@ export default function App() {
                       )}
 
                       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {matchedForm.fields.map((f) => (
-                          <div key={f.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
-                            <dt className="text-[11px] text-slate-500">{f.label}</dt>
-                            <dd className="text-xs font-semibold text-slate-900 mt-0.5">
-                              {matchedRecord.data[f.id] || '—'}
-                            </dd>
-                          </div>
-                        ))}
+                        {matchedForm.fields
+                          .filter(
+                            (f) => !isPrivateStudentDisplayField(f, matchedRecord.data[f.id])
+                          )
+                          .map((f) => (
+                            <div key={f.id} className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
+                              <dt className="text-[11px] text-slate-500">{f.label}</dt>
+                              <dd className="text-xs font-semibold text-slate-900 mt-0.5">
+                                {matchedRecord.data[f.id] || '—'}
+                              </dd>
+                            </div>
+                          ))}
                       </dl>
 
                       {/* Entry Pass Download Buttons — NEVER rendered on dedicated Certificate Forms */}

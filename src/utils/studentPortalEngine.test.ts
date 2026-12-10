@@ -4,6 +4,7 @@ import type { DeptForm, DeptSettings, FormRecord } from '../types';
 import {
   computeStudentPortalSummary,
   findStudentRegistrations,
+  isPrivateStudentDisplayField,
   validateStudentLookupQuery,
 } from './studentPortalEngine';
 import { applyRecordSessionAttendance } from './attendanceSessions';
@@ -415,4 +416,51 @@ test('Student Portal preserves exact saved +92 or 03 phone number and matches 03
   const hydrated = hydratePortalItemFromCloudEntry({ entry: cloudEntry, liveBranding: SETTINGS });
   assert.equal(hydrated.phone, '+92 343 3885835');
 });
+
+test('isPrivateStudentDisplayField hides personal phone, email, CNIC, and address while keeping public academic details visible', () => {
+  // Private fields MUST be hidden from student-facing lookup results & public verification passes
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'email', label: 'Email Address', type: 'email' }, 'muzairk468@gmail.com'),
+    true
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'phone', label: 'Phone / WhatsApp', type: 'phone' }, '+923433885835'),
+    true
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'f_custom_1', label: 'Contact Number', type: 'text' }, '03433885835'),
+    true
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'f_custom_2', label: 'Personal Details', type: 'text' }, 'student@uetmardan.edu.pk'),
+    true
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'f_custom_3', label: 'CNIC Number', type: 'text' }, '16101-1234567-1'),
+    true
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'f_custom_4', label: 'Home Address', type: 'text' }, 'Charsadda Road, Mardan'),
+    true
+  );
+
+  // Public academic/event fields MUST remain visible
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'fullName', label: 'Full Name', type: 'text' }, 'Muhammad Uzair'),
+    false
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'regNo', label: 'Registration No', type: 'text' }, '23mdbcs468'),
+    false
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'department', label: 'Department', type: 'text' }, 'Computer Science'),
+    false
+  );
+  assert.equal(
+    isPrivateStudentDisplayField({ id: 'semester', label: 'Semester', type: 'text' }, '7th'),
+    false
+  );
+});
+
 

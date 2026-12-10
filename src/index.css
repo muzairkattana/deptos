@@ -831,45 +831,121 @@ h4,
   animation: login-pavilion-enter 280ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Compact vertical rhythm for short preview viewports so login stays zero-scroll */
-@media (max-height: 680px) {
+/* Strictly lock viewport scroll while Login Screen is active */
+html.login-viewport-lock,
+body.login-viewport-lock {
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+
+/* Fluid single-screen vertical rhythm across laptops, tablets, and compact phones (zero scroll) */
+@media (max-height: 760px) {
   .login-mobile-crown {
-    height: auto !important;
-    padding-top: 0.75rem !important;
-    padding-bottom: 1.25rem !important;
-  }
-
-  .login-desktop-aside {
-    padding: 1.75rem 2.25rem !important;
-  }
-
-  .login-desktop-lead {
-    font-size: 0.925rem !important;
-    line-height: 1.45 !important;
-  }
-
-  .login-desktop-panel {
-    padding: 0.875rem 1.125rem !important;
-  }
-
-  .login-desktop-item {
-    padding-top: 0.5rem !important;
-    padding-bottom: 0.5rem !important;
+    padding-top: 0.625rem !important;
+    padding-bottom: 0.875rem !important;
   }
 
   .login-form-panel {
-    padding-top: 1rem !important;
-    padding-bottom: 1rem !important;
+    padding-top: 0.75rem !important;
+    padding-bottom: 0.625rem !important;
+  }
+
+  .login-tab-switcher {
+    margin-bottom: 0.625rem !important;
+  }
+
+  .login-heading-title {
+    font-size: 1.25rem !important;
   }
 
   .login-form-stack {
-    margin-top: 1rem !important;
+    margin-top: 0.625rem !important;
+    gap: 0.55rem !important;
+  }
+
+  .login-field-group {
+    gap: 0.25rem !important;
+  }
+
+  .login-input-control {
+    min-height: 40px !important;
+  }
+
+  .login-submit-btn {
+    min-height: 42px !important;
+  }
+
+  .login-student-portal-box {
+    margin-top: 0.625rem !important;
+    padding-top: 0.625rem !important;
+  }
+
+  .login-student-portal-btn {
+    min-height: 40px !important;
+    padding-top: 0.375rem !important;
+    padding-bottom: 0.375rem !important;
+  }
+
+  .login-footer-bar {
+    padding-top: 0.5rem !important;
+    margin-top: 0.5rem !important;
+  }
+
+  .login-desktop-aside {
+    padding: 1.25rem 1.75rem !important;
+  }
+
+  .login-desktop-lead {
+    font-size: 0.8125rem !important;
+    line-height: 1.4 !important;
+  }
+
+  .login-desktop-panel {
+    padding: 0.625rem 0.875rem !important;
   }
 }
 
-@media (max-height: 580px) {
+@media (max-height: 660px) {
+  .login-assurance-line,
+  .login-brand-subline,
   .login-desktop-lead {
-    display: none;
+    display: none !important;
+  }
+
+  .login-brand-emblem {
+    width: 34px !important;
+    height: 34px !important;
+  }
+
+  .login-mobile-crown {
+    padding-top: 0.5rem !important;
+    padding-bottom: 0.75rem !important;
+  }
+
+  .login-form-panel {
+    padding-top: 0.625rem !important;
+    padding-bottom: 0.5rem !important;
+  }
+
+  .login-input-control {
+    min-height: 38px !important;
+  }
+
+  .login-submit-btn {
+    min-height: 40px !important;
+  }
+}
+
+@media (max-height: 540px) and (max-width: 1023px) {
+  .login-mobile-campus-art {
+    display: none !important;
+  }
+
+  .login-mobile-crown {
+    flex: 0 0 auto !important;
+    padding-bottom: 0.875rem !important;
   }
 }
 

@@ -77,14 +77,14 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
     universityName?.trim() || 'University of Engineering and Technology Mardan';
 
   return (
-    <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
+    <div className="login-brand-lockup flex items-center gap-2.5 sm:gap-3.5 min-w-0">
       {/* Pure Transparent Institutional Emblem */}
       <img
         src={logoSrc}
         alt={`${cleanUniversityName} emblem`}
         referrerPolicy="no-referrer"
-        className={`bg-transparent object-contain shrink-0 select-none drop-shadow-[0_2px_8px_rgba(15,23,42,0.14)] ${
-          isDesktop ? 'w-[56px] h-[56px] xl:w-[62px] xl:h-[62px]' : 'w-[44px] h-[44px] sm:w-[50px] sm:h-[50px]'
+        className={`login-brand-emblem bg-transparent object-contain shrink-0 select-none drop-shadow-[0_2px_8px_rgba(15,23,42,0.14)] ${
+          isDesktop ? 'w-[52px] h-[52px] xl:w-[58px] xl:h-[58px]' : 'w-[38px] h-[38px] sm:w-[46px] sm:h-[46px]'
         }`}
       />
 
@@ -92,34 +92,34 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
       <div
         aria-hidden="true"
         className={`w-px shrink-0 bg-gradient-to-b from-transparent via-slate-300/90 to-transparent ${
-          isDesktop ? 'h-12' : 'h-10 sm:h-11'
+          isDesktop ? 'h-11' : 'h-8 sm:h-10'
         }`}
       />
 
       {/* Editorial Institutional Wordmark Stack (Strictly University-Level — Zero Specific Department Mention) */}
       <div className="min-w-0 flex-1">
         <p
-          className={`font-bold uppercase tracking-[0.11em] text-[var(--brand-primary)] leading-[1.25] line-clamp-2 mb-0.5 ${
-            isDesktop ? 'text-[10.5px]' : 'text-[9px] sm:text-[10px]'
+          className={`font-bold uppercase tracking-[0.1em] text-[var(--brand-primary)] leading-[1.2] truncate mb-0.5 ${
+            isDesktop ? 'text-[10.5px]' : 'text-[8.5px] sm:text-[9.5px]'
           }`}
         >
           {cleanUniversityName}
         </p>
         <p
           className={`font-display font-extrabold tracking-[-0.03em] text-slate-950 truncate leading-none ${
-            isDesktop ? 'text-[24px] xl:text-[27px]' : 'text-[19px] sm:text-[21px]'
+            isDesktop ? 'text-[23px] xl:text-[26px]' : 'text-[17px] sm:text-[20px]'
           }`}
         >
           {appShortName}
         </p>
-        <div className="mt-1 flex items-center gap-2 min-w-0">
+        <div className="login-brand-subline mt-0.5 flex items-center gap-1.5 min-w-0">
           <span
             aria-hidden="true"
-            className="w-4 h-[1.5px] bg-[var(--brand-primary)]/70 shrink-0 rounded-full"
+            className="w-3.5 h-[1.5px] bg-[var(--brand-primary)]/70 shrink-0 rounded-full"
           />
           <p
             className={`font-medium tracking-[0.01em] text-slate-600 truncate leading-tight ${
-              isDesktop ? 'text-[12px]' : 'text-[11px] sm:text-[11.5px]'
+              isDesktop ? 'text-[11.5px]' : 'text-[10px] sm:text-[11px]'
             }`}
           >
             University &amp; Department Operations Suite
@@ -168,6 +168,19 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     setLoginSection(initialSection);
     setLocalError(null);
   }, [initialSection]);
+
+  // Lock page scrolling strictly while the Login screen is active so desktop, tablet, and mobile stay fixed to one screen
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    html.classList.add('login-viewport-lock');
+    body.classList.add('login-viewport-lock');
+    window.scrollTo(0, 0);
+    return () => {
+      html.classList.remove('login-viewport-lock');
+      body.classList.remove('login-viewport-lock');
+    };
+  }, []);
 
   const handleSwitchSection = (next: LoginPortalSection) => {
     setLoginSection(next);
@@ -309,32 +322,34 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   return (
     <div
       data-testid="signin-gate-page"
-      className="h-[100dvh] w-full relative overflow-hidden bg-[#E9EFF6] flex items-center justify-center p-0 sm:p-4 lg:p-6"
+      className="fixed inset-0 h-[100dvh] w-full overflow-hidden overscroll-none bg-[#E9EFF6] flex items-center justify-center p-0 sm:p-4 lg:p-5"
     >
       {/* Full-Viewport Soft Watercolor Ambient Backdrop */}
-      {!heroImageFailed && (
-        <img
-          src={LOGIN_CAMPUS_IMAGE}
-          alt=""
+      <div aria-hidden="true" className="absolute inset-0 overflow-hidden pointer-events-none">
+        {!heroImageFailed && (
+          <img
+            src={LOGIN_CAMPUS_IMAGE}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            onError={() => setHeroImageFailed(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center opacity-25 blur-2xl scale-110 select-none pointer-events-none"
+          />
+        )}
+        <div
           aria-hidden="true"
-          referrerPolicy="no-referrer"
-          onError={() => setHeroImageFailed(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-25 blur-2xl scale-110 select-none pointer-events-none"
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(960px 540px at 14% 10%, rgba(var(--brand-primary-rgb), 0.12), transparent 64%), radial-gradient(780px 460px at 88% 90%, rgba(14, 165, 233, 0.1), transparent 64%), linear-gradient(160deg, rgba(244, 247, 251, 0.86) 0%, rgba(235, 241, 248, 0.9) 55%, rgba(226, 234, 244, 0.94) 100%)',
+          }}
         />
-      )}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background:
-            'radial-gradient(960px 540px at 14% 10%, rgba(var(--brand-primary-rgb), 0.12), transparent 64%), radial-gradient(780px 460px at 88% 90%, rgba(14, 165, 233, 0.1), transparent 64%), linear-gradient(160deg, rgba(244, 247, 251, 0.86) 0%, rgba(235, 241, 248, 0.9) 55%, rgba(226, 234, 244, 0.94) 100%)',
-        }}
-      />
+      </div>
 
-      {/* Viewport-Locked Sculpted Architectural Split-Stage Pavilion */}
-      <div className="animate-login-enter relative z-10 w-full h-full sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[500px] lg:max-w-[1160px] lg:h-[min(680px,calc(100dvh-3rem))] xl:h-[min(704px,calc(100dvh-3.5rem))] sm:rounded-[28px] lg:rounded-[30px] overflow-hidden sm:ring-1 sm:ring-slate-900/10 shadow-[0_30px_80px_-24px_rgba(15,23,42,0.22)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
+      {/* Single-Screen Fixed Architectural Split-Stage Pavilion (Zero Scroll across Desktop, Tablet & Mobile) */}
+      <div className="login-pavilion animate-login-enter relative z-10 w-full h-full sm:max-w-[520px] sm:h-[min(780px,calc(100dvh-2rem))] lg:max-w-[1140px] lg:h-[min(660px,calc(100dvh-2.5rem))] xl:h-[min(690px,calc(100dvh-3rem))] max-h-full sm:rounded-[26px] lg:rounded-[28px] overflow-hidden sm:ring-1 sm:ring-slate-900/10 shadow-[0_30px_80px_-24px_rgba(15,23,42,0.22)] flex flex-col lg:grid lg:grid-cols-12 bg-white">
         {/* Left Sunlit Watercolor Campus Showcase (Desktop) */}
-        <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#FAF9F5] text-slate-900 flex-col justify-between p-7 xl:p-9 min-h-0 h-full">
+        <aside className="login-desktop-aside hidden lg:flex lg:col-span-7 relative overflow-hidden bg-[#FAF9F5] text-slate-900 flex-col justify-between p-6 xl:p-8 min-h-0 h-full">
           {/* Subtle Top Accent Hairline */}
           <div
             aria-hidden="true"
@@ -430,13 +445,16 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           </div>
         </aside>
 
-        {/* Mobile & Tablet Sunlit Watercolor Campus Crown (< lg) */}
-        <header className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#FAF9F5] text-slate-900 px-4 pt-4 pb-5 sm:px-6 sm:pt-5 sm:pb-6 flex flex-col gap-1 shrink-0">
+        {/* Mobile & Tablet Sunlit Watercolor Campus Crown (< lg) — flex-1 adapts seamlessly to exact remaining viewport height */}
+        <header
+          data-testid="login-mobile-campus-header"
+          className="login-mobile-crown lg:hidden relative overflow-hidden bg-[#FAF9F5] text-slate-900 px-4 pt-3 pb-4 sm:px-6 sm:pt-4 sm:pb-5 flex-1 min-h-0 flex flex-col justify-between"
+        >
           <div
             aria-hidden="true"
             className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-[var(--brand-primary)] via-sky-500/75 to-emerald-500/60"
           />
-          <div className="relative z-10">
+          <div className="relative z-10 shrink-0">
             <InstitutionalBrandLockup
               logoSrc={logoSrc}
               appShortName={appShortName}
@@ -445,17 +463,17 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             />
           </div>
           {!heroImageFailed && (
-            <div className="relative -mx-4 sm:-mx-6 -mt-1 overflow-hidden">
+            <div className="login-mobile-campus-art relative flex-1 min-h-0 -mx-4 sm:-mx-6 mt-1 flex items-center justify-center overflow-hidden">
               <img
                 src={LOGIN_CAMPUS_IMAGE}
                 alt={`${settings.universityName || 'University'} campus watercolor illustration`}
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImageFailed(true)}
-                className="w-full aspect-[16/9] max-h-[192px] sm:max-h-[224px] object-contain object-center mix-blend-multiply select-none pointer-events-none"
+                className="w-full h-full object-contain object-center mix-blend-multiply select-none pointer-events-none"
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-x-0 top-0 h-5 pointer-events-none"
+                className="absolute inset-x-0 top-0 h-4 pointer-events-none"
                 style={{
                   background:
                     'linear-gradient(180deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
@@ -463,7 +481,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-x-0 bottom-0 h-5 pointer-events-none"
+                className="absolute inset-x-0 bottom-0 h-4 pointer-events-none"
                 style={{
                   background:
                     'linear-gradient(0deg, #FAF9F5 0%, rgba(250, 249, 245, 0) 100%)',
@@ -474,15 +492,15 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         </header>
 
         {/* Right / Main Sculpted Sign-In Sanctuary */}
-        <main className="login-form-panel relative z-10 -mt-4 rounded-t-[26px] lg:mt-0 lg:rounded-none shadow-[0_-10px_28px_rgba(15,23,42,0.08)] lg:shadow-none flex-1 lg:col-span-5 flex flex-col justify-between min-h-0 overflow-y-auto login-light-mesh border-t border-slate-200/80 lg:border-t-0 lg:border-l lg:border-slate-200/80 px-6 py-5 sm:px-8 sm:py-6 lg:px-10 lg:py-7 xl:px-12 xl:py-8">
+        <main className="login-form-panel relative z-10 -mt-3 rounded-t-[24px] lg:mt-0 lg:rounded-none shadow-[0_-10px_28px_rgba(15,23,42,0.08)] lg:shadow-none shrink-0 lg:shrink lg:h-full lg:col-span-5 flex flex-col justify-between min-h-0 overflow-hidden login-light-mesh border-t border-slate-200/80 lg:border-t-0 lg:border-l lg:border-slate-200/80 px-5 pt-3.5 pb-2.5 sm:px-7 sm:pt-5 sm:pb-4 lg:px-9 lg:py-6 xl:px-11 xl:py-7">
           {/* Core Sign-In Composition */}
-          <div className="w-full max-w-[376px] mx-auto my-auto py-2 sm:py-3">
+          <div className="login-form-inner w-full max-w-[380px] mx-auto lg:my-auto">
             {/* Same Login Page — 3-Tier Portal Section Switcher (University / Department / Staff) */}
             <div
               role="tablist"
               aria-label="Choose sign-in portal section"
               data-testid="login-section-switcher"
-              className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 mb-5"
+              className="login-tab-switcher grid grid-cols-3 gap-1 p-1 rounded-xl sm:rounded-2xl bg-slate-100 border border-slate-200/80 mb-3 sm:mb-4"
             >
               <button
                 type="button"
@@ -533,14 +551,14 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
             {/* Editorial Heading */}
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--brand-primary)] mb-1">
+              <p className="text-[10.5px] font-semibold uppercase tracking-[0.13em] text-[var(--brand-primary)] mb-0.5">
                 {loginSection === 'university'
                   ? 'University Super Administration'
                   : loginSection === 'department'
                     ? 'Department Portal Access'
                     : 'Assigned Role Access'}
               </p>
-              <h1 className="font-display text-[23px] sm:text-[25px] lg:text-[26px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
+              <h1 className="login-heading-title font-display text-[21px] sm:text-[23px] lg:text-[24px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
                 {loginSection === 'university'
                   ? 'University Admin Sign-In'
                   : loginSection === 'department'
@@ -594,14 +612,14 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             {loginSection === 'university' ? (
               <form
                 onSubmit={handleUniversitySubmit}
-                className="login-form-stack mt-5 space-y-4"
+                className="login-form-stack mt-3.5 sm:mt-4 flex flex-col gap-3"
                 noValidate
               >
                 {/* Email Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="admin-login-email"
-                    className="block text-[12.5px] font-semibold text-slate-700"
+                    className="block text-[12px] font-semibold text-slate-700"
                   >
                     University Admin Email
                   </label>
@@ -620,7 +638,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (authError) onClearError?.();
                       }}
                       placeholder="admin@uetm.edu.pk"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     {email.length > 0 && (
                       <button
@@ -639,11 +657,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Password Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="admin-login-password"
-                      className="block text-[12.5px] font-semibold text-slate-700"
+                      className="block text-[12px] font-semibold text-slate-700"
                     >
                       Password
                     </label>
@@ -670,13 +688,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (authError) onClearError?.();
                       }}
                       placeholder="Enter university admin password"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -688,9 +706,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   <div
                     role="alert"
                     data-testid="login-error-alert"
-                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3 py-2 flex items-start gap-2 text-[11.5px] font-medium text-red-700 leading-snug"
                   >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
                     <span>{displayError}</span>
                   </div>
                 )}
@@ -701,7 +719,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                     type="submit"
                     data-testid="login-submit-btn"
                     disabled={busy}
-                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                    className="login-submit-btn group w-full min-h-[44px] sm:min-h-[46px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
                   >
                     {busy ? (
                       <>
@@ -718,7 +736,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Quiet Security Assurance Line */}
-                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                <div className="login-assurance-line flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                   <span>Full University Control · Firebase Cloud Auth</span>
                 </div>
@@ -727,14 +745,14 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               <form
                 onSubmit={handleDepartmentSubmit}
                 data-testid="department-login-form"
-                className="login-form-stack mt-5 space-y-4"
+                className="login-form-stack mt-3.5 sm:mt-4 flex flex-col gap-3"
                 noValidate
               >
                 {/* Department Email Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="dept-login-email"
-                    className="block text-[12.5px] font-semibold text-slate-700"
+                    className="block text-[12px] font-semibold text-slate-700"
                   >
                     Department Portal Email
                   </label>
@@ -752,7 +770,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                       }}
                       placeholder="department@uetm.edu.pk"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     {deptEmail.length > 0 && (
                       <button
@@ -771,10 +789,10 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Department Password Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="dept-login-password"
-                    className="block text-[12.5px] font-semibold text-slate-700"
+                    className="block text-[12px] font-semibold text-slate-700"
                   >
                     Department Portal Password
                   </label>
@@ -792,13 +810,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                       }}
                       placeholder="Enter university-assigned password"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     <button
                       type="button"
                       onClick={() => setShowDeptPassword((v) => !v)}
                       aria-label={showDeptPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       {showDeptPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -810,9 +828,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   <div
                     role="alert"
                     data-testid="login-error-alert"
-                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3 py-2 flex items-start gap-2 text-[11.5px] font-medium text-red-700 leading-snug"
                   >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
                     <span>{displayError}</span>
                   </div>
                 )}
@@ -823,7 +841,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                     type="submit"
                     data-testid="dept-login-submit-btn"
                     disabled={busy}
-                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                    className="login-submit-btn group w-full min-h-[44px] sm:min-h-[46px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
                   >
                     {busy ? (
                       <>
@@ -840,7 +858,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Quiet Governance Note */}
-                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                <div className="login-assurance-line flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
                   <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                   <span>Credentials &amp; logo managed by University Admin</span>
                 </div>
@@ -849,14 +867,14 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               <form
                 onSubmit={handleStaffSubmit}
                 data-testid="staff-login-form"
-                className="login-form-stack mt-4 space-y-4"
+                className="login-form-stack mt-3.5 sm:mt-4 flex flex-col gap-3"
                 noValidate
               >
                 {/* Staff Username / ID Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="staff-login-username"
-                    className="block text-[12.5px] font-semibold text-slate-700"
+                    className="block text-[12px] font-semibold text-slate-700"
                   >
                     Staff Username / ID
                   </label>
@@ -874,7 +892,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                       }}
                       placeholder="e.g. gate.ali or form.sara"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     {staffUsername.length > 0 && (
                       <button
@@ -893,10 +911,10 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Staff Passcode Field */}
-                <div className="space-y-1.5">
+                <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="staff-login-passcode"
-                    className="block text-[12.5px] font-semibold text-slate-700"
+                    className="block text-[12px] font-semibold text-slate-700"
                   >
                     Assigned Passcode
                   </label>
@@ -914,13 +932,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         if (localError) setLocalError(null);
                       }}
                       placeholder="Enter staff passcode"
-                      className="w-full min-h-[45px] sm:min-h-[46px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
+                      className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-12 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     <button
                       type="button"
                       onClick={() => setShowStaffPasscode((v) => !v)}
                       aria-label={showStaffPasscode ? 'Hide staff passcode' : 'Show staff passcode'}
-                      className="absolute right-1.5 w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                     >
                       {showStaffPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -932,9 +950,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   <div
                     role="alert"
                     data-testid="login-error-alert"
-                    className="rounded-xl border border-red-200/90 bg-red-50 px-3.5 py-2.5 flex items-start gap-2 text-xs font-medium text-red-700 leading-relaxed"
+                    className="rounded-xl border border-red-200/90 bg-red-50 px-3 py-2 flex items-start gap-2 text-[11.5px] font-medium text-red-700 leading-snug"
                   >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
                     <span>{displayError}</span>
                   </div>
                 )}
@@ -945,7 +963,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                     type="submit"
                     data-testid="staff-login-submit-btn"
                     disabled={busy}
-                    className="group w-full min-h-[46px] sm:min-h-[48px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
+                    className="login-submit-btn group w-full min-h-[44px] sm:min-h-[46px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
                   >
                     {busy ? (
                       <>
@@ -962,7 +980,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 </div>
 
                 {/* Quiet Role Audit Assurance Line */}
-                <div className="pt-0.5 flex items-center justify-center gap-1.5 text-[11.5px] text-slate-500">
+                <div className="login-assurance-line flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
                   <span>Privacy-scoped portal · Activity logged for Admin</span>
                 </div>
@@ -971,22 +989,22 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
             {/* Dedicated One-Tap Student Self-Service Portal Access */}
             {onOpenStudentPortal && (
-              <div className="mt-5 pt-4 border-t border-slate-200/80">
+              <div className="login-student-portal-box mt-3.5 sm:mt-4 pt-3 sm:pt-3.5 border-t border-slate-200/80">
                 <button
                   type="button"
                   data-testid="open-student-portal-from-login-btn"
                   onClick={onOpenStudentPortal}
-                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-200/95 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50/70 text-left flex items-center justify-between gap-3 transition-colors group"
+                  className="login-student-portal-btn w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200/95 bg-white hover:border-[var(--brand-primary)] hover:bg-slate-50/70 text-left flex items-center justify-between gap-2.5 transition-colors group"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-8 h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
+                    <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center shrink-0">
                       <GraduationCap className="w-4 h-4" />
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900 truncate">
                         Student Self-Service Portal
                       </p>
-                      <p className="text-[11px] text-slate-500 truncate">
+                      <p className="text-[10.5px] text-slate-500 truncate">
                         QR passes, attendance, fee receipts &amp; certificates
                       </p>
                     </div>
@@ -998,12 +1016,15 @@ export const SignInGate: React.FC<SignInGateProps> = ({
           </div>
 
           {/* Quiet Institutional Footer */}
-          <footer className="pt-3 border-t border-slate-200/70 space-y-1.5 text-[11px] text-slate-400 shrink-0">
+          <footer
+            data-testid="login-footer"
+            className="login-footer-bar mt-2.5 pt-2 border-t border-slate-200/70 space-y-1 text-[10.5px] text-slate-400 shrink-0"
+          >
             <div className="flex items-center justify-between gap-3">
               <span className="whitespace-nowrap">Authorized personnel only</span>
               <span className="truncate text-right">{settings.universityName}</span>
             </div>
-            <StudioCreditBadge context="system" align="center" className="pt-1 border-t border-slate-100" />
+            <StudioCreditBadge context="system" align="center" className="pt-0.5 border-t border-slate-100" />
           </footer>
         </main>
       </div>

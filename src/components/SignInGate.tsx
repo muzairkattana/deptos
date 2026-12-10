@@ -551,13 +551,6 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
             {/* Editorial Heading */}
             <div>
-              <p className="text-[10.5px] font-semibold uppercase tracking-[0.13em] text-[var(--brand-primary)] mb-0.5">
-                {loginSection === 'university'
-                  ? 'University Super Administration'
-                  : loginSection === 'department'
-                    ? 'Department Portal Access'
-                    : 'Assigned Role Access'}
-              </p>
               <h1 className="login-heading-title font-display text-[21px] sm:text-[23px] lg:text-[24px] font-extrabold tracking-[-0.028em] text-slate-950 leading-tight [text-wrap:balance]">
                 {loginSection === 'university'
                   ? 'University Admin Sign-In'
@@ -1015,16 +1008,12 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             )}
           </div>
 
-          {/* Quiet Institutional Footer */}
+          {/* Quiet Studio Footer */}
           <footer
             data-testid="login-footer"
-            className="login-footer-bar mt-2.5 pt-2 border-t border-slate-200/70 space-y-1 text-[10.5px] text-slate-400 shrink-0"
+            className="login-footer-bar mt-2.5 pt-2 border-t border-slate-200/70 text-[10.5px] text-slate-400 shrink-0"
           >
-            <div className="flex items-center justify-between gap-3">
-              <span className="whitespace-nowrap">Authorized personnel only</span>
-              <span className="truncate text-right">{settings.universityName}</span>
-            </div>
-            <StudioCreditBadge context="system" align="center" className="pt-0.5 border-t border-slate-100" />
+            <StudioCreditBadge context="system" align="center" />
           </footer>
         </main>
       </div>

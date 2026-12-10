@@ -97,9 +97,18 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
 
-  // Immediately clear any legacy cached student lookup/name from browser storage on mount
-  // and reset on browser back/forward restoration (bfcache) so refreshes/returns are always blank.
+  // Immediately unlock any leftover login viewport lock, reset scroll to top, clear legacy cache,
+  // and reset on browser back/forward restoration (bfcache) so the portal always opens cleanly at top.
   useEffect(() => {
+    try {
+      document.documentElement.classList.remove('login-viewport-lock');
+      document.body.classList.remove('login-viewport-lock');
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    } catch {
+      // Ignore scroll errors
+    }
     clearStudentPortalCache();
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
@@ -490,7 +499,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
       className="min-h-screen bg-[#F4F7FB] text-slate-900 flex flex-col"
     >
       {/* Top Institutional Navigation Bar */}
-      <header className="relative z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+      <header className="relative z-20 bg-white border-b border-slate-200/90">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0">
@@ -527,7 +536,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
               onClick={() => void handleDownloadStudentGuidePdf()}
               disabled={downloadingGuidePdf}
               data-testid="student-portal-guide-pdf-btn"
-              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)]/70 hover:bg-[var(--brand-soft)] disabled:opacity-60 text-xs font-semibold text-[var(--brand-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/80 hover:bg-[var(--brand-soft-bg)] disabled:opacity-60 text-xs font-semibold text-[var(--brand-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               title="Download step-by-step illustrated Student Portal Guide (PDF)"
             >
               {downloadingGuidePdf ? (
@@ -650,6 +659,51 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
             )}
           </div>
         </section>
+
+        {/* Quick-Start Guide Strip (Visible Before Searching so the Portal Never Looks Blank) */}
+        {!submittedQuery && (
+          <section
+            aria-label="How to use the Student Self-Service Portal"
+            data-testid="student-portal-welcome-guide"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-3.5"
+          >
+            <div className="rounded-2xl bg-white border border-slate-200/90 p-4 shadow-2xs space-y-1.5">
+              <div className="w-8 h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center">
+                <Search className="w-4 h-4" />
+              </div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                1. Lookup Your Profile
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Enter your Registration No., Email, Phone Number, or Pass ID above. Private contact details remain hidden on screen.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-200/90 p-4 shadow-2xs space-y-1.5">
+              <div className="w-8 h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center">
+                <QrCode className="w-4 h-4" />
+              </div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                2. Gate QR &amp; Attendance
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Open your full-screen Gate Entry QR pass, save it offline for check-in, and track session attendance in real time.
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-200/90 p-4 shadow-2xs space-y-1.5">
+              <div className="w-8 h-8 rounded-lg bg-[var(--brand-soft-bg)] text-[var(--brand-primary)] flex items-center justify-center">
+                <Award className="w-4 h-4" />
+              </div>
+              <h2 className="font-display text-sm font-bold text-slate-900">
+                3. Receipts &amp; Certificates
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Check fee receipt status, message event organizers directly, and download verified certificates in PDF or PNG.
+              </p>
+            </div>
+          </section>
+        )}
 
         {/* Cloud Searching State */}
         {waitingForFirstCloudLookup && (

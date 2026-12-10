@@ -323,6 +323,7 @@ import { readOfflineCheckInQueue as loadOfflineCheckInQueue } from './utils/offl
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
 import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
+import { StudentSelfServicePortal } from './components/StudentSelfServicePortal';
 import { SectionLoadingCard, SystemLoadingScreen } from './components/SystemLoadingScreen';
 import { resolveBootLoadingMode } from './utils/loadingScreen';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
@@ -396,8 +397,6 @@ const loadFileDataImporterModal = () =>
   import('./components/FileDataImporterModal').then((m) => ({ default: m.FileDataImporterModal }));
 const loadPublicQueryPortal = () =>
   import('./components/PublicQueryPortal').then((m) => ({ default: m.PublicQueryPortal }));
-const loadStudentSelfServicePortal = () =>
-  import('./components/StudentSelfServicePortal').then((m) => ({ default: m.StudentSelfServicePortal }));
 const loadFormEmailInboxPanel = () =>
   import('./components/FormEmailInboxPanel').then((m) => ({ default: m.FormEmailInboxPanel }));
 const loadBrevoEmailBroadcastHub = () =>
@@ -413,7 +412,6 @@ const SettingsView = lazyWithRetry(loadSettingsView);
 const ExportSheet = lazyWithRetry(loadExportSheet);
 const FileDataImporterModal = lazyWithRetry(loadFileDataImporterModal);
 const PublicQueryPortal = lazyWithRetry(loadPublicQueryPortal);
-const StudentSelfServicePortal = lazyWithRetry(loadStudentSelfServicePortal);
 const FormEmailInboxPanel = lazyWithRetry(loadFormEmailInboxPanel);
 const BrevoEmailBroadcastHub = lazyWithRetry(loadBrevoEmailBroadcastHub);
 
@@ -3860,6 +3858,16 @@ export default function App() {
   }, [booting, studentPortalOpen, activeTab, universityRegistry.departments.length, refreshCrossWorkspaceSnapshots]);
 
   const handleOpenStudentPortal = useCallback(() => {
+    try {
+      document.documentElement.classList.remove('login-viewport-lock');
+      document.body.classList.remove('login-viewport-lock');
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    } catch {
+      // Ignore non-browser scroll errors
+    }
+    setLoginOverlaySection(null);
     void refreshCrossWorkspaceSnapshots();
     setStudentPortalOpen(true);
   }, [refreshCrossWorkspaceSnapshots]);
@@ -7214,20 +7222,18 @@ export default function App() {
     };
     return (
       <BrandingProvider settings={portalBrandSettings} onUpdateSettings={() => {}}>
-        <Suspense fallback={<SystemLoadingScreen mode="query" settings={portalBrandSettings} />}>
-          <StudentSelfServicePortal
-            universityName={portalUniName}
-            universityLogoUrl={portalUniLogo}
-            appShortName={portalShortName}
-            sources={studentPortalSources}
-            isLoadingSources={loadingCrossWorkspaces}
-            firebaseAuthReady={firebaseAuthReady}
-            firebaseUserId={firebaseUser?.uid || null}
-            initialQuery={studentPortalInitialQuery}
-            onExitToLogin={handleCloseStudentPortal}
-            onToast={showToast}
-          />
-        </Suspense>
+        <StudentSelfServicePortal
+          universityName={portalUniName}
+          universityLogoUrl={portalUniLogo}
+          appShortName={portalShortName}
+          sources={studentPortalSources}
+          isLoadingSources={loadingCrossWorkspaces}
+          firebaseAuthReady={firebaseAuthReady}
+          firebaseUserId={firebaseUser?.uid || null}
+          initialQuery={studentPortalInitialQuery}
+          onExitToLogin={handleCloseStudentPortal}
+          onToast={showToast}
+        />
       </BrandingProvider>
     );
   }

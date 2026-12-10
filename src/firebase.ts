@@ -13,6 +13,7 @@ import {
   disableNetwork,
   enableNetwork,
   getFirestore,
+  setLogLevel as setFirestoreLogLevel,
   type Firestore,
 } from 'firebase/firestore';
 import {
@@ -69,8 +70,9 @@ if (typeof window !== 'undefined') {
     syncFirestoreNetworkForQuota(state.paused);
   });
 
-  // Intercept internal Firestore SDK write/watch stream quota backoff errors immediately
-  // so the SDK stops retrying and logging repeated resource-exhausted errors
+  // Silence default @firebase/firestore console output and route all Firestore logs through onLog
+  // so resource-exhausted / backoff storms immediately pause Firestore networking without console errors
+  setFirestoreLogLevel('silent');
   onLog(
     (log) => {
       const text = `${log.message || ''} ${(log.args || []).map((a) => String(a ?? '')).join(' ')}`;
@@ -89,10 +91,12 @@ if (typeof window !== 'undefined') {
         }
         return;
       }
-      if (log.level === 'error') {
-        console.error(`[${log.type}] ${log.message}`, ...log.args);
-      } else if (log.level === 'warn') {
-        console.warn(`[${log.type}] ${log.message}`, ...log.args);
+      if (log.type === '@firebase/firestore') {
+        if (log.level === 'error') {
+          console.error(`[${log.type}] ${log.message}`, ...log.args);
+        } else if (log.level === 'warn') {
+          console.warn(`[${log.type}] ${log.message}`, ...log.args);
+        }
       }
     },
     { level: 'warn' }
@@ -186,8 +190,10 @@ export function handleFirestoreError(
   };
   if (isFirestoreQuotaError(error)) {
     tripFirestoreQuotaGuard(error);
+    console.warn('Firestore quota pause activated:', errInfo.path || errInfo.operationType);
+  } else {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
   }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 

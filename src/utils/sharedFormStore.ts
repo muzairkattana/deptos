@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { DeptForm, FormRecord, LiveQuotaUsageSnapshot } from '../types.ts';
 import { getRecordVerificationCode, validateRecordInput } from './deptLogic.ts';
+import { injectAutoSubmissionTimestamps } from './importTimestampParser.ts';
 import { checkDuplicateSubmission, evaluateFormAvailability } from './formLifecycle.ts';
 import { computeQuotaCounts, evaluateQuotaForSubmission } from './formQuotas.ts';
 import {
@@ -323,13 +324,14 @@ export class SharedFormStore {
       entry.branding.refPrefix
     );
 
+    const stamped = injectAutoSubmissionTimestamps(entry.form, data);
     const record: FormRecord = {
       id: newId,
       formId: entry.form.id,
-      submittedAt: new Date().toISOString(),
+      submittedAt: stamped.submittedAt,
       status: 'Pending',
       syncState: 'Synced',
-      data,
+      data: stamped.data,
       attachments: attachments.length > 0 ? attachments : undefined,
       verificationCode,
       certificateStatus: entry.form.certificateConfig?.enabled ? 'Pending' : 'Not Enabled',

@@ -686,3 +686,86 @@ export function extractRowTimestampIso(
 
   return null;
 }
+
+const AUTO_SUBMISSION_TIMESTAMP_RE =
+  /^(?:form\s+|auto\s+|submission\s+|response\s+|entry\s+)?(?:time\s*stamp|submitted[\s_]*at|submission\s*(?:time|date\s*(?:&|and)\s*time)|created[\s_]*at|recorded[\s_]*at|registered[\s_]*at|responded[\s_]*at|response\s*time)$/i;
+
+/**
+ * Returns true when a column header or field label represents an automatic
+ * Google-Forms-style submission timestamp that the system records on submit
+ * (and form fillers should NEVER enter manually).
+ * Preserves user-entered date/time fields such as "Date of Birth", "Event Date",
+ * "Preferred Date & Time", or "Start Time".
+ */
+export function isAutoSubmissionTimestampHeader(header?: string): boolean {
+  const cleaned = String(header || '')
+    .replace(/[*:\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return false;
+  return AUTO_SUBMISSION_TIMESTAMP_RE.test(cleaned);
+}
+
+export function isAutoSubmissionTimestampField(field: {
+  id?: string;
+  label?: string;
+}): boolean {
+  return (
+    isAutoSubmissionTimestampHeader(field.label) ||
+    isAutoSubmissionTimestampHeader(field.id)
+  );
+}
+
+/**
+ * Returns only the form fields that a participant / form filler should see and fill in.
+ * Automatically hides system-recorded submission timestamp fields (e.g. "Timestamp", "Submitted At").
+ */
+export function getResponderVisibleFields<T extends { id?: string; label?: string }>(
+  fields: T[]
+): T[] {
+  return fields.filter((f) => !isAutoSubmissionTimestampField(f));
+}
+
+/**
+ * Formats a Date into a clean human-readable submission timestamp (e.g. "09 Dec 2026, 8:25:14 PM").
+ */
+export function formatAutoSubmissionTimestamp(date: Date = new Date()): string {
+  return formatDateTimeParts({
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    hours: date.getHours(),
+    minutes: date.getMinutes(),
+    seconds: date.getSeconds(),
+    hasTime: true,
+  }).display;
+}
+
+/**
+ * Automatically stamps the current submission timestamp onto `submittedAt` and onto any
+ * hidden auto-timestamp field present on the form (e.g. legacy imported Google Sheet forms),
+ * ignoring any user-supplied value unless `preserveExisting` is true (admin edit).
+ */
+export function injectAutoSubmissionTimestamps(
+  form: { fields: Array<{ id: string; label?: string }> } | null | undefined,
+  data: Record<string, string>,
+  options?: { now?: Date; preserveExisting?: boolean }
+): { data: Record<string, string>; submittedAt: string; formattedTimestamp: string } {
+  const now = options?.now ?? new Date();
+  const submittedAt = now.toISOString();
+  const formattedTimestamp = formatAutoSubmissionTimestamp(now);
+  const nextData: Record<string, string> = { ...data };
+
+  if (form?.fields) {
+    for (const field of form.fields) {
+      if (!isAutoSubmissionTimestampField(field)) continue;
+      if (options?.preserveExisting && (nextData[field.id] || '').trim()) {
+        continue;
+      }
+      nextData[field.id] = formattedTimestamp;
+    }
+  }
+
+  return { data: nextData, submittedAt, formattedTimestamp };
+}
+

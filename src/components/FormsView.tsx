@@ -45,6 +45,10 @@ import {
   validateRecordInput,
 } from '../utils/deptLogic';
 import {
+  getResponderVisibleFields,
+  injectAutoSubmissionTimestamps,
+} from '../utils/importTimestampParser';
+import {
   buildInternalShortFormUrl,
   readCachedShortLink,
   shortenFormShareUrl,
@@ -459,9 +463,10 @@ export const FormsView: React.FC<FormsViewProps> = ({
       return;
     }
     const attachedList = Object.values(previewAttachments);
+    const stampedPreviewData = injectAutoSubmissionTimestamps(activeForm, previewValues).data;
     const created = onSubmitRecord(
       activeForm.id,
-      previewValues,
+      stampedPreviewData,
       attachedList.length > 0 ? attachedList : undefined
     );
     if (created && created.id) {
@@ -952,7 +957,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {activeForm.fields.map((field) => {
+                  {getResponderVisibleFields(activeForm.fields).map((field) => {
                     const val = previewValues[field.id] ?? '';
                     const error = previewErrors[field.id];
                     const inputId = `preview-field-${field.id}`;

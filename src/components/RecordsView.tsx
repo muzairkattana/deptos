@@ -53,6 +53,11 @@ import {
   isEmailValue,
   validateRecordInput,
 } from '../utils/deptLogic';
+import {
+  getResponderVisibleFields,
+  injectAutoSubmissionTimestamps,
+  isAutoSubmissionTimestampField,
+} from '../utils/importTimestampParser';
 import { dispatchParticipantCertificate } from '../services/certificateDispatch';
 import {
   createDefaultCertificateConfig,
@@ -921,10 +926,14 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       return;
     }
 
+    const stampedData = injectAutoSubmissionTimestamps(activeForm, draftData, {
+      preserveExisting: Boolean(editingRecord),
+    }).data;
+
     if (editingRecord) {
       onUpdateRecord({
         ...editingRecord,
-        data: draftData,
+        data: stampedData,
         status: draftStatus,
         notes: draftNotes,
         attachments: draftAttachments,
@@ -932,7 +941,7 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       });
       onToast('Record updated live.', 'success');
     } else {
-      onAddRecord(activeForm.id, draftData, draftStatus, draftNotes, draftAttachments);
+      onAddRecord(activeForm.id, stampedData, draftStatus, draftNotes, draftAttachments);
       onToast('New record saved live.', 'success');
     }
     setDrawerOpen(false);
@@ -3200,8 +3209,24 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveRecord} className="overflow-y-auto p-6 space-y-4">
-              {activeForm.fields.map((field) => {
+              {(editingRecord ? activeForm.fields : getResponderVisibleFields(activeForm.fields)).map((field) => {
                 const inputId = `drawer-field-${field.id}`;
+                if (editingRecord && isAutoSubmissionTimestampField(field)) {
+                  return (
+                    <div key={field.id}>
+                      <label htmlFor={inputId} className="block text-xs font-semibold text-slate-700 mb-1">
+                        {field.label} (Auto-recorded)
+                      </label>
+                      <input
+                        id={inputId}
+                        type="text"
+                        readOnly
+                        value={draftData[field.id] || new Date(editingRecord.submittedAt).toLocaleString()}
+                        className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500 cursor-not-allowed"
+                      />
+                    </div>
+                  );
+                }
                 return (
                   <div key={field.id}>
                     <label htmlFor={inputId} className="block text-xs font-semibold text-slate-700 mb-1">

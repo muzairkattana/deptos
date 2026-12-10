@@ -10,6 +10,7 @@ import type {
   TabId,
 } from '../types';
 import { validateFieldValue } from './formFieldValidation';
+import { isAutoSubmissionTimestampField } from './importTimestampParser';
 
 export interface DuplicateGroup {
   key: string;
@@ -91,6 +92,7 @@ export function validateRecordInput(
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const field of form.fields) {
+    if (isAutoSubmissionTimestampField(field)) continue;
     const fieldError = validateFieldValue(field, data[field.id]);
     if (fieldError) {
       errors[field.id] = fieldError;

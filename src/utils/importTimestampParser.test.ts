@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { DeptForm } from '../types.ts';
+import { validateRecordInput } from './deptLogic.ts';
 import {
   detectColumnDayFirst,
   excelSerialToDateParts,
   extractRowTimestampIso,
   formatCellValueForDisplay,
+  getResponderVisibleFields,
+  injectAutoSubmissionTimestamps,
+  isAutoSubmissionTimestampHeader,
   parseImportedDateTimeValue,
 } from './importTimestampParser.ts';
 
@@ -92,3 +97,53 @@ test('extractRowTimestampIso auto-detects timestamp column or Date + Time column
   assert.equal(d2.getHours(), 9);
   assert.equal(d2.getMinutes(), 15);
 });
+
+test('auto-submission timestamp fields are hidden from form fillers, skipped in validation, and auto-stamped on submit', () => {
+  assert.equal(isAutoSubmissionTimestampHeader('Timestamp'), true);
+  assert.equal(isAutoSubmissionTimestampHeader('Timestamp *'), true);
+  assert.equal(isAutoSubmissionTimestampHeader('Time Stamp'), true);
+  assert.equal(isAutoSubmissionTimestampHeader('Submitted At'), true);
+  assert.equal(isAutoSubmissionTimestampHeader('Submission Time'), true);
+
+  // User-entered date/time fields must remain visible
+  assert.equal(isAutoSubmissionTimestampHeader('Date of Birth'), false);
+  assert.equal(isAutoSubmissionTimestampHeader('Event Date'), false);
+  assert.equal(isAutoSubmissionTimestampHeader('Preferred Interview Date & Time'), false);
+  assert.equal(isAutoSubmissionTimestampHeader('Start Time'), false);
+
+  const importedForm: DeptForm = {
+    id: 'form-imported-ts',
+    title: 'Imported Registration',
+    description: '',
+    category: 'Event',
+    status: 'Active',
+    deadline: '',
+    venue: 'Auditorium',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    announcements: { formal: '', friendly: '', urgent: '' },
+    fields: [
+      { id: 'f_ts', label: 'Timestamp', type: 'number', required: true },
+      { id: 'f_name', label: 'Full Name', type: 'text', required: true },
+      { id: 'f_dob', label: 'Date of Birth', type: 'date', required: false },
+    ],
+  };
+
+  // Hidden from responder view
+  const visible = getResponderVisibleFields(importedForm.fields);
+  assert.deepEqual(
+    visible.map((f) => f.id),
+    ['f_name', 'f_dob']
+  );
+
+  // Validation must NOT demand Timestamp from responder
+  const errs = validateRecordInput(importedForm, { f_name: 'Uzair Khan' });
+  assert.deepEqual(errs, {});
+
+  // Auto-stamps exact submission timestamp on submit
+  const fixedNow = new Date(2026, 11, 9, 20, 25, 14);
+  const stamped = injectAutoSubmissionTimestamps(importedForm, { f_name: 'Uzair Khan' }, { now: fixedNow });
+  assert.equal(stamped.submittedAt, fixedNow.toISOString());
+  assert.equal(stamped.data.f_ts, '09 Dec 2026, 8:25:14 PM');
+  assert.equal(stamped.data.f_name, 'Uzair Khan');
+});
+

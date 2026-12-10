@@ -13,6 +13,7 @@ import {
 import {
   detectColumnDayFirst,
   extractRowTimestampIso,
+  isAutoSubmissionTimestampHeader,
   isDateOnlyColumnHeader,
   isTimeOnlyColumnHeader,
   isTimestampColumnHeader,
@@ -780,11 +781,19 @@ export function buildFormAndRecordsFromExtractedTable(
   const formId = `form-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
   const usedIds = new Set<string>();
 
-  const fields: FormField[] = dataset.columns.map((col, idx) => ({
-    id: makeFieldId(col.label, idx, usedIds),
-    label: col.label.trim() || `Column ${idx + 1}`,
+  const nonTimestampIndices = dataset.columns
+    .map((col, idx) => ({ col, idx }))
+    .filter(({ col }) => !isAutoSubmissionTimestampHeader(col.label));
+  const fieldColumnEntries =
+    nonTimestampIndices.length > 0
+      ? nonTimestampIndices
+      : dataset.columns.map((col, idx) => ({ col, idx }));
+
+  const fields: FormField[] = fieldColumnEntries.map(({ col }, fieldIdx) => ({
+    id: makeFieldId(col.label, fieldIdx, usedIds),
+    label: col.label.trim() || `Column ${fieldIdx + 1}`,
     type: VALID_FIELD_TYPES.includes(col.type) ? col.type : 'text',
-    required: idx === 0,
+    required: fieldIdx === 0,
     placeholder: '',
   }));
 
@@ -814,11 +823,12 @@ export function buildFormAndRecordsFromExtractedTable(
   const records: FormRecord[] = dataset.rows.map((row, rIdx) => {
     const recId = `rec-${baseTs}-${rIdx}-${Math.random().toString(36).slice(2, 5)}`;
     const data: Record<string, string> = {};
-    fields.forEach((f, cIdx) => {
-      const rawCell = (row[cIdx] ?? '').trim();
+    fields.forEach((f, fieldIdx) => {
+      const sourceColIdx = fieldColumnEntries[fieldIdx].idx;
+      const rawCell = (row[sourceColIdx] ?? '').trim();
       const parsed = parseImportedDateTimeValue(rawCell, {
         headerHint: f.label,
-        preferredDayFirst: colDayFirst[cIdx],
+        preferredDayFirst: colDayFirst[sourceColIdx],
       });
       data[f.id] = parsed.detected ? parsed.display : rawCell;
     });

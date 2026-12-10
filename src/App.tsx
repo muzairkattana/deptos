@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import type {
   AppStateBackup,
+  AutomationLogEntry,
   CertificateRetryJob,
   DepartmentPortalAccount,
   DepartmentPortalSession,
@@ -42,6 +43,7 @@ import type {
   DeptForm,
   DeptNote,
   DeptSettings,
+  EventAutomationConfig,
   ExternalAttendanceFilter,
   ExternalRecordFilter,
   FormRecord,
@@ -247,6 +249,10 @@ import {
   downloadEntryVerificationPng,
 } from './services/exports';
 import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
+import {
+  getResponderVisibleFields,
+  injectAutoSubmissionTimestamps,
+} from './utils/importTimestampParser';
 import { HomeView } from './components/HomeView';
 import type { FormsLaunchTab } from './components/FormsView';
 import type { ToolSubTab } from './components/ToolsView';
@@ -276,7 +282,29 @@ import {
   subscribeToFormEmails,
   updateFormEmailThreadInCloud,
 } from './services/formEmailSync';
-import { fetchBrevoStatus, type BrevoStatusResponse } from './services/brevoClient';
+import {
+  fetchBrevoStatus,
+  sendBrevoSingleEmail,
+  type BrevoStatusResponse,
+} from './services/brevoClient';
+import {
+  appendAutomationLog,
+  buildAutomationDedupeKey,
+  buildEventReminderEmailPayload,
+  buildRegistrationPassEmailPayload,
+  evaluateFormScheduleTransitions,
+  findAutoDispatchCertificateTargets,
+  findDueEventReminderTargets,
+  loadAutomationLogs,
+  loadSentPassLedger,
+  loadSentReminderLedger,
+  markPassSentInLedger,
+  markReminderSentInLedger,
+  normalizeAutomationConfig,
+  saveAutomationLogs,
+  shouldAutoVerifyOnAttendanceTransition,
+  shouldAutoVerifyPublicSubmission,
+} from './utils/eventAutomationEngine';
 import { DEFAULT_UNIVERSITY_SENDER_EMAIL } from './utils/mailTransportConfig';
 import type { FormEmailThread } from './utils/formEmailInbox';
 import {
@@ -492,7 +520,15 @@ export default function App() {
   }, []);
   const [formsLaunchTab, setFormsLaunchTab] = useState<FormsLaunchTab>('preview');
   const [formsLaunchTrigger, setFormsLaunchTrigger] = useState<number>(0);
-  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('qr-scanner');
+  const [toolsSubTab, setToolsSubTab] = useState<ToolSubTab>('automation');
+  const [automationLogs, setAutomationLogs] = useState<AutomationLogEntry[]>(() =>
+    loadAutomationLogs(PRIMARY_WORKSPACE_ID)
+  );
+  const automationLogsRef = useRef<AutomationLogEntry[]>(automationLogs);
+  automationLogsRef.current = automationLogs;
+  const [isRunningAutomationSweep, setIsRunningAutomationSweep] = useState<boolean>(false);
+  const automationSweepingRef = useRef<boolean>(false);
+  const attemptedAutoCertsRef = useRef<Set<string>>(new Set());
   const [queriesSubTab, setQueriesSubTab] = useState<'inbox' | 'broadcast'>('inbox');
   const [bulkEmailScope, setBulkEmailScope] = useState<BulkEmailInitialScope | null>(null);
   const [externalRecordFilter, setExternalRecordFilter] = useState<ExternalRecordFilter | null>(null);
@@ -5270,14 +5306,15 @@ export default function App() {
     attachments?: RecordAttachment[]
   ) => {
     const targetForm = forms.find((f) => f.id === formId);
+    const stamped = injectAutoSubmissionTimestamps(targetForm, data);
     const newId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const newRec: FormRecord = {
       id: newId,
       formId,
-      submittedAt: new Date().toISOString(),
+      submittedAt: stamped.submittedAt,
       status,
       syncState: 'Synced',
-      data,
+      data: stamped.data,
       notes: notesText,
       attachments: attachments && attachments.length > 0 ? attachments : undefined,
       verificationCode: getRecordVerificationCode({ id: newId, formId }, settings.refPrefix),
@@ -5549,12 +5586,334 @@ export default function App() {
     verifyParams,
   ]);
 
+  // Reload workspace-scoped automation logs whenever active workspace changes
+  useEffect(() => {
+    const wsId = session?.workspaceId || activeWorkspaceIdRef.current || PRIMARY_WORKSPACE_ID;
+    setAutomationLogs(loadAutomationLogs(wsId));
+    attemptedAutoCertsRef.current.clear();
+  }, [session?.workspaceId]);
+
+  const recordAutomationEvent = useCallback(
+    (
+      entry: Omit<AutomationLogEntry, 'id' | 'timestamp'>,
+      workspaceOverride?: string
+    ) => {
+      const wsId =
+        workspaceOverride ||
+        activeWorkspaceIdRef.current ||
+        session?.workspaceId ||
+        PRIMARY_WORKSPACE_ID;
+      setAutomationLogs((prev) => appendAutomationLog(wsId, prev, entry));
+    },
+    [session?.workspaceId]
+  );
+
+  const handleUpdateAutomationConfig = useCallback(
+    (patch: Partial<EventAutomationConfig>) => {
+      const current = normalizeAutomationConfig(settingsRef.current.automation);
+      const next = normalizeAutomationConfig({ ...current, ...patch });
+      handleUpdateSettings({ automation: next });
+    },
+    [handleUpdateSettings]
+  );
+
+  const handleClearAutomationLogs = useCallback(() => {
+    const wsId = activeWorkspaceIdRef.current || session?.workspaceId || PRIMARY_WORKSPACE_ID;
+    saveAutomationLogs(wsId, []);
+    setAutomationLogs([]);
+    showToast('Cleared automation activity log.', 'info');
+  }, [session?.workspaceId, showToast]);
+
+  const runAutomationSweep = useCallback(
+    async (trigger: 'auto' | 'manual') => {
+      if (automationSweepingRef.current) return;
+      const wsId = activeWorkspaceIdRef.current || session?.workspaceId || PRIMARY_WORKSPACE_ID;
+      const cfg = normalizeAutomationConfig(settingsRef.current.automation);
+      if (!cfg.enabled) {
+        if (trigger === 'manual') {
+          showToast('Master Autopilot is paused. Enable it to run automated workflows.', 'info');
+        }
+        return;
+      }
+
+      automationSweepingRef.current = true;
+      if (trigger === 'manual') setIsRunningAutomationSweep(true);
+
+      let formsOpened = 0;
+      let formsClosed = 0;
+      let remindersSent = 0;
+      let remindersFailed = 0;
+      let certificatesSent = 0;
+      let certificatesFailed = 0;
+
+      try {
+        const currentForms = formsRef.current;
+        const currentRecords = recordsRef.current;
+        const nowMs = Date.now();
+
+        // 1. Scheduled Form Lifecycle Transitions (Auto-Open & Auto-Close)
+        const transitions = evaluateFormScheduleTransitions(
+          currentForms,
+          currentRecords,
+          cfg,
+          nowMs
+        );
+        for (const tr of transitions) {
+          const updatedForm: DeptForm = {
+            ...tr.form,
+            status: tr.nextStatus,
+            ...(tr.closedMessage ? { closedMessage: tr.closedMessage } : {}),
+          };
+          handleUpdateForm(updatedForm);
+          if (tr.nextStatus === 'Active') {
+            formsOpened += 1;
+            recordAutomationEvent({
+              ruleId: 'autoOpenScheduledForms',
+              ruleLabel: 'Auto-Open Scheduled Form',
+              trigger,
+              formId: tr.form.id,
+              formTitle: tr.form.title,
+              affectedCount: 1,
+              status: 'success',
+              summary: `Activated "${tr.form.title}" automatically (${tr.reasonLabel}).`,
+            });
+          } else {
+            formsClosed += 1;
+            recordAutomationEvent({
+              ruleId: 'autoCloseExpiredOrFullForms',
+              ruleLabel: 'Auto-Close Expired / Full Form',
+              trigger,
+              formId: tr.form.id,
+              formTitle: tr.form.title,
+              affectedCount: 1,
+              status: 'success',
+              summary: `Closed "${tr.form.title}" automatically (${tr.reasonLabel}).`,
+            });
+          }
+        }
+
+        // 2. Automated Upcoming Event Reminders (deduplicated per form+record, paced)
+        if (
+          cfg.autoSendEventReminders &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const ledger = loadSentReminderLedger(wsId);
+          const reminderTargets = findDueEventReminderTargets(
+            formsRef.current,
+            recordsRef.current,
+            cfg,
+            ledger,
+            nowMs
+          );
+          if (reminderTargets.length > 0) {
+            const origin = typeof window !== 'undefined' ? window.location.origin : 'https://deptos.app';
+            const senderName =
+              settingsRef.current.departmentName ||
+              settingsRef.current.universityName ||
+              'UETMEvents Portal';
+            const replyTo = DEFAULT_UNIVERSITY_SENDER_EMAIL;
+
+            for (const target of reminderTargets) {
+              const payload = buildEventReminderEmailPayload({
+                target,
+                settings: settingsRef.current,
+                workspaceId: wsId,
+                origin,
+                replyToEmail: replyTo,
+              });
+              const res = await sendBrevoSingleEmail({
+                to: { email: payload.recipientEmail, name: payload.participantName },
+                sender: { name: senderName, email: replyTo },
+                replyTo: { name: senderName, email: replyTo },
+                subject: payload.subject,
+                htmlContent: payload.htmlContent,
+                textContent: payload.textContent,
+                tags: ['autopilot-reminder', target.form.id],
+                formReferenceId: target.form.id,
+                maxRetries: 1,
+              });
+              if (res.ok) {
+                remindersSent += 1;
+                markReminderSentInLedger(wsId, target.dedupeKey);
+              } else {
+                remindersFailed += 1;
+                if (res.errorCode === 'smtp_unactivated' || res.errorCode === 'auth_invalid') {
+                  break;
+                }
+              }
+            }
+
+            if (remindersSent > 0 || remindersFailed > 0) {
+              recordAutomationEvent({
+                ruleId: 'autoSendEventReminders',
+                ruleLabel: 'Automated Event Reminders',
+                trigger,
+                affectedCount: remindersSent,
+                status:
+                  remindersFailed === 0
+                    ? 'success'
+                    : remindersSent > 0
+                      ? 'partial'
+                      : 'error',
+                summary:
+                  remindersFailed === 0
+                    ? `Emailed ${remindersSent} upcoming event reminder${remindersSent === 1 ? '' : 's'} within the ${cfg.reminderLeadHours}h window.`
+                    : `Sent ${remindersSent} reminder${remindersSent === 1 ? '' : 's'}, ${remindersFailed} failed to deliver.`,
+              });
+            }
+          }
+        }
+
+        // 3. Auto-Dispatch Eligible Certificates (paced batch up to 5 per sweep)
+        if (
+          cfg.autoDispatchEligibleCertificates &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const certTargets = findAutoDispatchCertificateTargets(
+            formsRef.current,
+            recordsRef.current,
+            cfg,
+            attemptedAutoCertsRef.current
+          );
+          for (const target of certTargets) {
+            const key = buildAutomationDedupeKey(target.form.id, target.record.id);
+            attemptedAutoCertsRef.current.add(key);
+            const res = await dispatchCertificateAutomated(
+              target.form,
+              target.record,
+              target.triggerSource,
+              { silentToast: true }
+            );
+            if (res === 'sent') {
+              certificatesSent += 1;
+            } else if (res !== 'skipped') {
+              certificatesFailed += 1;
+            }
+          }
+          if (certificatesSent > 0 || certificatesFailed > 0) {
+            recordAutomationEvent({
+              ruleId: 'autoDispatchEligibleCertificates',
+              ruleLabel: 'Auto-Dispatch Eligible Certificates',
+              trigger,
+              affectedCount: certificatesSent,
+              status:
+                certificatesFailed === 0
+                  ? 'success'
+                  : certificatesSent > 0
+                    ? 'partial'
+                    : 'error',
+              summary:
+                certificatesFailed === 0
+                  ? `Automatically emailed ${certificatesSent} eligible certificate${certificatesSent === 1 ? '' : 's'}.`
+                  : `Emailed ${certificatesSent} certificate${certificatesSent === 1 ? '' : 's'}, ${certificatesFailed} queued/failed.`,
+            });
+          }
+        }
+
+        const totalActions =
+          formsOpened + formsClosed + remindersSent + certificatesSent;
+        const executedAt = new Date().toISOString();
+        handleUpdateSettings({
+          automation: normalizeAutomationConfig({
+            ...settingsRef.current.automation,
+            lastSweepAt: executedAt,
+          }),
+        });
+
+        if (trigger === 'manual') {
+          if (totalActions === 0 && remindersFailed === 0 && certificatesFailed === 0) {
+            recordAutomationEvent({
+              ruleId: 'sweep',
+              ruleLabel: 'Automation Sweep',
+              trigger: 'manual',
+              affectedCount: 0,
+              status: 'skipped',
+              summary: 'All forms, reminders, and certificates are already up to date.',
+            });
+            showToast('Autopilot sweep complete — everything is already up to date.', 'info');
+          } else {
+            const parts: string[] = [];
+            if (formsOpened > 0) parts.push(`${formsOpened} form${formsOpened === 1 ? '' : 's'} opened`);
+            if (formsClosed > 0) parts.push(`${formsClosed} form${formsClosed === 1 ? '' : 's'} closed`);
+            if (remindersSent > 0) parts.push(`${remindersSent} reminder${remindersSent === 1 ? '' : 's'} sent`);
+            if (certificatesSent > 0) parts.push(`${certificatesSent} certificate${certificatesSent === 1 ? '' : 's'} emailed`);
+            showToast(
+              parts.length > 0
+                ? `Autopilot completed: ${parts.join(', ')}.`
+                : 'Autopilot sweep finished with delivery warnings — check Activity Log.',
+              parts.length > 0 ? 'success' : 'warning'
+            );
+          }
+        }
+      } finally {
+        automationSweepingRef.current = false;
+        if (trigger === 'manual') setIsRunningAutomationSweep(false);
+      }
+    },
+    [
+      dispatchCertificateAutomated,
+      handleUpdateSettings,
+      recordAutomationEvent,
+      session?.workspaceId,
+      showToast,
+    ]
+  );
+
+  // Background Event Autopilot Worker (lightweight 60s sweep when admin session is open and tab is visible)
+  useEffect(() => {
+    if (!session || staffSession || publicParams || verifyParams || queryParams || studentPortalOpen) {
+      return;
+    }
+    const kickoffTimer = window.setTimeout(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void runAutomationSweep('auto');
+    }, 6_000);
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void runAutomationSweep('auto');
+    }, 60_000);
+    return () => {
+      window.clearTimeout(kickoffTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [
+    publicParams,
+    queryParams,
+    runAutomationSweep,
+    session,
+    staffSession,
+    studentPortalOpen,
+    verifyParams,
+  ]);
+
   const handleUpdateRecord = (updated: FormRecord) => {
     const prevRec = recordsRef.current.find((r) => r.id === updated.id);
     lastLocalRecordEditRef.current.set(updated.id, Date.now());
-    const syncedRec: FormRecord = { ...updated, syncState: 'Synced' };
+    const autoVerifyAttendance = shouldAutoVerifyOnAttendanceTransition(
+      prevRec,
+      updated,
+      settingsRef.current.automation
+    );
+    const syncedRec: FormRecord = {
+      ...updated,
+      status: autoVerifyAttendance ? 'Verified' : updated.status,
+      syncState: 'Synced',
+    };
     setRecords((prev) => prev.map((r) => (r.id === syncedRec.id ? syncedRec : r)));
     const targetForm = formsRef.current.find((f) => f.id === syncedRec.formId);
+    if (autoVerifyAttendance) {
+      const pName = extractParticipantName(syncedRec, targetForm) || 'Participant';
+      recordAutomationEvent({
+        ruleId: 'autoVerifyOnAttendance',
+        ruleLabel: 'Auto-Verify on Check-In',
+        trigger: 'attendance',
+        formId: targetForm?.id,
+        formTitle: targetForm?.title,
+        affectedCount: 1,
+        status: 'success',
+        summary: `Promoted ${pName} from Pending to Verified upon Present attendance check-in.`,
+      });
+    }
     if (isFirestoreConfigured && firebaseUser) {
       saveAdminSubmissionToFirestore(syncedRec, firebaseUser.uid, {
         formTitle: targetForm?.title,
@@ -5585,9 +5944,30 @@ export default function App() {
     const prevById = new Map(recordsRef.current.map((r) => [r.id, r]));
     const nowTs = Date.now();
     const updatedMap = new Map<string, FormRecord>();
+    let bulkAutoVerifiedCount = 0;
     for (const item of updatedList) {
       lastLocalRecordEditRef.current.set(item.id, nowTs);
-      updatedMap.set(item.id, { ...item, syncState: 'Synced' });
+      const autoPromoted = shouldAutoVerifyOnAttendanceTransition(
+        prevById.get(item.id),
+        item,
+        settingsRef.current.automation
+      );
+      if (autoPromoted) bulkAutoVerifiedCount += 1;
+      updatedMap.set(item.id, {
+        ...item,
+        status: autoPromoted ? 'Verified' : item.status,
+        syncState: 'Synced',
+      });
+    }
+    if (bulkAutoVerifiedCount > 0) {
+      recordAutomationEvent({
+        ruleId: 'autoVerifyOnAttendance',
+        ruleLabel: 'Auto-Verify on Check-In',
+        trigger: 'attendance',
+        affectedCount: bulkAutoVerifiedCount,
+        status: 'success',
+        summary: `Automatically promoted ${bulkAutoVerifiedCount} checked-in participant${bulkAutoVerifiedCount === 1 ? '' : 's'} from Pending to Verified.`,
+      });
     }
     setRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
     if (isFirestoreConfigured && firebaseUser) {
@@ -6301,6 +6681,14 @@ export default function App() {
         keywords: ['email', 'broadcast', 'send email', 'mail', 'newsletter', 'announcement', 'bulk email'],
       },
       {
+        id: 'feature-automation',
+        title: 'Hands-Free Event Automation (Autopilot)',
+        subtitle: 'Auto-close expired or full forms, auto-email registration passes, auto-verify check-ins, and send reminders',
+        category: 'Tool',
+        locationLabel: 'Tools → Automation',
+        keywords: ['automation', 'autopilot', 'auto', 'schedule', 'auto close', 'auto verify', 'reminder', 'workflow'],
+      },
+      {
         id: 'feature-qr-scanner',
         title: 'QR Verification Scanner',
         subtitle: 'Scan participant QR entry passes with live camera for instant verification',
@@ -6462,6 +6850,10 @@ export default function App() {
         case 'feature-email-broadcast':
           setQueriesSubTab('broadcast');
           navigateTab('queries');
+          break;
+        case 'feature-automation':
+          setToolsSubTab('automation');
+          navigateTab('tools');
           break;
         case 'feature-qr-scanner':
           setToolsSubTab('qr-scanner');
@@ -7109,13 +7501,18 @@ export default function App() {
           ...Object.values(publicFieldAttachments),
           ...publicAttachments,
         ];
+        // Automatically record submission timestamp (Google Forms style) so responders never enter it
+        const stampedPublicData = injectAutoSubmissionTimestamps(
+          latestFormForCheck,
+          publicValues
+        ).data;
 
         // Submit directly LIVE to Firebase Firestore when this form is hosted in Firestore
         if (isFirestoreConfigured && publicResolved?.fromFirestore !== false) {
           try {
             createdRecord = await submitPublicFormToFirestore({
               form: latestFormForCheck,
-              data: publicValues,
+              data: stampedPublicData,
               attachments: combinedAttachments.length > 0 ? combinedAttachments : undefined,
               refPrefix: publicSettings.refPrefix,
               branding: extractPublicBranding(publicSettings),
@@ -7140,7 +7537,7 @@ export default function App() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   orgId: publicWs.workspaceId,
-                  data: publicValues,
+                  data: stampedPublicData,
                   attachments: combinedAttachments.length > 0 ? combinedAttachments : undefined,
                   accessPin: publicSeminarPin,
                 }),
@@ -7187,7 +7584,7 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               orgId: publicWs.workspaceId,
-              data: publicValues,
+              data: stampedPublicData,
               accessPin: publicSeminarPin,
             }),
           }).catch(() => {});
@@ -7199,6 +7596,40 @@ export default function App() {
             { id: createdRecord.id, formId: latestFormForCheck.id },
             publicSettings.refPrefix
           );
+
+        // === UNATTENDED PUBLIC REGISTRATION AUTOMATION (AUTOPILOT) ===
+        const publicAutomationCfg = normalizeAutomationConfig(publicSettings.automation);
+        const autoVerifyDecision = shouldAutoVerifyPublicSubmission(
+          latestFormForCheck,
+          publicValues,
+          publicAutomationCfg
+        );
+        if (autoVerifyDecision.shouldVerify && createdRecord.status !== 'Verified') {
+          createdRecord = {
+            ...createdRecord,
+            status: 'Verified',
+          };
+          if (isFirestoreConfigured && firebaseUser) {
+            saveAdminSubmissionToFirestore(createdRecord, firebaseUser.uid, {
+              formTitle: latestFormForCheck.title,
+              departmentName: publicSettings.departmentName,
+              universityName: publicSettings.universityName,
+            }).catch(() => {});
+          }
+          recordAutomationEvent(
+            {
+              ruleId: 'autoVerifyCleanRegistrations',
+              ruleLabel: 'Auto-Verify Clean Registration',
+              trigger: 'public_submit',
+              formId: latestFormForCheck.id,
+              formTitle: latestFormForCheck.title,
+              affectedCount: 1,
+              status: 'success',
+              summary: `Auto-verified ${extractParticipantName(createdRecord, latestFormForCheck) || 'participant'} on public submission.`,
+            },
+            publicWs.workspaceId
+          );
+        }
 
         const activeClaimBehavior = resolveInstantClaimBehavior(latestFormForCheck);
         let certNote = '';
@@ -7322,6 +7753,70 @@ export default function App() {
             dispatchRes.status === 'Sent'
               ? `Your personalized certificate (${dispatchRes.certificateId}) has been emailed to ${dispatchRes.recipientEmail}.`
               : `Your registration is recorded! Certificate (${dispatchRes.certificateId}) is queued for coordinator dispatch.`;
+        } else if (
+          publicAutomationCfg.enabled &&
+          publicAutomationCfg.autoEmailRegistrationPass
+        ) {
+          // Unattended Registration Confirmation & Digital Entry Pass Email
+          const passDedupeKey = buildAutomationDedupeKey(
+            latestFormForCheck.id,
+            createdRecord.id
+          );
+          const sentPassLedger = loadSentPassLedger(publicWs.workspaceId);
+          if (!sentPassLedger.has(passDedupeKey)) {
+            const passPayload = buildRegistrationPassEmailPayload({
+              form: latestFormForCheck,
+              record: { ...createdRecord, verificationCode },
+              settings: publicSettings,
+              workspaceId: publicWs.workspaceId,
+              origin: window.location.origin,
+              replyToEmail: DEFAULT_UNIVERSITY_SENDER_EMAIL,
+            });
+            if (passPayload) {
+              setPublicSubmitStage('Emailing Registration Confirmation & Pass…');
+              const senderName =
+                publicSettings.departmentName ||
+                publicSettings.universityName ||
+                'UETMEvents Portal';
+              const mailRes = await sendBrevoSingleEmail({
+                to: {
+                  email: passPayload.recipientEmail,
+                  name: passPayload.participantName,
+                },
+                sender: { name: senderName, email: DEFAULT_UNIVERSITY_SENDER_EMAIL },
+                replyTo: { name: senderName, email: DEFAULT_UNIVERSITY_SENDER_EMAIL },
+                subject: passPayload.subject,
+                htmlContent: passPayload.htmlContent,
+                textContent: passPayload.textContent,
+                tags: ['autopilot-pass', latestFormForCheck.id],
+                formReferenceId: latestFormForCheck.id,
+                maxRetries: 1,
+              });
+              if (mailRes.ok) {
+                markPassSentInLedger(publicWs.workspaceId, passDedupeKey);
+                createdRecord = {
+                  ...createdRecord,
+                  lastEmailSentAt: new Date().toISOString(),
+                  lastEmailRecipient: passPayload.recipientEmail,
+                };
+                certRecipientEmail = passPayload.recipientEmail;
+                certNote = `Confirmation & digital entry pass emailed automatically to ${passPayload.recipientEmail}.`;
+                recordAutomationEvent(
+                  {
+                    ruleId: 'autoEmailRegistrationPass',
+                    ruleLabel: 'Auto-Email Registration Pass',
+                    trigger: 'public_submit',
+                    formId: latestFormForCheck.id,
+                    formTitle: latestFormForCheck.title,
+                    affectedCount: 1,
+                    status: 'success',
+                    summary: `Emailed confirmation & entry pass to ${passPayload.recipientEmail}.`,
+                  },
+                  publicWs.workspaceId
+                );
+              }
+            }
+          }
         }
 
         // Also update local IndexedDB workspace only if it already exists on this device (avoids clobbering on visitor browser)
@@ -8183,7 +8678,9 @@ export default function App() {
                       )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        {publicForm.fields.map((field) => {
+                        {(() => {
+                          const visiblePublicFields = getResponderVisibleFields(publicForm.fields);
+                          return visiblePublicFields.map((field) => {
                           const publicInputId = `public-field-${field.id}`;
                           const isFullWidth =
                             field.type === 'file' ||
@@ -8193,7 +8690,7 @@ export default function App() {
                             field.type === 'datetime' ||
                             field.type === 'rating' ||
                             field.type === 'location' ||
-                            publicForm.fields.length <= 3;
+                            visiblePublicFields.length <= 3;
                           const isGroupInput =
                             field.type === 'radio' ||
                             field.type === 'checkbox' ||
@@ -8290,7 +8787,8 @@ export default function App() {
                               )}
                             </div>
                           );
-                        })}
+                          });
+                        })()}
                       </div>
 
                       {/* Seminar Hall PIN verification field (when enabled by coordinator) */}
@@ -9713,6 +10211,7 @@ export default function App() {
                 <ToolsView
                   activeSubTab={toolsSubTab}
                   onChangeSubTab={setToolsSubTab}
+                  workspaceId={session?.workspaceId || PRIMARY_WORKSPACE_ID}
                   forms={forms}
                   records={records}
                   contacts={contacts}
@@ -9720,6 +10219,11 @@ export default function App() {
                   settings={settings}
                   selectedFormId={selectedFormId}
                   onSelectForm={setSelectedFormId}
+                  automationLogs={automationLogs}
+                  isRunningAutomationSweep={isRunningAutomationSweep}
+                  onUpdateAutomationConfig={handleUpdateAutomationConfig}
+                  onRunAutomationSweepNow={() => void runAutomationSweep('manual')}
+                  onClearAutomationLogs={handleClearAutomationLogs}
                   onOpenScannedRecord={(record) => {
                     setSelectedFormId(record.formId);
                     setExternalRecordFilter(null);

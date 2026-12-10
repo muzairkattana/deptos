@@ -21,13 +21,16 @@ import {
   Trash2,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
+  AutomationLogEntry,
   ContactCategory,
   DeptContact,
   DeptForm,
   DeptNote,
   DeptSettings,
+  EventAutomationConfig,
   FormRecord,
   NoteColor,
 } from '../types';
@@ -53,12 +56,14 @@ import {
 } from '../utils/linkShortener';
 import { QrVerificationScanner } from './QrVerificationScanner';
 import { LivePageDataScanner } from './LivePageDataScanner';
+import { AutomationCenterPanel } from './AutomationCenterPanel';
 
-export type ToolSubTab = 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
+export type ToolSubTab = 'automation' | 'qr-scanner' | 'page-scanner' | 'contacts' | 'notes';
 
 interface ToolsViewProps {
   activeSubTab: ToolSubTab;
   onChangeSubTab: (tab: ToolSubTab) => void;
+  workspaceId?: string;
   forms: DeptForm[];
   records: FormRecord[];
   contacts: DeptContact[];
@@ -66,6 +71,11 @@ interface ToolsViewProps {
   settings: DeptSettings;
   selectedFormId?: string;
   onSelectForm?: (formId: string) => void;
+  automationLogs?: AutomationLogEntry[];
+  isRunningAutomationSweep?: boolean;
+  onUpdateAutomationConfig?: (patch: Partial<EventAutomationConfig>) => void;
+  onRunAutomationSweepNow?: () => void;
+  onClearAutomationLogs?: () => void;
   onOpenScannedRecord: (record: FormRecord, verificationCode: string) => void;
   onCommitNewTable: (form: DeptForm, records: FormRecord[]) => void;
   onAppendToExistingForm: (formId: string, records: FormRecord[]) => void;
@@ -89,6 +99,7 @@ const NOTE_BG_MAP: Record<NoteColor, string> = {
 export const ToolsView: React.FC<ToolsViewProps> = ({
   activeSubTab,
   onChangeSubTab,
+  workspaceId = 'default',
   forms,
   records,
   contacts,
@@ -96,6 +107,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   settings,
   selectedFormId,
   onSelectForm,
+  automationLogs = [],
+  isRunningAutomationSweep = false,
+  onUpdateAutomationConfig,
+  onRunAutomationSweepNow,
+  onClearAutomationLogs,
   onOpenScannedRecord,
   onCommitNewTable,
   onAppendToExistingForm,
@@ -415,7 +431,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               Departmental Tools Hub
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
+              Hands-free event autopilot, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
             </p>
           </div>
           <div
@@ -424,6 +440,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             className="grid grid-cols-2 sm:inline-flex flex-wrap items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
           >
             {[
+              { id: 'automation', label: 'Automation', icon: Zap },
               { id: 'qr-scanner', label: 'QR Scanner', icon: QrCode },
               { id: 'page-scanner', label: 'Page Scanner', icon: ScanText },
               { id: 'contacts', label: 'Contacts & Share', icon: Users },
@@ -439,6 +456,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   aria-selected={activeSubTab === item.id}
                   onClick={() => onChangeSubTab(item.id as ToolSubTab)}
                   className={`min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    item.id === 'automation' ? 'col-span-2 sm:col-span-1 ' : ''
+                  }${
                     activeSubTab === item.id
                       ? 'bg-[var(--brand-primary)] text-white shadow-xs'
                       : 'text-slate-700 hover:text-slate-950 hover:bg-slate-50'
@@ -452,6 +471,21 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* === MODULE 0: HANDS-FREE EVENT AUTOMATION (AUTOPILOT) === */}
+      {activeSubTab === 'automation' && (
+        <AutomationCenterPanel
+          workspaceId={workspaceId}
+          forms={forms}
+          records={records}
+          automationConfig={settings.automation}
+          automationLogs={automationLogs}
+          isRunningSweep={isRunningAutomationSweep}
+          onUpdateAutomationConfig={(patch) => onUpdateAutomationConfig?.(patch)}
+          onRunSweepNow={() => onRunAutomationSweepNow?.()}
+          onClearLogs={() => onClearAutomationLogs?.()}
+        />
+      )}
 
       {/* === MODULE 1: LIVE CAMERA QR VERIFICATION SCANNER === */}
       {activeSubTab === 'qr-scanner' && (

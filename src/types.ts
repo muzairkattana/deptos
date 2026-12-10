@@ -551,6 +551,64 @@ export interface StaffAuditLogEntry {
   meta?: Record<string, string>;
 }
 
+export type AutomationRuleId =
+  | 'autoCloseExpiredOrFullForms'
+  | 'autoOpenScheduledForms'
+  | 'autoVerifyCleanRegistrations'
+  | 'autoVerifyOnAttendance'
+  | 'autoEmailRegistrationPass'
+  | 'autoSendEventReminders'
+  | 'autoDispatchEligibleCertificates';
+
+export interface EventAutomationConfig {
+  /** Master Autopilot switch — pauses all automated triggers and background sweeps when false */
+  enabled: boolean;
+  /** Automatically close Active forms whose closeAt/deadline passed or whose seats/quotas are full */
+  autoCloseExpiredOrFullForms: boolean;
+  /** Automatically activate Draft or Paused forms once their scheduled openAt time arrives */
+  autoOpenScheduledForms: boolean;
+  /** Automatically promote clean public registrations to Verified on submit */
+  autoVerifyCleanRegistrations: boolean;
+  /** Keep paid events in Pending until payment is recorded when auto-verifying registrations */
+  autoVerifySkipPaidEvents: boolean;
+  /** Automatically promote Pending participants to Verified as soon as they are marked Present */
+  autoVerifyOnAttendance: boolean;
+  /** Automatically email a branded confirmation & QR verification pass link on public registration */
+  autoEmailRegistrationPass: boolean;
+  /** Automatically send a deduplicated reminder email before an active form's deadline/closeAt */
+  autoSendEventReminders: boolean;
+  /** Hours before deadline/closeAt to trigger event reminders (clamped 1–168, default 24) */
+  reminderLeadHours: number;
+  /** Periodically dispatch certificates automatically to eligible unsent participants */
+  autoDispatchEligibleCertificates: boolean;
+  /** ISO timestamp of last completed automation sweep */
+  lastSweepAt?: string;
+}
+
+export interface AutomationLogEntry {
+  id: string;
+  timestamp: string;
+  ruleId: AutomationRuleId | 'sweep';
+  ruleLabel: string;
+  trigger: 'auto' | 'manual' | 'public_submit' | 'attendance';
+  formId?: string;
+  formTitle?: string;
+  affectedCount: number;
+  status: 'success' | 'partial' | 'skipped' | 'error';
+  summary: string;
+}
+
+export interface AutomationSweepSummary {
+  executedAt: string;
+  formsOpened: number;
+  formsClosed: number;
+  remindersSent: number;
+  remindersFailed: number;
+  certificatesSent: number;
+  certificatesFailed: number;
+  totalActions: number;
+}
+
 export interface DeptSettings {
   departmentName: string;
   universityName: string;
@@ -598,6 +656,7 @@ export interface DeptSettings {
   staffPortalKey?: string;
   universityBrandingLocked?: boolean;
   departmentId?: string;
+  automation?: EventAutomationConfig;
 }
 
 export interface UniversityBrandingConfig {

@@ -1,6 +1,7 @@
 import type {
   DeptForm,
   DeptSettings,
+  EventAutomationConfig,
   FormField,
   FormRecord,
   RecordAttachment,
@@ -19,6 +20,7 @@ export interface PublicBrandingSnapshot {
   extractedLogoColor?: string;
   autoMatchThemeToLogo?: boolean;
   accentColor: string;
+  automation?: EventAutomationConfig;
 }
 
 export interface GoogleFormSchemaItem {
@@ -100,6 +102,7 @@ export function extractPublicBranding(settings: DeptSettings): PublicBrandingSna
     extractedLogoColor: settings.extractedLogoColor,
     autoMatchThemeToLogo: settings.autoMatchThemeToLogo,
     accentColor: settings.accentColor || '#1B3B8C',
+    automation: settings.automation,
   };
 }
 

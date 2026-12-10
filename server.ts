@@ -2399,6 +2399,48 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     }
   });
 
+  const resolveStudentGuidePdfPath = (): string | null => {
+    const candidates = [
+      path.resolve(__dirname, 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
+      path.resolve(__dirname, 'dist', 'UETMEvents_Student_Portal_Guide.pdf'),
+      path.resolve(process.cwd(), 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
+    ];
+    return candidates.find((candidate) => fs.existsSync(candidate)) || null;
+  };
+
+  const serveStudentGuidePdf = (req: express.Request, res: express.Response) => {
+    const pdfPath = resolveStudentGuidePdfPath();
+    if (!pdfPath) {
+      return res.status(404).json({ error: 'Student Portal Guide PDF is not available.' });
+    }
+    try {
+      const pdfBytes = fs.readFileSync(pdfPath);
+      if (String(req.query.format || '').toLowerCase() === 'base64') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+          ok: true,
+          filename: 'UETMEvents_Student_Portal_Guide.pdf',
+          byteLength: pdfBytes.length,
+          base64: pdfBytes.toString('base64'),
+        });
+      }
+      const asAttachment = String(req.query.download || '') === '1';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', String(pdfBytes.length));
+      res.setHeader(
+        'Content-Disposition',
+        `${asAttachment ? 'attachment' : 'inline'}; filename="UETMEvents_Student_Portal_Guide.pdf"`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).end(pdfBytes);
+    } catch {
+      return res.status(500).json({ error: 'Unable to read Student Portal Guide PDF.' });
+    }
+  };
+
+  app.get('/api/student-guide-pdf', serveStudentGuidePdf);
+
   // Prevent any unmatched /api/* route from falling through to HTML SPA index.html
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'Requested route not found.' });
@@ -2416,21 +2458,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // Serve the official illustrated Student Portal Quick-Access PDF directly with application/pdf headers
-  app.get('/UETMEvents_Student_Portal_Guide.pdf', (_req, res) => {
-    const candidates = [
-      path.resolve(__dirname, 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
-      path.resolve(__dirname, 'dist', 'UETMEvents_Student_Portal_Guide.pdf'),
-      path.resolve(process.cwd(), 'public', 'UETMEvents_Student_Portal_Guide.pdf'),
-    ];
-    const pdfPath = candidates.find((candidate) => fs.existsSync(candidate));
-    if (!pdfPath) {
-      return res.status(404).json({ error: 'Student Portal Guide PDF is not available.' });
-    }
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', 'inline; filename="UETMEvents_Student_Portal_Guide.pdf"');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    return res.sendFile(pdfPath);
-  });
+  app.get('/UETMEvents_Student_Portal_Guide.pdf', serveStudentGuidePdf);
 
   // Mount Vite dev middleware or static dist
   if (process.env.NODE_ENV !== 'production') {

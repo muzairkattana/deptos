@@ -89,6 +89,7 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   const [qrModalItem, setQrModalItem] = useState<StudentPortalRegistrationItem | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
+  const [downloadingGuidePdf, setDownloadingGuidePdf] = useState(false);
   const [cloudItems, setCloudItems] = useState<StudentPortalRegistrationItem[]>([]);
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudCheckedQuery, setCloudCheckedQuery] = useState<string>('');
@@ -360,6 +361,94 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
     }
   };
 
+  const handleDownloadStudentGuidePdf = async () => {
+    if (downloadingGuidePdf) return;
+    setDownloadingGuidePdf(true);
+    try {
+      const isValidPdfBytes = (bytes: Uint8Array): boolean =>
+        bytes.length > 100 &&
+        bytes[0] === 0x25 && // %
+        bytes[1] === 0x50 && // P
+        bytes[2] === 0x44 && // D
+        bytes[3] === 0x46 && // F
+        bytes[4] === 0x2d;   // -
+
+      const decodeBase64ToBytes = (b64: string): Uint8Array => {
+        const binary = atob(b64);
+        const out = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          out[i] = binary.charCodeAt(i);
+        }
+        return out;
+      };
+
+      let verifiedBytes: Uint8Array | null = null;
+
+      // Strategy 1: JSON base64 endpoint (immune to iframe/proxy binary corruption)
+      try {
+        const res = await fetch('/api/student-guide-pdf?format=base64', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          const payload = (await res.json()) as { ok?: boolean; base64?: string };
+          if (payload?.ok && typeof payload.base64 === 'string' && payload.base64.length > 100) {
+            const candidate = decodeBase64ToBytes(payload.base64);
+            if (isValidPdfBytes(candidate)) {
+              verifiedBytes = candidate;
+            }
+          }
+        }
+      } catch {
+        // Fall through to binary static/API fetch
+      }
+
+      // Strategy 2 & 3: Direct binary PDF fetch (works on both static hosting and Express)
+      if (!verifiedBytes) {
+        for (const endpoint of ['/UETMEvents_Student_Portal_Guide.pdf', '/api/student-guide-pdf']) {
+          try {
+            const res = await fetch(endpoint, {
+              credentials: 'same-origin',
+              cache: 'no-store',
+            });
+            if (!res.ok) continue;
+            const candidate = new Uint8Array(await res.arrayBuffer());
+            if (isValidPdfBytes(candidate)) {
+              verifiedBytes = candidate;
+              break;
+            }
+          } catch {
+            // Try next fallback endpoint
+          }
+        }
+      }
+
+      if (!verifiedBytes) {
+        throw new Error('Could not verify the Student Guide PDF right now. Please refresh and try again.');
+      }
+
+      const pdfBlob = new Blob([verifiedBytes.slice()], { type: 'application/pdf' });
+      const outcome = await saveOrShareBlob(
+        pdfBlob,
+        'UETMEvents_Student_Portal_Guide.pdf',
+        'UETMEvents Student Portal Guide'
+      );
+      onToast?.(
+        outcome === 'shared'
+          ? 'Student Guide PDF ready to save or share.'
+          : 'Student Guide PDF downloaded successfully.',
+        'success'
+      );
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Unable to download Student Guide PDF right now.',
+        'error'
+      );
+    } finally {
+      setDownloadingGuidePdf(false);
+    }
+  };
+
   // Suggest one quick sample Registration No if local workspace has sample data and user hasn't searched yet
   const sampleHintReg = useMemo(() => {
     for (const src of sources) {
@@ -433,17 +522,24 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
                 Offline Mode
               </span>
             )}
-            <a
-              href="/UETMEvents_Student_Portal_Guide.pdf"
-              download="UETMEvents_Student_Portal_Guide.pdf"
+            <button
+              type="button"
+              onClick={() => void handleDownloadStudentGuidePdf()}
+              disabled={downloadingGuidePdf}
               data-testid="student-portal-guide-pdf-btn"
-              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)]/70 hover:bg-[var(--brand-soft)] text-xs font-semibold text-[var(--brand-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)]/70 hover:bg-[var(--brand-soft)] disabled:opacity-60 text-xs font-semibold text-[var(--brand-primary)] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               title="Download step-by-step illustrated Student Portal Guide (PDF)"
             >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span className="sm:hidden">Guide PDF</span>
-              <span className="hidden sm:inline">Student Guide (PDF)</span>
-            </a>
+              {downloadingGuidePdf ? (
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="sm:hidden">{downloadingGuidePdf ? 'Saving…' : 'Guide PDF'}</span>
+              <span className="hidden sm:inline">
+                {downloadingGuidePdf ? 'Preparing PDF…' : 'Student Guide (PDF)'}
+              </span>
+            </button>
             {onExitToLogin && (
               <button
                 type="button"

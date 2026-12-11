@@ -23,8 +23,10 @@ import {
   List,
   Loader2,
   Mail,
+  Maximize2,
   Megaphone,
   MessageCircle,
+  Minimize2,
   Minus,
   Monitor,
   Paperclip,
@@ -39,9 +41,11 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Tablet,
   Users,
   X,
 } from 'lucide-react';
+import { EmailHtmlPreviewFrame, type EmailPreviewViewport } from './EmailHtmlPreviewFrame';
 import type { DeptContact, DeptForm, DeptSettings, FormRecord } from '../types';
 import {
   buildBrandedEmailHtml,
@@ -266,7 +270,9 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
 
   // Preview & campaign mode
   const [composerTab, setComposerTab] = useState<'compose' | 'preview'>('compose');
-  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [previewViewport, setPreviewViewport] = useState<EmailPreviewViewport>('desktop');
+  const [previewFitOneScreen, setPreviewFitOneScreen] = useState(true);
+  const [showFullPreviewModal, setShowFullPreviewModal] = useState(false);
   const [previewRecipientId, setPreviewRecipientId] = useState<string>('');
   const [showCampaignScheduler, setShowCampaignScheduler] = useState(false);
   const [campaignName, setCampaignName] = useState('');
@@ -2644,7 +2650,7 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                   ))}
                 </div>
 
-                {/* Desktop / Mobile Viewport Toggle */}
+                {/* Desktop / Tablet / Mobile Viewport Toggle */}
                 <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
                   <button
                     type="button"
@@ -2661,6 +2667,19 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                   </button>
                   <button
                     type="button"
+                    data-testid="email-preview-tablet-btn"
+                    onClick={() => setPreviewViewport('tablet')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      previewViewport === 'tablet'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Tablet className="w-3 h-3" />
+                    Tablet
+                  </button>
+                  <button
+                    type="button"
                     data-testid="email-preview-mobile-btn"
                     onClick={() => setPreviewViewport('mobile')}
                     className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
@@ -2673,14 +2692,47 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                     Mobile
                   </button>
                 </div>
+
+                {/* One-Screen Fit & Full-Screen Modal Controls */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="email-preview-fit-btn"
+                    onClick={() => setPreviewFitOneScreen((prev) => !prev)}
+                    title={previewFitOneScreen ? 'Switch to 100% full height' : 'Fit full email in one screen'}
+                    className={`px-2 py-1 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      previewFitOneScreen
+                        ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]/70 text-[var(--brand-primary)]'
+                        : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {previewFitOneScreen ? (
+                      <Minimize2 className="w-3 h-3" />
+                    ) : (
+                      <Maximize2 className="w-3 h-3" />
+                    )}
+                    {previewFitOneScreen ? 'Fit Screen' : '100%'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="email-preview-fullscreen-btn"
+                    onClick={() => setShowFullPreviewModal(true)}
+                    aria-label="Open full-screen email preview"
+                    title="Open full-screen preview"
+                    className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    Full View
+                  </button>
+                </div>
               </div>
 
               {/* Realistic Inbox Envelope Header */}
-              <div className="px-4 py-3 bg-white border-b border-slate-200 space-y-2">
+              <div className="px-4 py-2.5 bg-white border-b border-slate-200 space-y-1.5">
                 <div className="text-sm font-bold text-slate-900 leading-snug">
                   {previewSubject || '(No subject)'}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-[11px]">
                   <div className="truncate">
                     <span className="text-slate-400 font-medium">From: </span>
                     <span className="font-semibold text-slate-800">
@@ -2703,11 +2755,11 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                   )}
                 </div>
                 {previewAttachmentNames.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {previewAttachmentNames.map((fileName) => (
                       <span
                         key={fileName}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-mono-tabular font-medium text-slate-700"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[10.5px] font-mono-tabular font-medium text-slate-700"
                       >
                         <Paperclip className="w-3 h-3 text-[var(--brand-primary)] shrink-0" />
                         <span className="max-w-[220px] truncate">{fileName}</span>
@@ -2717,30 +2769,14 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
                 )}
               </div>
 
-              {/* Responsive Rendered Email Viewport */}
-              <div
-                className={
-                  previewViewport === 'mobile'
-                    ? 'bg-slate-100 py-5 px-3 flex justify-center overflow-x-auto'
-                    : 'bg-[#F1F5F9] p-0 flex justify-center overflow-hidden'
-                }
-              >
-                <div
-                  className={
-                    previewViewport === 'mobile'
-                      ? 'w-[375px] max-w-full rounded-[26px] border-[6px] border-slate-800 bg-[#F1F5F9] shadow-lg overflow-hidden'
-                      : 'w-full bg-[#F1F5F9] overflow-hidden'
-                  }
-                >
-                    <iframe
-                      title="Live email HTML preview"
-                      data-testid="brevo-email-preview-iframe"
-                      sandbox=""
-                      srcDoc={previewHtml}
-                      className="w-full h-[660px] block border-0 bg-[#F1F5F9]"
-                    />
-                </div>
-              </div>
+              {/* Responsive Rendered Email Viewport (Auto-Sized & One-Screen Fitted, Zero Scrollbar Clipping) */}
+              <EmailHtmlPreviewFrame
+                html={previewHtml}
+                viewport={previewViewport}
+                fitOneScreen={previewFitOneScreen}
+                maxOneScreenHeight={590}
+                testId="brevo-email-preview-iframe"
+              />
             </div>
           )}
 
@@ -2970,6 +3006,128 @@ export const BrevoEmailBroadcastHub: React.FC<BrevoEmailBroadcastHubProps> = ({
           </div>
         </section>
       </div>
+      )}
+
+      {/* Full-Screen One-View Email Inspection Modal */}
+      {showFullPreviewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-screen email preview"
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setShowFullPreviewModal(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[94vh] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-bold text-slate-900 whitespace-nowrap">
+                  Full Email Preview
+                </span>
+                <span className="text-[11px] text-slate-500 truncate hidden sm:inline">
+                  · {previewRecipient.name} ({previewRecipient.email})
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
+                  {(
+                    [
+                      { id: 'executive', label: 'Executive' },
+                      { id: 'editorial', label: 'Editorial' },
+                      { id: 'minimal', label: 'Minimal' },
+                    ] as Array<{ id: EmailLayoutStyle; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setEmailLayout(opt.id)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        emailLayout === opt.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex rounded-lg bg-slate-200/70 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('desktop')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                      previewViewport === 'desktop'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Monitor className="w-3 h-3" />
+                    Desktop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('tablet')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                      previewViewport === 'tablet'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Tablet className="w-3 h-3" />
+                    Tablet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewViewport('mobile')}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                      previewViewport === 'mobile'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Smartphone className="w-3 h-3" />
+                    Mobile
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setPreviewFitOneScreen((prev) => !prev)}
+                  className={`px-2 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap ${
+                    previewFitOneScreen
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)]/70 text-[var(--brand-primary)]'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  {previewFitOneScreen ? 'Fit 1-Screen' : '100%'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowFullPreviewModal(false)}
+                  aria-label="Close full-screen email preview"
+                  className="w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto bg-slate-100/90">
+              <EmailHtmlPreviewFrame
+                html={previewHtml}
+                viewport={previewViewport}
+                fitOneScreen={previewFitOneScreen}
+                maxOneScreenHeight={740}
+                testId="brevo-email-fullscreen-preview-iframe"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

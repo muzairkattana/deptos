@@ -15,6 +15,7 @@ import {
   isValidEmailAddress,
   prepareEmailHtmlForDelivery,
   resolveEmailAudience,
+  resolveEmailBrandIdentity,
   resolveEmailHeaderLogoUrl,
   resolveEmailUniversityLogoUrl,
   resolveVerifiedBrevoSender,
@@ -665,6 +666,89 @@ test('renders sanitized Submit Query Online link in email footer when queryPorta
   assert.equal(withUnsafeLink.includes('Submit Query Online'), false);
   assert.equal(withUnsafeLink.includes('javascript:'), false);
 });
+
+test('resolveEmailBrandIdentity deduplicates central portal titles and builds compact non-redundant executive emails', () => {
+  const centralBrand = resolveEmailBrandIdentity({
+    departmentId: 'uni-central',
+    universityName: 'University of Engineering and Technology Mardan',
+    departmentName: 'University of Engineering and Technology Mardan — Central Portal',
+  });
+  assert.equal(centralBrand.mastheadKicker, 'Central Portal');
+  assert.equal(centralBrand.mastheadTitle, 'University of Engineering and Technology Mardan');
+  assert.equal(
+    centralBrand.footerOrgLine,
+    'University of Engineering and Technology Mardan · Central Portal'
+  );
+  assert.equal(centralBrand.signaturePrimary, 'Central Portal');
+
+  const deptBrand = resolveEmailBrandIdentity({
+    departmentId: 'dept-cs',
+    universityName: 'University of Engineering and Technology Mardan',
+    departmentName: 'Department of Computer Science',
+  });
+  assert.equal(deptBrand.mastheadKicker, 'University of Engineering and Technology Mardan');
+  assert.equal(deptBrand.mastheadTitle, 'Department of Computer Science');
+  assert.equal(
+    deptBrand.footerOrgLine,
+    'Department of Computer Science · University of Engineering and Technology Mardan'
+  );
+
+  const demo = createDemoWorkspaceData();
+  const centralSettings = {
+    ...demo.settings,
+    departmentId: 'uni-central',
+    universityName: 'University of Engineering and Technology Mardan',
+    departmentName: 'University of Engineering and Technology Mardan — Central Portal',
+    defaultPostSignature: '',
+  };
+  const preset = buildPresetEmailTemplate({
+    preset: 'announcement',
+    form: { ...demo.forms[0], title: 'DevFest Peshawar 2026' },
+    settings: centralSettings,
+  });
+  assert.match(preset.body, /Warm regards,/);
+  assert.equal(preset.body.includes('We are pleased to share an official update'), false);
+
+  const html = buildBrandedEmailHtml({
+    subject: preset.subject,
+    bodyText: preset.body,
+    settings: centralSettings,
+    recipient: {
+      id: 'r-exec-1',
+      sourceType: 'record',
+      email: 'mohsin@uetmardan.edu.pk',
+      name: 'Muhammad Mohsin Hayat',
+      regNo: '25MDSE015',
+      formId: 'f1',
+      formTitle: 'DevFest Peshawar 2026',
+      formCategory: 'Event',
+      status: 'Verified',
+      certificateId: 'CERT-DEPTOS-CENTRAL-2026-569T82-INL6',
+      verificationCode: 'DEPTOS-CENTRAL-2026-569T82-INL6',
+      verificationUrl: 'https://deptos-uetm.vercel.app/?verify=r-exec-1',
+      formUrl: 'https://deptos-uetm.vercel.app/?form=f1',
+    },
+    includeVerificationBox: true,
+    includeSummaryCard: true,
+    hasVerificationBadgeAttachment: true,
+    layoutStyle: 'executive',
+    categoryLabel: 'Official Announcement',
+    issuedDateLabel: 'Dec 11, 2026',
+    origin: 'https://deptos-uetm.vercel.app',
+  });
+
+  // Never prints the full university name twice inside the masthead or footer line
+  assert.equal(
+    html.includes(
+      'University of Engineering and Technology Mardan &middot; University of Engineering and Technology Mardan'
+    ),
+    false
+  );
+  assert.equal(html.includes('email-grid-row'), true);
+  assert.equal(html.includes('email-ver-code'), true);
+  assert.equal(html.includes('DEPTOS-CENTRAL-2026-569T82-INL6'), true);
+});
+
 
 
 

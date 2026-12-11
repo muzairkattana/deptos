@@ -1107,17 +1107,36 @@ export class UniversityServerStore {
     };
     this.workspaces.set(cleanWsId, snapshot);
 
-    // Automatically mirror department logo updates from workspace settings back into the master department record
-    if (
-      data.settings &&
-      typeof data.settings.logoDataUrl === 'string' &&
-      data.settings.logoDataUrl.length <= 220_000
-    ) {
+    // Automatically mirror department logo & portal name updates from workspace settings back into the master registry
+    if (data.settings) {
+      const nextDeptName =
+        typeof data.settings.departmentName === 'string' && data.settings.departmentName.trim()
+          ? data.settings.departmentName.trim().slice(0, 160)
+          : '';
+      const nextLogo =
+        typeof data.settings.logoDataUrl === 'string' && data.settings.logoDataUrl.length <= 220_000
+          ? data.settings.logoDataUrl
+          : undefined;
+
+      if (cleanWsId === 'ws-university-central' && nextDeptName) {
+        if (this.universityBranding && this.universityBranding.portalName !== nextDeptName) {
+          this.universityBranding = {
+            ...this.universityBranding,
+            portalName: nextDeptName,
+            updatedAt: nowIso,
+          };
+        }
+      }
+
       for (const [deptId, dept] of this.departments.entries()) {
-        if (dept.workspaceId === cleanWsId && dept.logoDataUrl !== data.settings.logoDataUrl) {
+        if (dept.workspaceId !== cleanWsId) continue;
+        const logoChanged = nextLogo !== undefined && dept.logoDataUrl !== nextLogo;
+        const nameChanged = Boolean(nextDeptName) && dept.departmentName !== nextDeptName;
+        if (logoChanged || nameChanged) {
           this.departments.set(deptId, {
             ...dept,
-            logoDataUrl: data.settings.logoDataUrl,
+            ...(logoChanged ? { logoDataUrl: nextLogo } : {}),
+            ...(nameChanged ? { departmentName: nextDeptName } : {}),
             updatedAt: nowIso,
           });
         }

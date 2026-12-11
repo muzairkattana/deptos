@@ -662,6 +662,8 @@ export interface DeptSettings {
 export interface UniversityBrandingConfig {
   universityName: string;
   universityShortName?: string;
+  /** Editable display name for the all-university portal (defaults to "<University> — University Portal") */
+  portalName?: string;
   tagline: string;
   address: string;
   universityLogoDataUrl: string;

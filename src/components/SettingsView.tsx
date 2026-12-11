@@ -57,6 +57,7 @@ interface SettingsViewProps {
   portalContextName?: string;
   lastCloudSyncLabel?: string | null;
   onUpdateSettings: (patch: Partial<DeptSettings>) => void;
+  onSyncPortalNameToCloud?: () => Promise<void>;
   onSaveStaffAccounts?: (accounts: StaffAccount[]) => void;
   onRefreshStaffDevices?: () => void;
   onRevokeStaffDevice?: (device: StaffActiveDevice) => Promise<void> | void;
@@ -100,6 +101,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   portalContextName,
   lastCloudSyncLabel = null,
   onUpdateSettings,
+  onSyncPortalNameToCloud,
   onSaveStaffAccounts,
   onRefreshStaffDevices,
   onRevokeStaffDevice,
@@ -135,6 +137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const uniBrandingLocked = Boolean(isDepartmentPortalManaged);
 
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
+  const [syncingPortalName, setSyncingPortalName] = useState(false);
 
   // Self-configured PIN & Biometric Lock state
   const [newPin, setNewPin] = useState('');
@@ -670,18 +673,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Leave blank to auto-shorten any university name (max 12 chars for home screen).
             </p>
           </div>
-          <div>
+          <div className="sm:col-span-2">
             <label htmlFor="set-dept-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Department / Society / Unit Name
+              Portal / Department Name
             </label>
-            <input
-              id="set-dept-name"
-              type="text"
-              disabled={readOnly}
-              value={settings.departmentName}
-              onChange={(e) => onUpdateSettings({ departmentName: e.target.value })}
-              className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900"
-            />
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                id="set-dept-name"
+                data-testid="settings-portal-name-input"
+                type="text"
+                disabled={readOnly}
+                value={settings.departmentName}
+                onChange={(e) => onUpdateSettings({ departmentName: e.target.value })}
+                placeholder="e.g., University of Engineering and Technology Mardan — University Portal"
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900"
+              />
+              {onSyncPortalNameToCloud && (
+                <button
+                  type="button"
+                  data-testid="sync-portal-name-cloud-btn"
+                  disabled={readOnly || syncingPortalName || !settings.departmentName.trim()}
+                  onClick={async () => {
+                    setSyncingPortalName(true);
+                    try {
+                      await onSyncPortalNameToCloud();
+                    } finally {
+                      setSyncingPortalName(false);
+                    }
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all"
+                >
+                  <Cloud className={`w-3.5 h-3.5 ${syncingPortalName ? 'animate-pulse' : ''}`} />
+                  {syncingPortalName ? 'Syncing…' : 'Sync to Cloud & Forms'}
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Auto-syncs to Cloud Storage, emails, dropdowns, all devices/accounts, and existing forms.
+            </p>
           </div>
           <div>
             <label htmlFor="set-tagline" className="block text-xs font-semibold text-slate-700 mb-1">

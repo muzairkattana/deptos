@@ -35,7 +35,7 @@ export function createDefaultSettings(params?: {
   const universityName =
     params?.universityName?.trim() || 'University of Engineering and Technology Mardan';
   const departmentName =
-    params?.departmentName?.trim() || 'University Central Administration';
+    params?.departmentName?.trim() || `${universityName} — University Portal`;
   const adminName = params?.adminName?.trim() || 'Administrator';
   const refCode =
     universityName

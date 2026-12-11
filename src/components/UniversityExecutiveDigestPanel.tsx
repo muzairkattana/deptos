@@ -322,7 +322,7 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
               Unified Campus Event Timeline ({filteredTimeline.length})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Every active and scheduled event across University Central and all Department Portals.
+              Every active and scheduled event across University Portal and all Department Portals.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -459,7 +459,7 @@ export const UniversityExecutiveDigestPanel: React.FC<UniversityExecutiveDigestP
                   <td className="py-3 px-4 sm:px-5">
                     <p className="font-bold text-slate-900">{sc.departmentName}</p>
                     <p className="text-[11px] text-slate-500 font-mono-tabular">
-                      {sc.shortCode} {sc.isCentralPortal ? '· Central' : ''}
+                      {sc.shortCode} {sc.isCentralPortal ? '· University Portal' : ''}
                     </p>
                   </td>
                   <td className="py-3 px-3 text-right font-mono-tabular font-semibold text-slate-800">

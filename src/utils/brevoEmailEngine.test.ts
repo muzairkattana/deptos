@@ -667,19 +667,32 @@ test('renders sanitized Submit Query Online link in email footer when queryPorta
   assert.equal(withUnsafeLink.includes('javascript:'), false);
 });
 
-test('resolveEmailBrandIdentity deduplicates central portal titles and builds compact non-redundant executive emails', () => {
-  const centralBrand = resolveEmailBrandIdentity({
+test('resolveEmailBrandIdentity normalizes legacy Central Portal titles to University Portal and preserves custom portal names', () => {
+  const legacyCentralBrand = resolveEmailBrandIdentity({
     departmentId: 'uni-central',
     universityName: 'University of Engineering and Technology Mardan',
     departmentName: 'University of Engineering and Technology Mardan — Central Portal',
   });
-  assert.equal(centralBrand.mastheadKicker, 'Central Portal');
-  assert.equal(centralBrand.mastheadTitle, 'University of Engineering and Technology Mardan');
+  assert.equal(legacyCentralBrand.mastheadKicker, 'University Portal');
+  assert.equal(legacyCentralBrand.mastheadTitle, 'University of Engineering and Technology Mardan');
   assert.equal(
-    centralBrand.footerOrgLine,
-    'University of Engineering and Technology Mardan · Central Portal'
+    legacyCentralBrand.footerOrgLine,
+    'University of Engineering and Technology Mardan · University Portal'
   );
-  assert.equal(centralBrand.signaturePrimary, 'Central Portal');
+  assert.equal(legacyCentralBrand.signaturePrimary, 'University Portal');
+
+  const customPortalBrand = resolveEmailBrandIdentity({
+    departmentId: 'uni-central',
+    universityName: 'University of Engineering and Technology Mardan',
+    departmentName: 'University of Engineering and Technology Mardan — Official Events Portal',
+  });
+  assert.equal(customPortalBrand.mastheadKicker, 'Official Events Portal');
+  assert.equal(customPortalBrand.mastheadTitle, 'University of Engineering and Technology Mardan');
+  assert.equal(
+    customPortalBrand.footerOrgLine,
+    'University of Engineering and Technology Mardan · Official Events Portal'
+  );
+  assert.equal(customPortalBrand.signaturePrimary, 'Official Events Portal');
 
   const deptBrand = resolveEmailBrandIdentity({
     departmentId: 'dept-cs',

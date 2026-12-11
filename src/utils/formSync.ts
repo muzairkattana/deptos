@@ -7,6 +7,7 @@ import type {
   RecordAttachment,
 } from '../types.ts';
 import { getRecordVerificationCode } from './deptLogic.ts';
+import { normalizeLegacyCentralPortalName } from './universityAdmin.ts';
 
 export interface PublicBrandingSnapshot {
   universityName: string;
@@ -86,7 +87,9 @@ export function extractPublicBranding(settings: DeptSettings): PublicBrandingSna
     universityShortName: settings.universityShortName
       ? String(settings.universityShortName).slice(0, 40)
       : undefined,
-    departmentName: String(settings.departmentName || 'Department').slice(0, 160),
+    departmentName: (
+      normalizeLegacyCentralPortalName(settings.departmentName) || 'Department'
+    ).slice(0, 160),
     tagline: String(settings.tagline || '').slice(0, 240),
     address: String(settings.address || '').slice(0, 240),
     refPrefix: String(settings.refPrefix || 'ORG/2026').slice(0, 40),

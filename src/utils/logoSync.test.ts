@@ -204,8 +204,73 @@ test('UniversityServerStore mirrors workspace department logo updates to master 
     if (verified.ok) {
       assert.equal(verified.department.logoDataUrl, 'data:image/webp;base64,DEPT_UPDATED_ONLINE_LOGO');
     }
+
+    // 5. Portal name updates on both Department Portal and University Portal mirror into master registry
+    store.saveWorkspaceSnapshot('ws-dept-cs', {
+      workspaceId: 'ws-dept-cs',
+      forms: [],
+      records: [],
+      contacts: [],
+      notes: [],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        departmentName: 'Department of AI & Computer Science',
+        logoDataUrl: 'data:image/webp;base64,DEPT_UPDATED_ONLINE_LOGO',
+      },
+      updatedAt: '2026-12-10T04:00:00.000Z',
+    });
+    assert.equal(
+      store.getRegistrySnapshot().departments[0].departmentName,
+      'Department of AI & Computer Science'
+    );
+
+    store.saveWorkspaceSnapshot(UNIVERSITY_LEVEL_WORKSPACE_ID, {
+      workspaceId: UNIVERSITY_LEVEL_WORKSPACE_ID,
+      forms: [],
+      records: [],
+      contacts: [],
+      notes: [],
+      settings: {
+        ...DEFAULT_SETTINGS,
+        departmentName: 'UET Mardan — Official Events Portal',
+      },
+      updatedAt: '2026-12-10T05:00:00.000Z',
+    });
+    assert.equal(
+      store.getRegistrySnapshot().universityBranding?.portalName,
+      'UET Mardan — Official Events Portal'
+    );
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }
 });
+
+test('reconcileLogoUpdateIntoRegistry syncs editable University Portal name and normalizes legacy Central Portal labels', () => {
+  const reg = makeRegistry();
+  const res = reconcileLogoUpdateIntoRegistry(
+    reg,
+    UNIVERSITY_LEVEL_WORKSPACE_ID,
+    { departmentName: 'UET Mardan — Student & Campus Portal' },
+    '2026-12-11T01:00:00.000Z'
+  );
+  assert.equal(res.changed, true);
+  assert.equal(res.universityBrandingChanged, true);
+  assert.equal(
+    res.nextRegistry.universityBranding.portalName,
+    'UET Mardan — Student & Campus Portal'
+  );
+
+  // Legacy Central Portal string automatically normalizes to University Portal
+  const legacyRes = reconcileLogoUpdateIntoRegistry(
+    reg,
+    UNIVERSITY_LEVEL_WORKSPACE_ID,
+    { departmentName: 'UET Mardan — Central Portal' },
+    '2026-12-11T01:05:00.000Z'
+  );
+  assert.equal(
+    legacyRes.nextRegistry.universityBranding.portalName,
+    'UET Mardan — University Portal'
+  );
+});
+
 

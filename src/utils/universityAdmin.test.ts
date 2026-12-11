@@ -214,11 +214,25 @@ test('universityAdmin builds short codes, ref prefixes, and cross-department ana
 
 test('universityAdmin isolates forms, records, contacts, notes, and config IDs strictly per portal workspace', () => {
   const registry = createDefaultUniversityRegistry(DEFAULT_SETTINGS);
-  const central = createUniversityLevelPortalDescriptor(registry.universityBranding);
+  const uniPortal = createUniversityLevelPortalDescriptor(registry.universityBranding);
 
   assert.equal(isUniversityLevelPortalId(UNIVERSITY_LEVEL_PORTAL_ID), true);
   assert.equal(isUniversityLevelPortalId('dept-primary-cs'), false);
-  assert.equal(central.workspaceId, UNIVERSITY_LEVEL_WORKSPACE_ID);
+  assert.equal(uniPortal.workspaceId, UNIVERSITY_LEVEL_WORKSPACE_ID);
+  assert.equal(uniPortal.departmentName.includes('University Portal'), true);
+  assert.equal(uniPortal.departmentName.includes('Central Portal'), false);
+
+  const customUniPortal = createUniversityLevelPortalDescriptor({
+    ...registry.universityBranding,
+    portalName: 'UET Mardan — Academic & Events Portal',
+  });
+  assert.equal(customUniPortal.departmentName, 'UET Mardan — Academic & Events Portal');
+
+  const legacyUniPortal = createUniversityLevelPortalDescriptor({
+    ...registry.universityBranding,
+    portalName: 'UET Mardan — Central Portal',
+  });
+  assert.equal(legacyUniPortal.departmentName, 'UET Mardan — University Portal');
   assert.equal(getWorkspaceConfigDocId(PRIMARY_DEPT_WORKSPACE_ID), 'primary');
   assert.equal(getWorkspaceConfigDocId(UNIVERSITY_LEVEL_WORKSPACE_ID), UNIVERSITY_LEVEL_WORKSPACE_ID);
   assert.equal(getWorkspaceConfigDocId('ws-dept-se-123'), 'ws-dept-se-123');

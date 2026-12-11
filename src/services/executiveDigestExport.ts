@@ -24,7 +24,7 @@ export async function downloadUniversityExecutiveDigestPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.text(
-    branding.universityName || 'University Central Administration',
+    branding.universityName || 'University Portal Administration',
     margin,
     38
   );

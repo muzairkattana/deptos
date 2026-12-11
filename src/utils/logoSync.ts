@@ -6,6 +6,7 @@ import type {
 } from '../types';
 import {
   applyUniversityBrandingToDepartmentSettings,
+  normalizeLegacyCentralPortalName,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
 } from './universityAdmin';
 
@@ -37,14 +38,26 @@ export function isCloudSyncableLogoUrl(
 }
 
 /**
- * Reconciles a logo update made inside SettingsView (either a department logo or university logo)
- * back into the University Registry so the department card in University Super Administration,
- * Firestore registry, department login access docs, and server snapshot stay 100% synchronized.
+ * Reconciles a logo or portal-name update made inside SettingsView (on either the University
+ * Portal or a Department Portal) back into the University Registry so dropdowns, University
+ * Administration cards, Firestore registry, department login access docs, and server snapshots
+ * stay 100% synchronized across every device and account.
  */
 export function reconcileLogoUpdateIntoRegistry(
   registry: UniversityRegistryState,
   activeWorkspaceId: string,
-  patch: Partial<Pick<DeptSettings, 'logoDataUrl' | 'universityLogoDataUrl' | 'departmentName'>>,
+  patch: Partial<
+    Pick<
+      DeptSettings,
+      | 'logoDataUrl'
+      | 'universityLogoDataUrl'
+      | 'departmentName'
+      | 'universityName'
+      | 'universityShortName'
+      | 'tagline'
+      | 'address'
+    >
+  >,
   nowIso: string = new Date().toISOString()
 ): {
   nextRegistry: UniversityRegistryState;
@@ -57,23 +70,67 @@ export function reconcileLogoUpdateIntoRegistry(
   let universityBrandingChanged = false;
   let nextUniversityBranding = registry.universityBranding;
   let nextDepartments = registry.departments;
+  const isUniversityWorkspace = activeWorkspaceId === UNIVERSITY_LEVEL_WORKSPACE_ID;
 
-  // 1. University logo changed (e.g. from Settings while in University Central or any portal by University Admin)
+  // 1. University branding or University Portal name changed (e.g. from Settings)
+  const nextUniBrandingDraft: UniversityBrandingConfig = { ...nextUniversityBranding };
+  let uniDraftMutated = false;
+
   if (
     patch.universityLogoDataUrl !== undefined &&
-    patch.universityLogoDataUrl !== registry.universityBranding.universityLogoDataUrl
+    patch.universityLogoDataUrl !== nextUniBrandingDraft.universityLogoDataUrl
   ) {
+    nextUniBrandingDraft.universityLogoDataUrl = patch.universityLogoDataUrl;
+    uniDraftMutated = true;
+  }
+  if (
+    patch.universityName !== undefined &&
+    patch.universityName.trim() &&
+    patch.universityName.trim() !== nextUniBrandingDraft.universityName
+  ) {
+    nextUniBrandingDraft.universityName = patch.universityName.trim();
+    uniDraftMutated = true;
+  }
+  if (
+    patch.universityShortName !== undefined &&
+    patch.universityShortName.trim() !== (nextUniBrandingDraft.universityShortName || '')
+  ) {
+    nextUniBrandingDraft.universityShortName = patch.universityShortName.trim() || undefined;
+    uniDraftMutated = true;
+  }
+  if (
+    patch.tagline !== undefined &&
+    patch.tagline.trim() !== (nextUniBrandingDraft.tagline || '')
+  ) {
+    nextUniBrandingDraft.tagline = patch.tagline.trim();
+    uniDraftMutated = true;
+  }
+  if (
+    patch.address !== undefined &&
+    patch.address.trim() !== (nextUniBrandingDraft.address || '')
+  ) {
+    nextUniBrandingDraft.address = patch.address.trim();
+    uniDraftMutated = true;
+  }
+  if (isUniversityWorkspace && patch.departmentName !== undefined && patch.departmentName.trim()) {
+    const cleanPortalName = normalizeLegacyCentralPortalName(patch.departmentName.trim());
+    if (cleanPortalName !== (nextUniBrandingDraft.portalName || '')) {
+      nextUniBrandingDraft.portalName = cleanPortalName;
+      uniDraftMutated = true;
+    }
+  }
+
+  if (uniDraftMutated) {
     nextUniversityBranding = {
-      ...registry.universityBranding,
-      universityLogoDataUrl: patch.universityLogoDataUrl,
+      ...nextUniBrandingDraft,
       updatedAt: nowIso,
     };
     changed = true;
     universityBrandingChanged = true;
   }
 
-  // 2. Department logo (or department name) changed inside a Department Portal workspace
-  const isDepartmentWorkspace = activeWorkspaceId !== UNIVERSITY_LEVEL_WORKSPACE_ID;
+  // 2. Department logo (or department/portal name) changed inside a Department Portal workspace
+  const isDepartmentWorkspace = !isUniversityWorkspace;
   if (isDepartmentWorkspace && (patch.logoDataUrl !== undefined || patch.departmentName !== undefined)) {
     const idx = registry.departments.findIndex((d) => d.workspaceId === activeWorkspaceId);
     if (idx >= 0) {

@@ -43,7 +43,7 @@ export const SystemLoadingScreen: React.FC<SystemLoadingScreenProps> = ({
         ? 'Official Verification Portal'
         : mode === 'query'
           ? 'Student Query & Support Desk'
-          : `${shortName} Central Portal`;
+          : `${shortName} University Portal`;
 
   const creditContext =
     mode === 'public-form' || mode === 'query'

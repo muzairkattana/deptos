@@ -46,6 +46,8 @@ import {
   isUniversityLevelPortalId,
   isValidDepartmentEmail,
   normalizeDepartmentEmail,
+  normalizeLegacyCentralPortalName,
+  resolveUniversityPortalName,
   UNIVERSITY_LEVEL_PORTAL_ID,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   type DepartmentWorkspaceStats,
@@ -235,6 +237,12 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   const [uniAccent, setUniAccent] = useState(registry.universityBranding.accentColor || '#1B3B8C');
   const [lockBranding, setLockBranding] = useState(registry.universityBranding.lockBrandingForDepartments);
   const [brandingBusy, setBrandingBusy] = useState(false);
+
+  // Inline University Portal rename state (syncs directly to Firestore + all existing forms)
+  const resolvedUniPortalName = resolveUniversityPortalName(registry.universityBranding);
+  const [editingUniPortalName, setEditingUniPortalName] = useState(false);
+  const [uniPortalNameDraft, setUniPortalNameDraft] = useState(resolvedUniPortalName);
+  const [savingUniPortalName, setSavingUniPortalName] = useState(false);
 
   const centralStats = workspaceStats[UNIVERSITY_LEVEL_WORKSPACE_ID] || {
     workspaceId: UNIVERSITY_LEVEL_WORKSPACE_ID,
@@ -493,6 +501,30 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     }
   };
 
+  const handleSaveUniPortalName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeLegacyCentralPortalName(uniPortalNameDraft.trim());
+    if (!cleaned) {
+      onToast('Portal name cannot be empty.', 'warning');
+      return;
+    }
+    setSavingUniPortalName(true);
+    try {
+      await onUpdateUniversityBranding(
+        {
+          ...registry.universityBranding,
+          portalName: cleaned,
+          updatedAt: new Date().toISOString(),
+        },
+        false
+      );
+      setUniPortalNameDraft(cleaned);
+      setEditingUniPortalName(false);
+    } finally {
+      setSavingUniPortalName(false);
+    }
+  };
+
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uniName.trim()) {
@@ -506,6 +538,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
           universityName: uniName.trim(),
           universityShortName:
             normalizeLegacyBrandShortName(uniShort) || SYSTEM_BRAND_NAME,
+          ...(registry.universityBranding.portalName
+            ? { portalName: registry.universityBranding.portalName }
+            : {}),
           tagline: uniTagline.trim(),
           address: uniAddress.trim(),
           universityLogoDataUrl: uniLogo,
@@ -741,7 +776,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <h2 className="text-sm font-bold text-slate-900">
-                      University Level — Central University Portal
+                      {resolvedUniPortalName}
                     </h2>
                     <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1">
                       {isUniversityCentralActive && (
@@ -751,8 +786,43 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Create university-wide forms (Convocation, Central Admissions, Scholarships, Campus Events) completely separate from individual departments.
+                    Create university-wide forms (Convocation, Admissions, Scholarships, Campus Events) completely separate from individual departments.
                   </p>
+                  {editingUniPortalName && (
+                    <form
+                      onSubmit={handleSaveUniPortalName}
+                      className="mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 max-w-xl"
+                    >
+                      <input
+                        type="text"
+                        data-testid="uni-portal-rename-input"
+                        value={uniPortalNameDraft}
+                        onChange={(e) => setUniPortalNameDraft(e.target.value)}
+                        placeholder="e.g., University of Engineering and Technology Mardan — University Portal"
+                        className="flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 focus:outline-none focus:border-[var(--brand-primary)]"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="submit"
+                          disabled={savingUniPortalName || !uniPortalNameDraft.trim()}
+                          data-testid="uni-portal-rename-save-btn"
+                          className="min-h-[36px] px-3 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          {savingUniPortalName ? 'Syncing…' : 'Save & Sync Cloud'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUniPortalNameDraft(resolvedUniPortalName);
+                            setEditingUniPortalName(false);
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-xs font-semibold hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-xs text-slate-600 tabular-nums">
                     <span>
                       <strong className="text-slate-900">{centralStats.formsCount}</strong> forms
@@ -774,6 +844,17 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="uni-portal-rename-btn"
+                  onClick={() => {
+                    setUniPortalNameDraft(resolvedUniPortalName);
+                    setEditingUniPortalName((v) => !v);
+                  }}
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Rename Portal
+                </button>
                 <button
                   type="button"
                   data-testid="uni-create-central-form-btn"
@@ -1283,7 +1364,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     {uniName || 'University Name'}
                   </p>
                   <p className="text-[11px] font-semibold mt-0.5" style={{ color: uniAccent }}>
-                    {registry.departments[0]?.departmentName || 'University Central Administration'} · Official Report
+                    {registry.departments[0]?.departmentName || resolvedUniPortalName} · Official Report
                   </p>
                   <p className="text-[10px] text-slate-500 truncate mt-0.5">
                     {uniTagline || 'Academic Excellence'} · {uniAddress || 'Main Campus'}
@@ -1294,7 +1375,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
               <div className="space-y-2 text-[11px]">
                 <div className="flex items-center justify-between text-slate-500 font-mono">
                   <span>
-                    Ref: {uniShort || 'UNIV'}-{registry.departments[0]?.shortCode || 'CENTRAL'}/{new Date().getFullYear()}/001
+                    Ref: {uniShort || 'UNIV'}-{registry.departments[0]?.shortCode || 'UNI'}/{new Date().getFullYear()}/001
                   </span>
                   <span>Date: {new Date().toLocaleDateString()}</span>
                 </div>

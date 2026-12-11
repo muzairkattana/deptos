@@ -48,6 +48,7 @@ import {
   computeDepartmentAccessDocId,
   DEPT_ACCESS_DOC_PREFIX,
   normalizeDepartmentEmail,
+  normalizeLegacyCentralPortalName,
   UNIVERSITY_MASTER_CONFIG_ID,
   verifyDepartmentPassword,
 } from '../utils/universityAdmin';
@@ -237,7 +238,10 @@ function sanitizeBrandingForFirestore(
 ): Record<string, string> {
   const out: Record<string, string> = {
     universityName: truncateString(branding.universityName || '', 160),
-    departmentName: truncateString(branding.departmentName || '', 160),
+    departmentName: truncateString(
+      normalizeLegacyCentralPortalName(branding.departmentName || ''),
+      160
+    ),
     tagline: truncateString(branding.tagline || '', 200),
     address: truncateString(branding.address || '', 240),
     refPrefix: truncateString(branding.refPrefix || 'DEPT', 24),
@@ -988,7 +992,7 @@ export async function fetchPublicFormFromFirestore(
       typeof brandingRaw.universityShortName === 'string'
         ? brandingRaw.universityShortName
         : undefined,
-    departmentName: String(brandingRaw.departmentName || ''),
+    departmentName: normalizeLegacyCentralPortalName(String(brandingRaw.departmentName || '')),
     tagline: String(brandingRaw.tagline || ''),
     address: String(brandingRaw.address || ''),
     logoDataUrl: String(brandingRaw.logoDataUrl || ''),
@@ -2161,7 +2165,10 @@ export async function saveWorkspaceConfigToFirestore(
   const cleanSettings: Record<string, unknown> = {
     universityName: truncateString(settings.universityName || '', 160),
     universityShortName: truncateString(settings.universityShortName || '', 40),
-    departmentName: truncateString(settings.departmentName || '', 160),
+    departmentName: truncateString(
+      normalizeLegacyCentralPortalName(settings.departmentName || ''),
+      160
+    ),
     tagline: truncateString(settings.tagline || '', 200),
     address: truncateString(settings.address || '', 240),
     adminName: truncateString(settings.adminName || '', 120),
@@ -2252,6 +2259,35 @@ export async function saveWorkspaceConfigToFirestore(
   }
 }
 
+export async function fetchWorkspaceConfigFromFirestore(
+  configId = 'primary'
+): Promise<Partial<DeptSettings> | null> {
+  if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) return null;
+  const safeConfigId = sanitizeFirestoreId(configId, 'primary');
+  try {
+    const snap = await getDoc(doc(db, 'workspaceConfig', safeConfigId));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (d?.settings && typeof d.settings === 'object') {
+      const raw = d.settings as Partial<DeptSettings>;
+      const normalized: Partial<DeptSettings> = {
+        ...raw,
+        ...(typeof raw.departmentName === 'string' && raw.departmentName.trim()
+          ? { departmentName: normalizeLegacyCentralPortalName(raw.departmentName) }
+          : {}),
+      };
+      markCloudWriteSynced(`workspaceConfig:${safeConfigId}`, d.settings);
+      return normalized;
+    }
+    return null;
+  } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      tripFirestoreQuotaGuard(error);
+    }
+    return null;
+  }
+}
+
 export function subscribeToWorkspaceConfig(
   onSettings: (patch: Partial<DeptSettings>) => void,
   onError?: (err: Error) => void,
@@ -2266,7 +2302,13 @@ export function subscribeToWorkspaceConfig(
       const d = snap.data();
       if (d?.settings && typeof d.settings === 'object') {
         markCloudWriteSynced(`workspaceConfig:${safeConfigId}`, d.settings);
-        onSettings(d.settings as Partial<DeptSettings>);
+        const raw = d.settings as Partial<DeptSettings>;
+        onSettings({
+          ...raw,
+          ...(typeof raw.departmentName === 'string' && raw.departmentName.trim()
+            ? { departmentName: normalizeLegacyCentralPortalName(raw.departmentName) }
+            : {}),
+        });
       }
     },
     (error) => {
@@ -3579,9 +3621,13 @@ export async function saveUniversityRegistryToFirestore(
   const configId = UNIVERSITY_MASTER_CONFIG_ID;
   const docPath = `workspaceConfig/${configId}`;
 
+  const cleanPortalName = normalizeLegacyCentralPortalName(
+    registry.universityBranding.portalName || ''
+  );
   const safeBranding: UniversityBrandingConfig = {
     universityName: truncateString(registry.universityBranding.universityName || '', 160),
     universityShortName: truncateString(registry.universityBranding.universityShortName || '', 40),
+    ...(cleanPortalName ? { portalName: truncateString(cleanPortalName, 160) } : {}),
     tagline: truncateString(registry.universityBranding.tagline || '', 200),
     address: truncateString(registry.universityBranding.address || '', 240),
     universityLogoDataUrl:
@@ -3671,6 +3717,10 @@ export function subscribeToUniversityRegistry(
       const departments = Array.isArray(s.departments)
         ? (s.departments as DepartmentPortalAccount[])
         : [];
+      const remotePortalName =
+        typeof uniRaw.portalName === 'string' && uniRaw.portalName.trim()
+          ? normalizeLegacyCentralPortalName(uniRaw.portalName)
+          : undefined;
       onRegistry({
         universityBranding: {
           universityName: String(uniRaw.universityName || ''),
@@ -3678,6 +3728,7 @@ export function subscribeToUniversityRegistry(
             typeof uniRaw.universityShortName === 'string'
               ? uniRaw.universityShortName
               : undefined,
+          ...(remotePortalName ? { portalName: remotePortalName } : {}),
           tagline: String(uniRaw.tagline || ''),
           address: String(uniRaw.address || ''),
           universityLogoDataUrl: String(uniRaw.universityLogoDataUrl || ''),

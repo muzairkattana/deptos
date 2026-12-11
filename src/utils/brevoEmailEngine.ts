@@ -7,6 +7,7 @@ import {
 } from './deptLogic';
 import { getCertificateId, resolveParticipantNameForRecord } from './certificateEngine';
 import { getRecordAttendance } from './attendanceEngine';
+import { normalizeLegacyCentralPortalName } from './universityAdmin';
 
 export type EmailAudienceMode = 'all_participants' | 'specific_form' | 'category' | 'contacts';
 
@@ -825,17 +826,19 @@ export function resolveEmailBrandIdentity(
   settings: Pick<DeptSettings, 'universityName' | 'departmentName' | 'departmentId'>
 ): ResolvedEmailBrandIdentity {
   const rawUni = String(settings.universityName || '').trim();
-  const rawDept = String(settings.departmentName || '').trim();
+  const rawDept = normalizeLegacyCentralPortalName(settings.departmentName);
 
   const uniNorm = rawUni.toLowerCase();
   const deptNorm = rawDept.toLowerCase();
 
-  // Case 1: Department name starts with or equals the university name (e.g. Central Portal)
+  // Case 1: Department/Portal name starts with or equals the university name (e.g. University Portal)
   if (rawUni && rawDept && (deptNorm === uniNorm || deptNorm.startsWith(uniNorm))) {
-    const remainder = rawDept
-      .slice(rawUni.length)
-      .replace(/^[\s—–\-|:,/]+/, '')
-      .trim();
+    const remainder = normalizeLegacyCentralPortalName(
+      rawDept
+        .slice(rawUni.length)
+        .replace(/^[\s—–\-|:,/]+/, '')
+        .trim()
+    );
 
     if (remainder) {
       return {
@@ -848,7 +851,7 @@ export function resolveEmailBrandIdentity(
     }
 
     return {
-      mastheadKicker: 'Official Portal',
+      mastheadKicker: 'University Portal',
       mastheadTitle: rawUni,
       footerOrgLine: rawUni,
       signaturePrimary: rawUni,

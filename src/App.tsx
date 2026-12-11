@@ -97,6 +97,7 @@ import {
   fetchPublicFormFromFirestore,
   fetchStaffPortalSnapshotFromFirestore,
   fetchVerificationPassFromFirestore,
+  fetchWorkspaceConfigFromFirestore,
   mirrorStudentEntriesToServer,
   publishPublicFormToFirestore,
   revokeAllStaffDevicesInFirestore,
@@ -359,8 +360,11 @@ import {
   isValidDepartmentEmail,
   makeWorkspaceScopedDocId,
   normalizeDepartmentEmail,
+  normalizeLegacyCentralPortalName,
   readLocalUniversityRegistry,
   removeDepartmentFromRegistry,
+  resolveUniversityPortalName,
+  resolveUniversityPortalShortLabel,
   saveLocalUniversityRegistry,
   type DepartmentWorkspaceStats,
 } from './utils/universityAdmin';
@@ -930,7 +934,15 @@ export default function App() {
     ) => {
       const data = stripLegacySampleData(rawData);
       const wsId = wsSession.workspaceId || PRIMARY_WORKSPACE_ID;
-      const mergedSettings: DeptSettings = { ...DEFAULT_SETTINGS, ...data.settings };
+      const rawMergedSettings: DeptSettings = { ...DEFAULT_SETTINGS, ...data.settings };
+      const normalizedDeptName = normalizeLegacyCentralPortalName(rawMergedSettings.departmentName);
+      const mergedSettings: DeptSettings = {
+        ...rawMergedSettings,
+        departmentName:
+          wsId === UNIVERSITY_LEVEL_WORKSPACE_ID && !normalizedDeptName
+            ? resolveUniversityPortalName(universityRegistryRef.current.universityBranding)
+            : normalizedDeptName || rawMergedSettings.departmentName,
+      };
       // Strictly isolate every collection to THIS portal workspace AND strip permanently deleted forms
       const deletedSet = permanentDeletedFormIdsRef.current;
       const nextForms = filterItemsByWorkspaceId(
@@ -1170,7 +1182,9 @@ export default function App() {
           (await OrgDB.getWorkspaceData(UNIVERSITY_LEVEL_WORKSPACE_ID)) ||
           createBlankWorkspaceData(UNIVERSITY_LEVEL_WORKSPACE_ID, {
             universityName: universityRegistryRef.current.universityBranding.universityName,
-            departmentName: `${universityRegistryRef.current.universityBranding.universityName || 'University'} — Central Portal`,
+            departmentName: resolveUniversityPortalName(
+              universityRegistryRef.current.universityBranding
+            ),
             adminName: 'University Administration',
             adminEmail: '',
             tagline: universityRegistryRef.current.universityBranding.tagline,
@@ -3759,9 +3773,12 @@ export default function App() {
         body: JSON.stringify(merged),
       }).catch(() => {});
 
-      // Propagate remote university & active department logo updates immediately into the open portal settings
+      // Propagate remote university & active portal logo/name updates immediately into the open portal settings
       const currentWsId = activeWorkspaceIdRef.current;
-      const matchingDept = merged.departments.find((d) => d.workspaceId === currentWsId);
+      const matchingDept =
+        currentWsId === UNIVERSITY_LEVEL_WORKSPACE_ID
+          ? createUniversityLevelPortalDescriptor(merged.universityBranding)
+          : merged.departments.find((d) => d.workspaceId === currentWsId);
       setSettings((prev) => {
         const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
           prev,
@@ -3814,7 +3831,10 @@ export default function App() {
             saveLocalUniversityRegistry(merged);
 
             const currentWsId = activeWorkspaceIdRef.current;
-            const matchingDept = merged.departments.find((d) => d.workspaceId === currentWsId);
+            const matchingDept =
+              currentWsId === UNIVERSITY_LEVEL_WORKSPACE_ID
+                ? createUniversityLevelPortalDescriptor(merged.universityBranding)
+                : merged.departments.find((d) => d.workspaceId === currentWsId);
             setSettings((prev) => {
               const { nextSettings, changed } = mergeRemoteBrandingIntoSettings(
                 prev,
@@ -4288,15 +4308,12 @@ export default function App() {
       });
     };
 
-    // Central University Portal strictly bound ONLY to UNIVERSITY_LEVEL_WORKSPACE_ID (never mixes department data)
+    // University Portal strictly bound ONLY to UNIVERSITY_LEVEL_WORKSPACE_ID (never mixes department data)
     addWorkspaceEntry({
       portalId: UNIVERSITY_LEVEL_PORTAL_ID,
       workspaceId: UNIVERSITY_LEVEL_WORKSPACE_ID,
-      departmentName:
-        universityRegistry.universityBranding.universityName
-          ? `${universityRegistry.universityBranding.universityName} (Central)`
-          : 'University Central Portal',
-      shortCode: universityRegistry.universityBranding.universityShortName || 'CENTRAL',
+      departmentName: resolveUniversityPortalName(universityRegistry.universityBranding),
+      shortCode: universityRegistry.universityBranding.universityShortName || 'UNIV',
       isCentralPortal: true,
     });
 
@@ -4340,9 +4357,7 @@ export default function App() {
     const deptNameByWsId = new Map<string, string>();
     deptNameByWsId.set(
       UNIVERSITY_LEVEL_WORKSPACE_ID,
-      universityRegistry.universityBranding.universityName
-        ? `${universityRegistry.universityBranding.universityName} — Central Portal`
-        : 'University Central Portal'
+      resolveUniversityPortalName(universityRegistry.universityBranding)
     );
     for (const dept of universityRegistry.departments) {
       deptNameByWsId.set(dept.workspaceId, dept.departmentName);
@@ -4467,10 +4482,22 @@ export default function App() {
         // Non-blocking fallback to local OrgDB
       }
 
+      // Pull latest cloud workspaceConfig from Firestore so fresh devices & accounts hydrate the saved portal name & branding immediately
+      let cloudWorkspaceSettings: Partial<DeptSettings> | null = null;
+      if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+        const configDocId = getWorkspaceConfigDocId(dept.workspaceId, PRIMARY_WORKSPACE_ID);
+        cloudWorkspaceSettings = await fetchWorkspaceConfigFromFirestore(configDocId).catch(
+          () => null
+        );
+      }
+
       if (!wsData) {
         wsData = createBlankWorkspaceData(dept.workspaceId, {
           universityName: branding.universityName,
-          departmentName: dept.departmentName,
+          departmentName:
+            (cloudWorkspaceSettings?.departmentName &&
+              normalizeLegacyCentralPortalName(cloudWorkspaceSettings.departmentName)) ||
+            dept.departmentName,
           adminName: dept.coordinatorName,
           adminEmail: dept.email,
           tagline: branding.tagline,
@@ -4478,10 +4505,28 @@ export default function App() {
         });
       }
 
+      const mergedRawSettings: DeptSettings = {
+        ...DEFAULT_SETTINGS,
+        ...wsData.settings,
+        ...(cloudWorkspaceSettings || {}),
+      };
+      // Preserve a cloud-synced custom portal name on the University Portal if branding.portalName wasn't set yet
+      const effectiveDeptDescriptor: DepartmentPortalAccount =
+        isUniversityLevelPortalId(dept.id) &&
+        !branding.portalName?.trim() &&
+        cloudWorkspaceSettings?.departmentName?.trim()
+          ? {
+              ...dept,
+              departmentName: normalizeLegacyCentralPortalName(
+                cloudWorkspaceSettings.departmentName
+              ),
+            }
+          : dept;
+
       const brandedSettings = applyUniversityBrandingToDepartmentSettings(
-        { ...DEFAULT_SETTINGS, ...wsData.settings },
+        mergedRawSettings,
         branding,
-        dept
+        effectiveDeptDescriptor
       );
       const deletedSet = permanentDeletedFormIdsRef.current;
       const baseForms = filterItemsByWorkspaceId(
@@ -4925,7 +4970,7 @@ export default function App() {
       });
       showToast(
         isUniversityLevelPortalId(deptId)
-          ? 'Switched to University Level (Central University Portal).'
+          ? `Switched to ${target.departmentName}.`
           : `Opened ${target.departmentName} portal.`,
         'success'
       );
@@ -4937,55 +4982,131 @@ export default function App() {
     async (nextBranding: UniversityBrandingConfig, applyToAllDepartments: boolean) => {
       const current = universityRegistryRef.current;
       const now = new Date().toISOString();
+      const cleanedBranding: UniversityBrandingConfig = {
+        ...nextBranding,
+        portalName: nextBranding.portalName?.trim()
+          ? normalizeLegacyCentralPortalName(nextBranding.portalName.trim())
+          : undefined,
+        updatedAt: now,
+      };
       const nextRegistry: UniversityRegistryState = {
         ...current,
-        universityBranding: { ...nextBranding, updatedAt: now },
+        universityBranding: cleanedBranding,
         updatedAt: now,
       };
 
-      // Propagate Official University Logo & Branding onto University-Level + ALL department OrgDB workspaces
-      if (applyToAllDepartments) {
-        const targets = [
-          createUniversityLevelPortalDescriptor(nextBranding),
-          ...nextRegistry.departments,
-        ];
-        for (const dept of targets) {
-          try {
-            const wsData =
-              (await OrgDB.getWorkspaceData(dept.workspaceId)) ||
-              createBlankWorkspaceData(dept.workspaceId, {
-                universityName: nextBranding.universityName,
-                departmentName: dept.departmentName,
-                adminName: dept.coordinatorName,
-                adminEmail: dept.email,
-                tagline: nextBranding.tagline,
-              });
-            const brandedSettings = applyUniversityBrandingToDepartmentSettings(
-              wsData.settings,
-              nextBranding,
-              dept
-            );
-            await OrgDB.saveWorkspaceData({
-              ...wsData,
-              settings: brandedSettings,
-              updatedAt: now,
+      const uniPortalDescriptor = createUniversityLevelPortalDescriptor(cleanedBranding);
+      const targets = applyToAllDepartments
+        ? [uniPortalDescriptor, ...nextRegistry.departments]
+        : [uniPortalDescriptor];
+
+      // Propagate Official University Logo, Portal Name & Branding onto University Portal + Department workspaces, Firestore workspaceConfig & existing publicForms
+      for (const dept of targets) {
+        try {
+          const wsData =
+            (await OrgDB.getWorkspaceData(dept.workspaceId)) ||
+            createBlankWorkspaceData(dept.workspaceId, {
+              universityName: cleanedBranding.universityName,
+              departmentName: dept.departmentName,
+              adminName: dept.coordinatorName,
+              adminEmail: dept.email,
+              tagline: cleanedBranding.tagline,
+              includeStarterForm: false,
             });
-          } catch {
-            // Non-blocking
+          const brandedSettings = applyUniversityBrandingToDepartmentSettings(
+            wsData.settings,
+            cleanedBranding,
+            dept
+          );
+          const nextWsPayload: WorkspacePersistedData = {
+            ...wsData,
+            settings: brandedSettings,
+            updatedAt: now,
+          };
+          await OrgDB.saveWorkspaceData(nextWsPayload);
+
+          // Mirror to Express server
+          void fetch(`/api/university/workspaces/${encodeURIComponent(dept.workspaceId)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'DeptOS-Admin',
+            },
+            body: JSON.stringify({ data: nextWsPayload }),
+          }).catch(() => {});
+
+          // Push updated workspaceConfig + republish existing forms to Firestore & Express so every existing form shows the new portal name everywhere
+          const cfgDocId = getWorkspaceConfigDocId(dept.workspaceId, PRIMARY_WORKSPACE_ID);
+          if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+            void saveWorkspaceConfigToFirestore(brandedSettings, firebaseUser.uid, cfgDocId).catch(
+              () => {}
+            );
           }
+
+          const deletedSet = permanentDeletedFormIdsRef.current;
+          const wsFormMap = new Map<string, DeptForm>();
+          for (const f of nextWsPayload.forms || []) {
+            if (f?.id && !deletedSet.has(f.id)) wsFormMap.set(f.id, f);
+          }
+          for (const cf of filterItemsByWorkspaceId(
+            allRemoteFormsRef.current,
+            dept.workspaceId,
+            PRIMARY_WORKSPACE_ID
+          )) {
+            if (cf?.id && !deletedSet.has(cf.id) && !wsFormMap.has(cf.id)) {
+              wsFormMap.set(cf.id, cf);
+            }
+          }
+          if (activeWorkspaceIdRef.current === dept.workspaceId) {
+            for (const lf of formsRef.current) {
+              if (lf?.id && !deletedSet.has(lf.id)) wsFormMap.set(lf.id, lf);
+            }
+          }
+          const liveBranding = extractPublicBranding(brandedSettings);
+          for (const existingForm of Array.from(wsFormMap.values()).slice(0, 60)) {
+            if (!existingForm.title?.trim()) continue;
+            if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+              void publishPublicFormToFirestore(
+                existingForm,
+                liveBranding,
+                dept.workspaceId,
+                firebaseUser.uid
+              ).catch(() => {});
+            }
+            void fetch(`/api/public-forms/${encodeURIComponent(existingForm.id)}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                workspaceId: dept.workspaceId,
+                form: existingForm,
+                branding: liveBranding,
+              }),
+            }).catch(() => {});
+          }
+        } catch {
+          // Non-blocking
         }
       }
 
-      // Immediately update active workspace settings so Header, Sidebar, and PDF reports reflect new University Logo
-      setSettings((prev) => applyUniversityBrandingToDepartmentSettings(prev, nextBranding));
+      // Immediately update active workspace settings so Header, Sidebar, Emails, and PDF reports reflect changes right away
+      const activeWs = activeWorkspaceIdRef.current;
+      const activeDeptMatch =
+        activeWs === UNIVERSITY_LEVEL_WORKSPACE_ID
+          ? uniPortalDescriptor
+          : nextRegistry.departments.find((d) => d.workspaceId === activeWs);
+      setSettings((prev) =>
+        applyUniversityBrandingToDepartmentSettings(prev, cleanedBranding, activeDeptMatch)
+      );
 
-      await persistUniversityRegistry(nextRegistry, { syncAllDepts: true });
+      await persistUniversityRegistry(nextRegistry, { syncAllDepts: applyToAllDepartments });
       showToast(
-        `Official University Logo & branding applied across University Central & all ${nextRegistry.departments.length} department portals!`,
+        applyToAllDepartments
+          ? `Official University branding & portal name synced across ${resolveUniversityPortalShortLabel(cleanedBranding)}, all ${nextRegistry.departments.length} department portals & existing forms!`
+          : `Portal name updated to "${uniPortalDescriptor.departmentName}" and synced to cloud & existing forms!`,
         'success'
       );
     },
-    [persistUniversityRegistry, showToast]
+    [firebaseUser, persistUniversityRegistry, showToast]
   );
 
   const handleDepartmentSignOut = useCallback(
@@ -5121,7 +5242,7 @@ export default function App() {
         } else if (!activeDept) {
           const currentWsId = activeWorkspaceIdRef.current;
           const activeLabel = isUniversityLevelPortalId(activeDepartmentId)
-            ? 'University Level (Central)'
+            ? resolveUniversityPortalShortLabel(universityRegistryRef.current.universityBranding)
             : settingsRef.current.departmentName;
           await fetch('/api/university/device-heartbeat', {
             method: 'POST',
@@ -5400,50 +5521,194 @@ export default function App() {
     showToast('Signed out.', 'info');
   };
 
-  const handleUpdateSettings = useCallback(
-    (patch: Partial<DeptSettings>) => {
-      const nextSettings: DeptSettings = { ...settingsRef.current, ...patch };
-      setSettings(nextSettings);
+  const portalBrandingCloudSyncTimerRef = useRef<number | null>(null);
 
-      const brandingChanged =
-        patch.logoDataUrl !== undefined ||
-        patch.universityLogoDataUrl !== undefined ||
-        patch.departmentName !== undefined;
-      if (!brandingChanged) return;
-
+  const syncPortalBrandingToCloudAndForms = useCallback(
+    async (
+      targetSettings: DeptSettings,
+      patch: Partial<DeptSettings>,
+      options?: { notify?: boolean }
+    ): Promise<{ formsSynced: number }> => {
       const activeWsId = activeWorkspaceIdRef.current || PRIMARY_WORKSPACE_ID;
       const nowIso = new Date().toISOString();
+      const cleanedSettings: DeptSettings = {
+        ...targetSettings,
+        departmentName:
+          normalizeLegacyCentralPortalName(targetSettings.departmentName) ||
+          targetSettings.departmentName,
+      };
 
-      // Reconcile department or university logo change back into University Registry & online cloud/server sync immediately
-      if (!departmentSessionRef.current && !staffSessionRef.current) {
+      // 1. Save immediately to local OrgDB and mirror workspace snapshot to Express server
+      const wsPayload: WorkspacePersistedData = {
+        workspaceId: activeWsId,
+        forms: formsRef.current,
+        records: recordsRef.current,
+        contacts: contactsRef.current,
+        notes: notesRef.current,
+        settings: cleanedSettings,
+        updatedAt: nowIso,
+      };
+      await OrgDB.saveWorkspaceData(wsPayload).catch(() => {});
+
+      const activeDeptSess = departmentSessionRef.current;
+      const serverHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (
+        activeDeptSess?.token &&
+        !activeDeptSess.token.startsWith('local-') &&
+        !activeDeptSess.token.startsWith('cloud-')
+      ) {
+        serverHeaders.Authorization = `Bearer ${activeDeptSess.token}`;
+      } else if (!staffSessionRef.current) {
+        serverHeaders['X-Requested-With'] = 'DeptOS-Admin';
+      }
+      void fetch(`/api/university/workspaces/${encodeURIComponent(activeWsId)}`, {
+        method: 'PUT',
+        headers: serverHeaders,
+        body: JSON.stringify({ data: wsPayload }),
+      }).catch(() => {});
+
+      // 2. Reconcile portal name / branding back into University Registry (Firestore + Express + dropdowns)
+      if (!staffSessionRef.current) {
         const reconciled = reconcileLogoUpdateIntoRegistry(
           universityRegistryRef.current,
           activeWsId,
           {
-            logoDataUrl: patch.logoDataUrl,
-            universityLogoDataUrl: patch.universityLogoDataUrl,
-            departmentName: patch.departmentName,
+            logoDataUrl: patch.logoDataUrl ?? cleanedSettings.logoDataUrl,
+            universityLogoDataUrl:
+              patch.universityLogoDataUrl ?? cleanedSettings.universityLogoDataUrl,
+            departmentName: patch.departmentName ?? cleanedSettings.departmentName,
+            universityName: patch.universityName,
+            universityShortName: patch.universityShortName,
+            tagline: patch.tagline,
+            address: patch.address,
           },
           nowIso
         );
         if (reconciled.changed) {
-          void persistUniversityRegistry(reconciled.nextRegistry, {
+          await persistUniversityRegistry(reconciled.nextRegistry, {
             changedDeptIds: reconciled.changedDeptId ? [reconciled.changedDeptId] : undefined,
             syncAllDepts: reconciled.universityBrandingChanged,
           });
         }
       }
 
-      // Immediately push updated logo into Firestore workspaceConfig without waiting for debounce
+      // 3. Push updated settings to Firestore workspaceConfig/{configDocId} immediately
       if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
         const configDocId = getWorkspaceConfigDocId(activeWsId, PRIMARY_WORKSPACE_ID);
-        void saveWorkspaceConfigToFirestore(nextSettings, firebaseUser.uid, configDocId).catch(
+        await saveWorkspaceConfigToFirestore(cleanedSettings, firebaseUser.uid, configDocId).catch(
           () => {}
         );
       }
+
+      // 4. Immediately republish ALL existing forms in this workspace to Firestore /publicForms & Express so every existing form link & cross-device view shows the new portal name everywhere
+      const deletedSet = permanentDeletedFormIdsRef.current;
+      const mergedWsForms = new Map<string, DeptForm>();
+      for (const f of formsRef.current) {
+        if (f?.id && !deletedSet.has(f.id)) mergedWsForms.set(f.id, f);
+      }
+      for (const cf of filterItemsByWorkspaceId(
+        allRemoteFormsRef.current,
+        activeWsId,
+        PRIMARY_WORKSPACE_ID
+      )) {
+        if (cf?.id && !deletedSet.has(cf.id) && !mergedWsForms.has(cf.id)) {
+          mergedWsForms.set(cf.id, cf);
+        }
+      }
+      const liveBranding = extractPublicBranding(cleanedSettings);
+      let formsSynced = 0;
+      for (const existingForm of Array.from(mergedWsForms.values()).slice(0, 60)) {
+        if (!existingForm.title?.trim()) continue;
+        const payloadForm = hasAnyActiveQuota(existingForm)
+          ? { ...existingForm, liveQuotaCounts: computeQuotaCounts(existingForm, recordsRef.current) }
+          : existingForm;
+        if (isFirestoreConfigured && firebaseUser && !isFirestoreQuotaPaused()) {
+          await publishPublicFormToFirestore(
+            payloadForm,
+            liveBranding,
+            activeWsId,
+            firebaseUser.uid
+          ).catch(() => {});
+        }
+        void fetch(`/api/public-forms/${encodeURIComponent(existingForm.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: activeWsId,
+            form: payloadForm,
+            branding: liveBranding,
+          }),
+        }).catch(() => {});
+        formsSynced += 1;
+      }
+
+      if (options?.notify) {
+        showToast(
+          formsSynced > 0
+            ? `Portal name "${cleanedSettings.departmentName}" synced to Cloud Storage & ${formsSynced} existing form${formsSynced === 1 ? '' : 's'}!`
+            : `Portal name "${cleanedSettings.departmentName}" synced to Cloud Storage across all devices!`,
+          'success'
+        );
+      }
+
+      return { formsSynced };
     },
-    [firebaseUser, persistUniversityRegistry]
+    [firebaseUser, persistUniversityRegistry, showToast]
   );
+
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<DeptSettings>) => {
+      const nextSettings: DeptSettings = { ...settingsRef.current, ...patch };
+      settingsRef.current = nextSettings;
+      setSettings(nextSettings);
+
+      const brandingChanged =
+        patch.logoDataUrl !== undefined ||
+        patch.universityLogoDataUrl !== undefined ||
+        patch.departmentName !== undefined ||
+        patch.universityName !== undefined ||
+        patch.universityShortName !== undefined ||
+        patch.tagline !== undefined ||
+        patch.address !== undefined;
+      if (!brandingChanged) return;
+
+      // Logos sync immediately; text edits debounce 550ms so typing doesn't spam Firestore per character
+      const isLogoEdit =
+        patch.logoDataUrl !== undefined || patch.universityLogoDataUrl !== undefined;
+      if (portalBrandingCloudSyncTimerRef.current !== null) {
+        window.clearTimeout(portalBrandingCloudSyncTimerRef.current);
+        portalBrandingCloudSyncTimerRef.current = null;
+      }
+      if (isLogoEdit) {
+        void syncPortalBrandingToCloudAndForms(nextSettings, patch);
+      } else {
+        portalBrandingCloudSyncTimerRef.current = window.setTimeout(() => {
+          portalBrandingCloudSyncTimerRef.current = null;
+          void syncPortalBrandingToCloudAndForms(settingsRef.current, patch);
+        }, 550);
+      }
+    },
+    [syncPortalBrandingToCloudAndForms]
+  );
+
+  const handleSyncPortalNameToCloudNow = useCallback(async () => {
+    if (portalBrandingCloudSyncTimerRef.current !== null) {
+      window.clearTimeout(portalBrandingCloudSyncTimerRef.current);
+      portalBrandingCloudSyncTimerRef.current = null;
+    }
+    const currentSettings = settingsRef.current;
+    await syncPortalBrandingToCloudAndForms(
+      currentSettings,
+      {
+        departmentName: currentSettings.departmentName,
+        universityName: currentSettings.universityName,
+        universityShortName: currentSettings.universityShortName,
+        tagline: currentSettings.tagline,
+        address: currentSettings.address,
+      },
+      { notify: true }
+    );
+  }, [syncPortalBrandingToCloudAndForms]);
 
   const reportFirestoreWriteError = useCallback(
     (err: unknown) => {
@@ -5555,9 +5820,10 @@ export default function App() {
     );
     setForms(nextFormsList);
 
-    // Immediately propagate status / closedMessage / certificate claim config changes to live public endpoints so closing or locking a form takes effect right away
+    // Immediately propagate title / status / closedMessage / certificate claim config changes to live public endpoints
     const lifecycleChanged =
       !previous ||
+      previous.title !== normalizedUpdated.title ||
       previous.status !== normalizedUpdated.status ||
       (previous.closedMessage || '') !== (normalizedUpdated.closedMessage || '') ||
       (previous.closeAt || '') !== (normalizedUpdated.closeAt || '') ||
@@ -10283,9 +10549,9 @@ export default function App() {
                     }}
                     className="block w-full max-w-full min-w-0 min-h-[38px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
                   >
-                    <optgroup label="University Level (All-University)">
+                    <optgroup label="University Portal">
                       <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
-                        University Level — {normalizeLegacyBrandShortName(universityRegistry.universityBranding.universityShortName) || SYSTEM_BRAND_NAME} (Central Portal)
+                        {resolveUniversityPortalName(universityRegistry.universityBranding)}
                       </option>
                     </optgroup>
                     <optgroup label="Department Portals">
@@ -10874,7 +11140,7 @@ export default function App() {
                       departmentSession?.sessionId || universityDeviceSessionIdRef.current,
                     workspaceId: activeWorkspaceId,
                     departmentName: isUniversityLevelPortalId(activeDepartmentId)
-                      ? 'University Level (Central)'
+                      ? resolveUniversityPortalShortLabel(universityRegistry.universityBranding)
                       : settings.departmentName,
                   }}
                   departmentName={settings.departmentName}
@@ -10912,11 +11178,12 @@ export default function App() {
                   activePortalRole={activePortalRole}
                   portalContextName={
                     isUniversityLevelPortalId(activeDepartmentId)
-                      ? 'University Central Portal'
+                      ? resolveUniversityPortalName(universityRegistry.universityBranding)
                       : settings.departmentName
                   }
                   lastCloudSyncLabel={lastFirestoreSyncLabel}
                   onUpdateSettings={handleUpdateSettings}
+                  onSyncPortalNameToCloud={handleSyncPortalNameToCloudNow}
                   onSaveStaffAccounts={handleSaveStaffAccounts}
                   onRefreshStaffDevices={handleRefreshStaffDevices}
                   onRevokeStaffDevice={handleRevokeStaffDevice}

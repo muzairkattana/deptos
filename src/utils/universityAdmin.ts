@@ -20,6 +20,54 @@ export function isUniversityLevelPortalId(id: string | null | undefined): boolea
   return id === UNIVERSITY_LEVEL_PORTAL_ID;
 }
 
+/**
+ * Normalizes legacy persisted "Central Portal" / "Central University Portal" labels
+ * into "University Portal" while leaving any user-customized portal name completely intact.
+ */
+export function normalizeLegacyCentralPortalName(raw: string | null | undefined): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/\bUniversity\s+Central\s+Portal\b/gi, 'University Portal')
+    .replace(/\bCentral\s+University\s+Portal\b/gi, 'University Portal')
+    .replace(/\bCentral\s+Portal\b/gi, 'University Portal')
+    .replace(/\(\s*Central\s*\)/gi, '(University Portal)')
+    .replace(/\bUniversity\s+Central\s+Administration\b/gi, 'University Portal Administration')
+    .trim();
+}
+
+/**
+ * Resolves the active display name for the University Portal, preferring any cloud-synced
+ * custom `branding.portalName` and defaulting cleanly to "<University Name> — University Portal".
+ */
+export function resolveUniversityPortalName(
+  branding?: Partial<UniversityBrandingConfig> | null
+): string {
+  const custom = normalizeLegacyCentralPortalName(branding?.portalName);
+  if (custom) return custom;
+  const uni = String(branding?.universityName || '').trim();
+  return uni ? `${uni} — University Portal` : 'University Portal';
+}
+
+/**
+ * Resolves a concise label for dropdown badges, active device logs, and header pills.
+ */
+export function resolveUniversityPortalShortLabel(
+  branding?: Partial<UniversityBrandingConfig> | null
+): string {
+  const custom = normalizeLegacyCentralPortalName(branding?.portalName);
+  const uni = String(branding?.universityName || '').trim();
+  if (!custom) return 'University Portal';
+  if (uni && custom.toLowerCase().startsWith(uni.toLowerCase())) {
+    const remainder = custom
+      .slice(uni.length)
+      .replace(/^[\s—–\-|:,/]+/, '')
+      .trim();
+    return remainder || 'University Portal';
+  }
+  return custom;
+}
+
 export function createUniversityLevelPortalDescriptor(
   branding: UniversityBrandingConfig
 ): DepartmentPortalAccount {
@@ -31,9 +79,9 @@ export function createUniversityLevelPortalDescriptor(
   return {
     id: UNIVERSITY_LEVEL_PORTAL_ID,
     workspaceId: UNIVERSITY_LEVEL_WORKSPACE_ID,
-    departmentName: `${branding.universityName || 'University'} — Central Portal`,
+    departmentName: resolveUniversityPortalName(branding),
     shortCode: short,
-    refPrefix: `${short}-CENTRAL/${year}`,
+    refPrefix: `${short}-UNI/${year}`,
     hodName: 'Vice Chancellor / Registrar Office',
     coordinatorName: 'University Administration',
     email: '',
@@ -352,7 +400,9 @@ export function applyUniversityBrandingToDepartmentSettings(
 
   if (department) {
     if (department.id) next.departmentId = department.id;
-    if (department.departmentName) next.departmentName = department.departmentName;
+    if (department.departmentName) {
+      next.departmentName = normalizeLegacyCentralPortalName(department.departmentName);
+    }
     if (department.refPrefix) next.refPrefix = department.refPrefix;
     if (department.hodName) next.hodName = department.hodName;
     if (department.coordinatorName) next.adminName = department.coordinatorName;
@@ -360,6 +410,12 @@ export function applyUniversityBrandingToDepartmentSettings(
       next.logoDataUrl = department.logoDataUrl || '';
     } else if (!next.logoDataUrl && uniBranding.universityLogoDataUrl) {
       next.logoDataUrl = uniBranding.universityLogoDataUrl;
+    }
+  } else if (next.departmentId === UNIVERSITY_LEVEL_PORTAL_ID) {
+    if (uniBranding.portalName?.trim()) {
+      next.departmentName = normalizeLegacyCentralPortalName(uniBranding.portalName);
+    } else if (next.departmentName) {
+      next.departmentName = normalizeLegacyCentralPortalName(next.departmentName);
     }
   }
 
@@ -459,17 +515,22 @@ export function readLocalUniversityRegistry(): UniversityRegistryState | null {
     const normalizedShort =
       normalizeLegacyBrandShortName(parsed.universityBranding.universityShortName) ||
       SYSTEM_BRAND_NAME;
+    const normalizedPortalName = parsed.universityBranding.portalName
+      ? normalizeLegacyCentralPortalName(parsed.universityBranding.portalName)
+      : undefined;
     const sanitized: UniversityRegistryState = {
       ...stripCredentialsFromUniversityRegistry(parsed),
       universityBranding: {
         ...parsed.universityBranding,
         universityShortName: normalizedShort,
+        ...(normalizedPortalName ? { portalName: normalizedPortalName } : {}),
       },
     };
-    // Immediately rewrite if legacy cached password hashes or legacy DeptOS name existed in localStorage
+    // Immediately rewrite if legacy cached password hashes or legacy names existed in localStorage
     if (
       parsed.departments.some((d) => Boolean(d.passwordHash || d.passwordSalt)) ||
-      parsed.universityBranding.universityShortName !== normalizedShort
+      parsed.universityBranding.universityShortName !== normalizedShort ||
+      (parsed.universityBranding.portalName || '') !== (normalizedPortalName || '')
     ) {
       try {
         window.localStorage.setItem(UNIVERSITY_REGISTRY_STORAGE_KEY, JSON.stringify(sanitized));

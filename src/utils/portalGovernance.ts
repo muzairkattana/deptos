@@ -39,11 +39,11 @@ export const PORTAL_ROLE_MATRIX: PortalRoleResponsibility[] = [
     responsibilities: [
       'Create, pause, update credentials, or delete any Department Portal',
       'Control official University logo, accent theme, and report letterhead lock',
-      'Run University-Wide Central Forms (Convocation, Admissions, Scholarships)',
+      'Run University-Wide Portal Forms (Convocation, Admissions, Scholarships)',
       'Audit connected devices and revoke compromised portal sessions remotely',
     ],
     privacyBoundary:
-      'Full institutional governance with isolated workspaces per department and a separate University Central workspace.',
+      'Full institutional governance with isolated workspaces per department and a separate University Portal workspace.',
     capabilities: {
       manageDepartments: true,
       lockUniversityBranding: true,

@@ -681,6 +681,7 @@ export interface DepartmentPortalAccount {
   email: string;
   passwordHash: string;
   passwordSalt: string;
+  hasCredentials?: boolean;
   credentialVersion: number;
   active: boolean;
   logoDataUrl?: string;

@@ -91,6 +91,7 @@ import {
   deleteStaffActionFromFirestore,
   deleteStaffDeviceDocsInFirestore,
   fetchDeletedFormIdsFromFirestore,
+  fetchLiveAdminCloudSnapshot,
   fetchLiveContactsOnce,
   fetchLiveNotesOnce,
   fetchPublicFormFromFirestore,
@@ -639,6 +640,10 @@ export default function App() {
   const studentIndexFingerprintsRef = useRef<Map<string, string>>(new Map());
   const studentIndexSeededWsRef = useRef<string>('');
   const loadedToolsCloudWsRef = useRef<Set<string>>(new Set());
+  const allRemoteFormsRef = useRef<DeptForm[]>([]);
+  const allRawRemoteRecordsRef = useRef<FormRecord[]>([]);
+  const cloudSnapshotBootstrappedUidRef = useRef<string>('');
+  const [cloudCatalogVersion, setCloudCatalogVersion] = useState(0);
 
   useEffect(() => {
     const unsub = subscribeQuotaGuard((nextState) => {
@@ -1458,6 +1463,15 @@ export default function App() {
       } else {
         return;
       }
+      // Never let a brand-new unpopulated browser overwrite an existing server workspace snapshot with empty data
+      if (
+        payload.forms.length === 0 &&
+        payload.records.length === 0 &&
+        payload.contacts.length === 0 &&
+        payload.notes.length === 0
+      ) {
+        return;
+      }
       void fetch(`/api/university/workspaces/${encodeURIComponent(targetWsId)}`, {
         method: 'PUT',
         headers,
@@ -1629,69 +1643,192 @@ export default function App() {
     knownRemoteFormIdsRef.current = new Set();
     knownRemoteRecordIdsRef.current = new Set();
 
+    const applyRawRemoteRecordsForWorkspace = (
+      rawLiveRecords: FormRecord[],
+      notifyNewSubmissions: boolean
+    ) => {
+      if (activeWorkspaceIdRef.current !== currentWsId) return;
+
+      // Build allowed form IDs strictly for THIS portal workspace (excluding all deleted forms)
+      const allowedFormIds = new Set<string>(
+        formsRef.current
+          .filter((f) => !permanentDeletedFormIdsRef.current.has(f.id))
+          .map((f) => f.id)
+      );
+      for (const [fid, wsId] of remoteFormWorkspaceMapRef.current.entries()) {
+        if (wsId === currentWsId && !permanentDeletedFormIdsRef.current.has(fid)) {
+          allowedFormIds.add(fid);
+        }
+      }
+
+      const liveRecords = filterRecordsByWorkspaceForms(
+        rawLiveRecords.filter(
+          (r) =>
+            !isLegacySampleId(r.id) &&
+            !isLegacySampleId(r.formId) &&
+            !permanentDeletedFormIdsRef.current.has(r.formId)
+        ),
+        allowedFormIds
+      );
+      let newlyArrivedCount = 0;
+      const nextKnown = new Set(knownRecordIdsRef.current);
+      for (const lr of liveRecords) {
+        if (!nextKnown.has(lr.id)) {
+          if (notifyNewSubmissions && liveSubmissionsReadyRef.current) {
+            newlyArrivedCount++;
+          }
+          nextKnown.add(lr.id);
+        }
+      }
+      knownRecordIdsRef.current = nextKnown;
+      if (notifyNewSubmissions) {
+        liveSubmissionsReadyRef.current = true;
+      }
+
+      const nowRec = Date.now();
+      const recReconciled = reconcileRemoteRecordsWithDeletions({
+        localRecords: recordsRef.current,
+        remoteRecords: liveRecords,
+        previouslyKnownRemoteRecordIds: knownRemoteRecordIdsRef.current,
+        permanentDeletedFormIds: permanentDeletedFormIdsRef.current,
+        lastLocalRecordEditMap: lastLocalRecordEditRef.current,
+        now: nowRec,
+      });
+      knownRemoteRecordIdsRef.current = recReconciled.nextKnownRemoteRecordIds;
+
+      if (recReconciled.changed) {
+        recordsRef.current = recReconciled.nextRecords;
+        setRecords(recReconciled.nextRecords);
+      }
+
+      setLastFirestoreSyncLabel(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
+
+      if (newlyArrivedCount > 0) {
+        showToast(
+          `${newlyArrivedCount} new live form ${newlyArrivedCount === 1 ? 'submission' : 'submissions'} received!`,
+          'success'
+        );
+        if (firebaseUser) {
+          void syncStudentPortalIndexToFirestore({
+            records: liveRecords.slice(0, 30),
+            forms: formsRef.current,
+            settings: settingsRef.current,
+            workspaceId: currentWsId,
+            portalLabel:
+              settingsRef.current.departmentName || settingsRef.current.universityName,
+            ownerId: firebaseUser.uid,
+          }).catch(() => {});
+        }
+      }
+    };
+
+    const applyRemoteFormsSnapshot = (remoteForms: DeptForm[]) => {
+      setFirestorePermissionError(null);
+      const cleanRemoteAll = remoteForms.filter(
+        (f) => !isLegacySampleId(f.id) && !permanentDeletedFormIdsRef.current.has(f.id)
+      );
+      allRemoteFormsRef.current = cleanRemoteAll;
+      // Track every form's workspace owner so submissions stay 100% isolated per portal
+      remoteFormWorkspaceMapRef.current.clear();
+      for (const rf of cleanRemoteAll) {
+        remoteFormWorkspaceMapRef.current.set(rf.id, rf.workspaceId || PRIMARY_WORKSPACE_ID);
+      }
+      setCloudCatalogVersion((v) => v + 1);
+      if (activeWorkspaceIdRef.current !== currentWsId) return;
+
+      const scopedRemote = filterItemsByWorkspaceId(
+        cleanRemoteAll,
+        currentWsId,
+        PRIMARY_WORKSPACE_ID
+      );
+      const now = Date.now();
+      pruneExpiredFormTombstones(recentlyDeletedFormIdsRef.current, now);
+
+      const prevForms = formsRef.current;
+      const reconciled = reconcileRemoteFormsWithDeletions({
+        localForms: prevForms,
+        remoteForms: scopedRemote,
+        previouslyKnownRemoteFormIds: knownRemoteFormIdsRef.current,
+        permanentDeletedFormIds: permanentDeletedFormIdsRef.current,
+        recentlyDeletedMap: recentlyDeletedFormIdsRef.current,
+        lastLocalFormEditMap: lastLocalFormEditRef.current,
+        workspaceId: currentWsId,
+        mergeExisting: (existing, remote, wsId) =>
+          existing
+            ? mergeRemoteFormPreservingCertificate(existing, remote, wsId)
+            : { ...remote, workspaceId: remote.workspaceId || wsId },
+        now,
+      });
+
+      knownRemoteFormIdsRef.current = reconciled.nextKnownRemoteFormIds;
+
+      if (reconciled.removedFormIds.length > 0) {
+        const removedSet = new Set(reconciled.removedFormIds);
+        recordPermanentDeletedFormIds(reconciled.removedFormIds);
+        for (const rid of reconciled.removedFormIds) {
+          permanentDeletedFormIdsRef.current.add(rid);
+        }
+        setRecords((prevRecs) => {
+          const filtered = prevRecs.filter((r) => !removedSet.has(r.formId));
+          if (filtered.length === prevRecs.length) return prevRecs;
+          recordsRef.current = filtered;
+          return filtered;
+        });
+      }
+
+      if (reconciled.changed) {
+        remoteFormsApplyingRef.current = true;
+        formsRef.current = reconciled.nextForms;
+        setForms(reconciled.nextForms);
+        window.setTimeout(() => {
+          remoteFormsApplyingRef.current = false;
+        }, 1200);
+      }
+
+      // Immediately re-filter cached cloud submissions now that workspace form ownership is known
+      // (eliminates race when submissions snapshot arrives before forms snapshot on fresh browsers)
+      if (allRawRemoteRecordsRef.current.length > 0) {
+        applyRawRemoteRecordsForWorkspace(allRawRemoteRecordsRef.current, false);
+      }
+    };
+
+    // One-shot immediate cloud hydration on fresh sign-in or when cache is still empty
+    // so new Chrome profiles and secondary devices never stall waiting on initial WebChannel frames
+    let cancelledInitialPull = false;
+    if (
+      cloudSnapshotBootstrappedUidRef.current !== firebaseUser.uid ||
+      allRemoteFormsRef.current.length === 0
+    ) {
+      cloudSnapshotBootstrappedUidRef.current = firebaseUser.uid;
+      void fetchLiveAdminCloudSnapshot()
+        .then((snap) => {
+          if (cancelledInitialPull) return;
+          if (snap.deletedFormIds.length > 0) {
+            permanentDeletedFormIdsRef.current = recordPermanentDeletedFormIds(snap.deletedFormIds);
+          }
+          if (snap.records.length > 0) {
+            allRawRemoteRecordsRef.current = snap.records;
+          }
+          if (snap.forms.length > 0) {
+            applyRemoteFormsSnapshot(snap.forms);
+          } else if (snap.records.length > 0) {
+            setCloudCatalogVersion((v) => v + 1);
+            applyRawRemoteRecordsForWorkspace(snap.records, false);
+          }
+        })
+        .catch((err) => {
+          if (cancelledInitialPull) return;
+          handleListenerError('initial cloud snapshot')(
+            err instanceof Error ? err : new Error(String(err || 'Initial cloud pull failed'))
+          );
+        });
+    }
+
     const unsubForms = subscribeToLivePublicForms(
       (remoteForms) => {
-        setFirestorePermissionError(null);
-        // Track every form's workspace owner so submissions stay 100% isolated per portal
-        remoteFormWorkspaceMapRef.current.clear();
-        for (const rf of remoteForms) {
-          if (permanentDeletedFormIdsRef.current.has(rf.id)) continue;
-          remoteFormWorkspaceMapRef.current.set(
-            rf.id,
-            rf.workspaceId || PRIMARY_WORKSPACE_ID
-          );
-        }
-        if (activeWorkspaceIdRef.current !== currentWsId) return;
-        const scopedRemote = filterItemsByWorkspaceId(
-          remoteForms.filter(
-            (f) => !isLegacySampleId(f.id) && !permanentDeletedFormIdsRef.current.has(f.id)
-          ),
-          currentWsId,
-          PRIMARY_WORKSPACE_ID
-        );
-        const now = Date.now();
-        pruneExpiredFormTombstones(recentlyDeletedFormIdsRef.current, now);
-
-        const prevForms = formsRef.current;
-        const reconciled = reconcileRemoteFormsWithDeletions({
-          localForms: prevForms,
-          remoteForms: scopedRemote,
-          previouslyKnownRemoteFormIds: knownRemoteFormIdsRef.current,
-          permanentDeletedFormIds: permanentDeletedFormIdsRef.current,
-          recentlyDeletedMap: recentlyDeletedFormIdsRef.current,
-          lastLocalFormEditMap: lastLocalFormEditRef.current,
-          workspaceId: currentWsId,
-          mergeExisting: (existing, remote, wsId) =>
-            existing
-              ? mergeRemoteFormPreservingCertificate(existing, remote, wsId)
-              : { ...remote, workspaceId: remote.workspaceId || wsId },
-          now,
-        });
-
-        knownRemoteFormIdsRef.current = reconciled.nextKnownRemoteFormIds;
-
-        if (reconciled.removedFormIds.length > 0) {
-          const removedSet = new Set(reconciled.removedFormIds);
-          recordPermanentDeletedFormIds(reconciled.removedFormIds);
-          for (const rid of reconciled.removedFormIds) {
-            permanentDeletedFormIdsRef.current.add(rid);
-          }
-          setRecords((prevRecs) => {
-            const filtered = prevRecs.filter((r) => !removedSet.has(r.formId));
-            if (filtered.length === prevRecs.length) return prevRecs;
-            recordsRef.current = filtered;
-            return filtered;
-          });
-        }
-
-        if (reconciled.changed) {
-          remoteFormsApplyingRef.current = true;
-          formsRef.current = reconciled.nextForms;
-          setForms(reconciled.nextForms);
-          window.setTimeout(() => {
-            remoteFormsApplyingRef.current = false;
-          }, 1200);
-        }
+        applyRemoteFormsSnapshot(remoteForms);
       },
       handleListenerError('forms'),
       (incomingDeletedIds) => {
@@ -1699,6 +1836,11 @@ export default function App() {
         const updatedSet = recordPermanentDeletedFormIds(incomingDeletedIds);
         permanentDeletedFormIdsRef.current = updatedSet;
         const delSet = new Set(incomingDeletedIds);
+        allRemoteFormsRef.current = allRemoteFormsRef.current.filter((f) => !delSet.has(f.id));
+        allRawRemoteRecordsRef.current = allRawRemoteRecordsRef.current.filter(
+          (r) => !delSet.has(r.formId)
+        );
+        setCloudCatalogVersion((v) => v + 1);
         setForms((prev) => {
           const next = prev.filter((f) => !delSet.has(f.id));
           if (next.length === prev.length) return prev;
@@ -1717,79 +1859,9 @@ export default function App() {
     const unsubSubmissions = subscribeToLiveSubmissions(
       (rawLiveRecords) => {
         setFirestorePermissionError(null);
-        if (activeWorkspaceIdRef.current !== currentWsId) return;
-
-        // Build allowed form IDs strictly for THIS portal workspace (excluding all deleted forms)
-        const allowedFormIds = new Set<string>(
-          formsRef.current
-            .filter((f) => !permanentDeletedFormIdsRef.current.has(f.id))
-            .map((f) => f.id)
-        );
-        for (const [fid, wsId] of remoteFormWorkspaceMapRef.current.entries()) {
-          if (wsId === currentWsId && !permanentDeletedFormIdsRef.current.has(fid)) {
-            allowedFormIds.add(fid);
-          }
-        }
-
-        const liveRecords = filterRecordsByWorkspaceForms(
-          rawLiveRecords.filter(
-            (r) =>
-              !isLegacySampleId(r.id) &&
-              !isLegacySampleId(r.formId) &&
-              !permanentDeletedFormIdsRef.current.has(r.formId)
-          ),
-          allowedFormIds
-        );
-        let newlyArrivedCount = 0;
-        const nextKnown = new Set(knownRecordIdsRef.current);
-        for (const lr of liveRecords) {
-          if (!nextKnown.has(lr.id)) {
-            if (liveSubmissionsReadyRef.current) {
-              newlyArrivedCount++;
-            }
-            nextKnown.add(lr.id);
-          }
-        }
-        knownRecordIdsRef.current = nextKnown;
-        liveSubmissionsReadyRef.current = true;
-
-        const nowRec = Date.now();
-        const recReconciled = reconcileRemoteRecordsWithDeletions({
-          localRecords: recordsRef.current,
-          remoteRecords: liveRecords,
-          previouslyKnownRemoteRecordIds: knownRemoteRecordIdsRef.current,
-          permanentDeletedFormIds: permanentDeletedFormIdsRef.current,
-          lastLocalRecordEditMap: lastLocalRecordEditRef.current,
-          now: nowRec,
-        });
-        knownRemoteRecordIdsRef.current = recReconciled.nextKnownRemoteRecordIds;
-
-        if (recReconciled.changed) {
-          recordsRef.current = recReconciled.nextRecords;
-          setRecords(recReconciled.nextRecords);
-        }
-
-        setLastFirestoreSyncLabel(
-          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        );
-
-        if (newlyArrivedCount > 0) {
-          showToast(
-            `${newlyArrivedCount} new live form ${newlyArrivedCount === 1 ? 'submission' : 'submissions'} received!`,
-            'success'
-          );
-          if (firebaseUser) {
-            void syncStudentPortalIndexToFirestore({
-              records: liveRecords.slice(0, 30),
-              forms: formsRef.current,
-              settings: settingsRef.current,
-              workspaceId: currentWsId,
-              portalLabel:
-                settingsRef.current.departmentName || settingsRef.current.universityName,
-              ownerId: firebaseUser.uid,
-            }).catch(() => {});
-          }
-        }
+        allRawRemoteRecordsRef.current = rawLiveRecords;
+        setCloudCatalogVersion((v) => v + 1);
+        applyRawRemoteRecordsForWorkspace(rawLiveRecords, true);
       },
       handleListenerError('submissions'),
       {
@@ -1903,6 +1975,7 @@ export default function App() {
     );
 
     return () => {
+      cancelledInitialPull = true;
       unsubForms();
       unsubSubmissions();
       unsubConfig();
@@ -3716,7 +3789,9 @@ export default function App() {
     if (booting || departmentSession || staffSession || (!firebaseUser && !isLocalAutostart)) return;
     let cancelled = false;
     void (async () => {
-      let merged = universityRegistryRef.current;
+      const localBefore = universityRegistryRef.current;
+      let merged = localBefore;
+      let pulledServerDeptCount = 0;
       try {
         const pullRes = await fetch('/api/university/registry', {
           headers: { 'X-Requested-With': 'DeptOS-Admin' },
@@ -3727,6 +3802,9 @@ export default function App() {
             registry?: Partial<UniversityRegistryState>;
           };
           if (pullBody.ok && pullBody.registry) {
+            pulledServerDeptCount = Array.isArray(pullBody.registry.departments)
+              ? pullBody.registry.departments.length
+              : 0;
             merged = mergeUniversityRegistriesByTimestamp(
               universityRegistryRef.current,
               pullBody.registry
@@ -3751,21 +3829,28 @@ export default function App() {
         // Non-blocking fallback
       }
       if (cancelled) return;
-      void fetch('/api/university/sync-registry', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'DeptOS-Admin',
-        },
-        body: JSON.stringify(merged),
-      }).catch(() => {});
+      // Only push back to server if local/cloud state actually contributes credentials or departments
+      // (prevents a brand-new empty browser from echoing a hash-stripped pull straight back)
+      const localHadCredentialsOrData =
+        localBefore.departments.length > 0 ||
+        (pulledServerDeptCount === 0 && merged.departments.length > 0);
+      if (localHadCredentialsOrData) {
+        void fetch('/api/university/sync-registry', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'DeptOS-Admin',
+          },
+          body: JSON.stringify(merged),
+        }).catch(() => {});
+      }
     })();
     return () => {
       cancelled = true;
     };
   }, [booting, firebaseUser, isLocalAutostart, departmentSession, staffSession, activeTab === 'university']);
 
-  // Compute live cross-department analytics stats from OrgDB + active React state
+  // Compute live cross-department analytics stats from Cloud Firestore cache + OrgDB + active React state
   useEffect(() => {
     if (booting || departmentSession || staffSession) return;
     let cancelled = false;
@@ -3776,40 +3861,78 @@ export default function App() {
         UNIVERSITY_LEVEL_WORKSPACE_ID,
         ...universityRegistry.departments.map((d) => d.workspaceId),
       ];
+      const deletedSet = permanentDeletedFormIdsRef.current;
+      const cloudFormsAll = allRemoteFormsRef.current.filter(
+        (f) => f?.id && !deletedSet.has(f.id) && !isLegacySampleId(f.id)
+      );
+      const cloudRecordsAll = allRawRemoteRecordsRef.current.filter(
+        (r) => r?.id && !deletedSet.has(r.formId) && !isLegacySampleId(r.id)
+      );
+
       for (const wsId of workspaceIdsToInspect) {
+        const cloudScopedForms = filterItemsByWorkspaceId(
+          cloudFormsAll,
+          wsId,
+          PRIMARY_WORKSPACE_ID
+        );
+        const cloudFormIds = new Set(cloudScopedForms.map((f) => f.id));
+        const cloudScopedRecords = filterRecordsByWorkspaceForms(cloudRecordsAll, cloudFormIds);
+
         if (activeWsId && wsId === activeWsId) {
+          const mergedFormMap = new Map<string, DeptForm>();
+          for (const f of cloudScopedForms) mergedFormMap.set(f.id, f);
+          for (const f of forms) mergedFormMap.set(f.id, f);
+          const mergedForms = Array.from(mergedFormMap.values());
+          const mergedRecMap = new Map<string, FormRecord>();
+          for (const r of cloudScopedRecords) mergedRecMap.set(r.id, r);
+          for (const r of records) mergedRecMap.set(r.id, r);
+          const mergedRecords = Array.from(mergedRecMap.values());
           statsMap[wsId] = {
             workspaceId: wsId,
-            formsCount: forms.length,
-            activeFormsCount: forms.filter((f) => f.status === 'Active').length,
-            recordsCount: records.length,
-            verifiedRecordsCount: records.filter((r) => r.status === 'Verified').length,
+            formsCount: mergedForms.length,
+            activeFormsCount: mergedForms.filter((f) => f.status === 'Active').length,
+            recordsCount: mergedRecords.length,
+            verifiedRecordsCount: mergedRecords.filter((r) => r.status === 'Verified').length,
             staffCount: (settings.staffAccounts || []).length,
           };
         } else {
           try {
             const wsData = await OrgDB.getWorkspaceData(wsId);
-            if (wsData) {
-              statsMap[wsId] = {
-                workspaceId: wsId,
-                formsCount: wsData.forms.length,
-                activeFormsCount: wsData.forms.filter((f) => f.status === 'Active').length,
-                recordsCount: wsData.records.length,
-                verifiedRecordsCount: wsData.records.filter((r) => r.status === 'Verified').length,
-                staffCount: (wsData.settings.staffAccounts || []).length,
-              };
-            } else {
-              statsMap[wsId] = {
-                workspaceId: wsId,
-                formsCount: 0,
-                activeFormsCount: 0,
-                recordsCount: 0,
-                verifiedRecordsCount: 0,
-                staffCount: 0,
-              };
+            const mergedFormMap = new Map<string, DeptForm>();
+            for (const f of wsData?.forms || []) {
+              if (f?.id && !deletedSet.has(f.id)) mergedFormMap.set(f.id, f);
             }
+            for (const f of cloudScopedForms) mergedFormMap.set(f.id, f);
+            const mergedForms = Array.from(mergedFormMap.values());
+            const mergedFormIds = new Set(mergedForms.map((f) => f.id));
+            const mergedRecMap = new Map<string, FormRecord>();
+            for (const r of wsData?.records || []) {
+              if (r?.id && mergedFormIds.has(r.formId) && !deletedSet.has(r.formId)) {
+                mergedRecMap.set(r.id, r);
+              }
+            }
+            for (const r of cloudScopedRecords) {
+              if (mergedFormIds.has(r.formId)) mergedRecMap.set(r.id, r);
+            }
+            const mergedRecords = Array.from(mergedRecMap.values());
+            statsMap[wsId] = {
+              workspaceId: wsId,
+              formsCount: mergedForms.length,
+              activeFormsCount: mergedForms.filter((f) => f.status === 'Active').length,
+              recordsCount: mergedRecords.length,
+              verifiedRecordsCount: mergedRecords.filter((r) => r.status === 'Verified').length,
+              staffCount: (wsData?.settings?.staffAccounts || []).length,
+            };
           } catch {
-            // Ignore transient IndexedDB read errors
+            statsMap[wsId] = {
+              workspaceId: wsId,
+              formsCount: cloudScopedForms.length,
+              activeFormsCount: cloudScopedForms.filter((f) => f.status === 'Active').length,
+              recordsCount: cloudScopedRecords.length,
+              verifiedRecordsCount: cloudScopedRecords.filter((r) => r.status === 'Verified')
+                .length,
+              staffCount: 0,
+            };
           }
         }
       }
@@ -3831,6 +3954,7 @@ export default function App() {
     records,
     settings.staffAccounts,
     activeTab,
+    cloudCatalogVersion,
   ]);
 
   const propagatedCloudDeleteIdsRef = useRef<Set<string>>(new Set());
@@ -4359,13 +4483,49 @@ export default function App() {
         branding,
         dept
       );
-      const cleanForms = filterItemsByWorkspaceId(
-        wsData.forms || [],
+      const deletedSet = permanentDeletedFormIdsRef.current;
+      const baseForms = filterItemsByWorkspaceId(
+        (wsData.forms || []).filter((f) => f?.id && !deletedSet.has(f.id)),
         dept.workspaceId,
         PRIMARY_WORKSPACE_ID
       ).map((f) => ({ ...f, workspaceId: f.workspaceId || dept.workspaceId }));
+
+      // Immediately merge any live Cloud Firestore forms & submissions cached for this portal
+      // so fresh Chrome profiles and portal switches show live cloud data with zero blank flash
+      const cloudFormsForDept = filterItemsByWorkspaceId(
+        allRemoteFormsRef.current.filter(
+          (f) => f?.id && !deletedSet.has(f.id) && !isLegacySampleId(f.id)
+        ),
+        dept.workspaceId,
+        PRIMARY_WORKSPACE_ID
+      ).map((f) => ({ ...f, workspaceId: f.workspaceId || dept.workspaceId }));
+
+      const mergedFormMap = new Map<string, DeptForm>();
+      for (const f of baseForms) mergedFormMap.set(f.id, f);
+      for (const cf of cloudFormsForDept) {
+        const existing = mergedFormMap.get(cf.id);
+        mergedFormMap.set(
+          cf.id,
+          existing ? mergeRemoteFormPreservingCertificate(existing, cf, dept.workspaceId) : cf
+        );
+      }
+      const cleanForms = Array.from(mergedFormMap.values());
       const cleanFormIds = new Set(cleanForms.map((f) => f.id));
-      const cleanRecords = filterRecordsByWorkspaceForms(wsData.records || [], cleanFormIds);
+
+      const baseRecords = filterRecordsByWorkspaceForms(
+        (wsData.records || []).filter((r) => r?.formId && !deletedSet.has(r.formId)),
+        cleanFormIds
+      );
+      const cloudRecordsForDept = filterRecordsByWorkspaceForms(
+        allRawRemoteRecordsRef.current.filter(
+          (r) => r?.formId && !deletedSet.has(r.formId) && !isLegacySampleId(r.id)
+        ),
+        cleanFormIds
+      );
+      const mergedRecMap = new Map<string, FormRecord>();
+      for (const r of baseRecords) mergedRecMap.set(r.id, r);
+      for (const cr of cloudRecordsForDept) mergedRecMap.set(cr.id, cr);
+      const cleanRecords = Array.from(mergedRecMap.values());
       const cleanContacts = (wsData.contacts || []).filter((c) =>
         belongsToWorkspaceScopedId(c.id, dept.workspaceId, PRIMARY_WORKSPACE_ID)
       );
@@ -5287,14 +5447,27 @@ export default function App() {
 
   const reportFirestoreWriteError = useCallback(
     (err: unknown) => {
+      if (isFirestoreQuotaError(err)) {
+        tripFirestoreQuotaGuard(err);
+        showToast(
+          'Cloud sync paused temporarily (Firebase daily limit reached). Saved locally.',
+          'warning'
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err || '');
       if (/permission|insufficient/i.test(msg)) {
         setFirestorePermissionError(
           `Cloud access rules for workspace "${FIREBASE_PROJECT_ID}" are blocking writes. Click "Copy Access Rules" below, paste into Cloud Console → Rules, and click Publish.`
         );
+        return;
+      }
+      if (msg) {
+        console.warn('Cloud Firestore write warning:', msg);
+        showToast('Saved locally — retrying cloud sync shortly.', 'warning');
       }
     },
-    []
+    [showToast]
   );
 
   // === CRUD Handlers (Local OrgDB + Live Firebase Firestore) ===
@@ -5305,7 +5478,14 @@ export default function App() {
     };
     remoteFormWorkspaceMapRef.current.set(form.id, form.workspaceId || PRIMARY_WORKSPACE_ID);
     lastLocalFormEditRef.current.set(form.id, Date.now());
-    setForms((prev) => [form, ...prev]);
+    const nextFormsList = [form, ...formsRef.current.filter((f) => f.id !== form.id)];
+    formsRef.current = nextFormsList;
+    allRemoteFormsRef.current = [
+      form,
+      ...allRemoteFormsRef.current.filter((f) => f.id !== form.id),
+    ];
+    setCloudCatalogVersion((v) => v + 1);
+    setForms(nextFormsList);
     setSelectedFormId(form.id);
     if (staffSessionRef.current) {
       const activeStaff = staffSessionRef.current;
@@ -5366,7 +5546,14 @@ export default function App() {
         }
       : updated;
     lastLocalFormEditRef.current.set(normalizedUpdated.id, Date.now());
-    setForms((prev) => prev.map((f) => (f.id === normalizedUpdated.id ? normalizedUpdated : f)));
+    const nextFormsList = formsRef.current.map((f) =>
+      f.id === normalizedUpdated.id ? normalizedUpdated : f
+    );
+    formsRef.current = nextFormsList;
+    allRemoteFormsRef.current = allRemoteFormsRef.current.map((f) =>
+      f.id === normalizedUpdated.id ? normalizedUpdated : f
+    );
+    setForms(nextFormsList);
 
     // Immediately propagate status / closedMessage / certificate claim config changes to live public endpoints so closing or locking a form takes effect right away
     const lifecycleChanged =
@@ -5604,6 +5791,11 @@ export default function App() {
     lastLocalFormEditRef.current.set(formId, now);
     remoteFormWorkspaceMapRef.current.delete(formId);
     knownRemoteFormIdsRef.current.delete(formId);
+    allRemoteFormsRef.current = allRemoteFormsRef.current.filter((f) => f.id !== formId);
+    allRawRemoteRecordsRef.current = allRawRemoteRecordsRef.current.filter(
+      (r) => r.formId !== formId
+    );
+    setCloudCatalogVersion((v) => v + 1);
     clearStudentPortalCache();
 
     formsRef.current = deletion.nextForms;
@@ -5645,7 +5837,7 @@ export default function App() {
     void fetch(`/api/university/workspaces/${encodeURIComponent(activeWsId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...certDelHeaders },
-      body: JSON.stringify({ data: flushedPayload }),
+      body: JSON.stringify({ data: flushedPayload, allowEmptyOverwrite: true }),
     }).catch(() => {});
 
     // Permanently revoke the live public form, its server-side submissions, student index & certificate
@@ -9954,6 +10146,32 @@ export default function App() {
             onTouchEnd={handleTouchEnd}
             className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
           >
+            {!isStaffPortal && quotaGuardState.paused && (
+              <div
+                role="status"
+                className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    <strong className="font-semibold">Cloud Sync Paused:</strong>{' '}
+                    {quotaGuardState.reason}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearFirestoreQuotaGuard();
+                    cloudSnapshotBootstrappedUidRef.current = '';
+                    showToast('Cloud sync resumed — refreshing live data...', 'success');
+                  }}
+                  className="min-h-[32px] px-3 rounded-lg bg-amber-900 hover:bg-amber-950 text-white text-[11px] font-semibold shrink-0"
+                >
+                  Resume Cloud Sync
+                </button>
+              </div>
+            )}
+
             {!isStaffPortal && firestorePermissionError && (
               <div
                 role="alert"

@@ -1156,8 +1156,121 @@ export async function fetchVerificationPassFromFirestore(
   }
 }
 
+function parsePublicFormsSnapshot(snap: QuerySnapshot<DocumentData>): {
+  items: DeptForm[];
+  tombstonedIds: string[];
+} {
+  const tombstonedIds = new Set<string>();
+  for (const docSnap of snap.docs) {
+    const d = docSnap.data();
+    if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX) || d?.category === DELETED_FORM_CATEGORY) {
+      const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
+        string,
+        unknown
+      >;
+      const rawId = typeof b.deletedFormId === 'string' ? b.deletedFormId.trim() : '';
+      const safeBrandingId =
+        typeof b.deletedSafeFormId === 'string' ? b.deletedSafeFormId.trim() : '';
+      const legacyFieldId = typeof d?.formId === 'string' ? d.formId.trim() : '';
+      if (rawId) tombstonedIds.add(rawId);
+      if (safeBrandingId) tombstonedIds.add(safeBrandingId);
+      if (legacyFieldId && !legacyFieldId.startsWith(DELETED_FORM_DOC_PREFIX)) {
+        tombstonedIds.add(legacyFieldId);
+      }
+      const suffix = docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
+        ? docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length)
+        : '';
+      if (suffix) tombstonedIds.add(suffix);
+    }
+  }
+
+  const items: DeptForm[] = snap.docs
+    .filter((docSnap) => {
+      if (
+        docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
+        docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
+        docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
+        docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
+        docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
+      ) {
+        return false;
+      }
+      const d = docSnap.data();
+      const cat = d?.category;
+      if (
+        cat === '__staff_access__' ||
+        cat === '__staff_portal__' ||
+        cat === '__dept_access__' ||
+        cat === '__student_index__' ||
+        cat === DELETED_FORM_CATEGORY
+      ) {
+        return false;
+      }
+      const candidateId = String(d?.formId || docSnap.id);
+      if (tombstonedIds.has(candidateId) || tombstonedIds.has(docSnap.id)) {
+        return false;
+      }
+      return true;
+    })
+    .map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: String(d.formId || docSnap.id),
+        workspaceId:
+          typeof d.workspaceId === 'string' && d.workspaceId.trim()
+            ? d.workspaceId.trim()
+            : undefined,
+        title: String(d.title || 'Untitled Form'),
+        description: String(d.description || ''),
+        category: String(d.category || 'General'),
+        status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
+          ? d.status
+          : 'Active') as DeptForm['status'],
+        deadline: String(d.deadline || ''),
+        venue: String(d.venue || ''),
+        maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
+        preventDuplicates: Boolean(d.preventDuplicates),
+        openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
+        closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
+        closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
+        certificateConfig:
+          d.certificateConfig &&
+          typeof d.certificateConfig === 'object' &&
+          (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
+            isCertificateOwnedByForm(
+              d.certificateConfig as DeptForm['certificateConfig'],
+              String(d.formId || docSnap.id)
+            ) ||
+            !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
+            ? (d.certificateConfig as DeptForm['certificateConfig'])
+            : undefined,
+        paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
+        quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
+        liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
+        createdAt:
+          typeof d.createdAt?.toDate === 'function'
+            ? d.createdAt.toDate().toISOString()
+            : typeof d.createdAt === 'string' && d.createdAt.trim()
+              ? d.createdAt
+              : '',
+        fields: sanitizeFormFields(d.fields as FormField[]),
+        announcements:
+          d.announcements && typeof d.announcements === 'object'
+            ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
+            : { formal: '', friendly: '', urgent: '' },
+      };
+    });
+
+  return {
+    items,
+    tombstonedIds: Array.from(tombstonedIds),
+  };
+}
+
 /**
  * Real-time listener for all live forms in /publicForms (for signed-in admins).
+ * Automatically falls back from server-side `not-in` filtering to a plain bounded
+ * collection listener if any Firestore index/query constraint error occurs.
  */
 export function subscribeToLivePublicForms(
   onForms: (forms: DeptForm[]) => void,
@@ -1167,9 +1280,37 @@ export function subscribeToLivePublicForms(
   if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     return () => {};
   }
+  let disposed = false;
+  let activeUnsub: Unsubscribe = () => {};
+
+  const handleSnap = (snap: QuerySnapshot<DocumentData>) => {
+    if (disposed) return;
+    const { items, tombstonedIds } = parsePublicFormsSnapshot(snap);
+    if (tombstonedIds.length > 0) {
+      onDeletedFormIds?.(tombstonedIds);
+    }
+    onForms(items);
+  };
+
+  const attachFallbackListener = () => {
+    if (disposed || !db || isFirestoreQuotaPaused()) return;
+    const fallbackQuery = query(collection(db, 'publicForms'), limit(450));
+    activeUnsub = onSnapshot(
+      fallbackQuery,
+      handleSnap,
+      (fallbackErr) => {
+        if (disposed) return;
+        if (isFirestoreQuotaError(fallbackErr)) {
+          tripFirestoreQuotaGuard(fallbackErr);
+        }
+        onError?.(new Error(fallbackErr.message || 'Live forms subscription failed.'));
+      }
+    );
+  };
+
   // Filter out internal high-volume lookup/access docs server-side so Student Portal index writes
   // never echo back into admin dashboards and burn daily real-time update/read quota.
-  const q = query(
+  const primaryQuery = query(
     collection(db, 'publicForms'),
     where('category', 'not-in', [
       '__student_index__',
@@ -1177,121 +1318,145 @@ export function subscribeToLivePublicForms(
       '__staff_portal__',
       '__dept_access__',
     ]),
-    limit(250)
+    limit(400)
   );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const tombstonedIds = new Set<string>();
-      for (const docSnap of snap.docs) {
-        const d = docSnap.data();
-        if (docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX) || d?.category === DELETED_FORM_CATEGORY) {
-          const b = (d?.branding && typeof d.branding === 'object' ? d.branding : {}) as Record<
-            string,
-            unknown
-          >;
-          const rawId = typeof b.deletedFormId === 'string' ? b.deletedFormId.trim() : '';
-          const safeBrandingId =
-            typeof b.deletedSafeFormId === 'string' ? b.deletedSafeFormId.trim() : '';
-          const legacyFieldId = typeof d?.formId === 'string' ? d.formId.trim() : '';
-          if (rawId) tombstonedIds.add(rawId);
-          if (safeBrandingId) tombstonedIds.add(safeBrandingId);
-          if (legacyFieldId && !legacyFieldId.startsWith(DELETED_FORM_DOC_PREFIX)) {
-            tombstonedIds.add(legacyFieldId);
-          }
-          const suffix = docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
-            ? docSnap.id.slice(DELETED_FORM_DOC_PREFIX.length)
-            : '';
-          if (suffix) tombstonedIds.add(suffix);
-        }
-      }
-      if (tombstonedIds.size > 0) {
-        onDeletedFormIds?.(Array.from(tombstonedIds));
-      }
-
-      const items: DeptForm[] = snap.docs
-        .filter((docSnap) => {
-          if (
-            docSnap.id.startsWith(STAFF_ACCESS_DOC_PREFIX) ||
-            docSnap.id.startsWith(STAFF_PORTAL_DOC_PREFIX) ||
-            docSnap.id.startsWith(DEPT_ACCESS_DOC_PREFIX) ||
-            docSnap.id.startsWith(STUDENT_INDEX_DOC_PREFIX) ||
-            docSnap.id.startsWith(DELETED_FORM_DOC_PREFIX)
-          ) {
-            return false;
-          }
-          const d = docSnap.data();
-          const cat = d?.category;
-          if (
-            cat === '__staff_access__' ||
-            cat === '__staff_portal__' ||
-            cat === '__dept_access__' ||
-            cat === '__student_index__' ||
-            cat === DELETED_FORM_CATEGORY
-          ) {
-            return false;
-          }
-          const candidateId = String(d?.formId || docSnap.id);
-          if (tombstonedIds.has(candidateId) || tombstonedIds.has(docSnap.id)) {
-            return false;
-          }
-          return true;
-        })
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: String(d.formId || docSnap.id),
-            workspaceId: typeof d.workspaceId === 'string' && d.workspaceId.trim() ? d.workspaceId.trim() : undefined,
-            title: String(d.title || 'Untitled Form'),
-            description: String(d.description || ''),
-            category: String(d.category || 'General'),
-            status: (['Active', 'Paused', 'Closed', 'Draft'].includes(String(d.status))
-              ? d.status
-              : 'Active') as DeptForm['status'],
-            deadline: String(d.deadline || ''),
-            venue: String(d.venue || ''),
-            maxResponses: typeof d.maxResponses === 'number' ? d.maxResponses : null,
-            preventDuplicates: Boolean(d.preventDuplicates),
-            openAt: typeof d.openAt === 'string' ? d.openAt : undefined,
-            closeAt: typeof d.closeAt === 'string' ? d.closeAt : undefined,
-            closedMessage: typeof d.closedMessage === 'string' ? d.closedMessage : undefined,
-            certificateConfig:
-              d.certificateConfig &&
-              typeof d.certificateConfig === 'object' &&
-              (!(d.certificateConfig as DeptForm['certificateConfig'])?.ownerFormId ||
-                isCertificateOwnedByForm(
-                  d.certificateConfig as DeptForm['certificateConfig'],
-                  String(d.formId || docSnap.id)
-                ) ||
-                !(d.certificateConfig as DeptForm['certificateConfig'])?.templateDataUrl)
-                ? (d.certificateConfig as DeptForm['certificateConfig'])
-                : undefined,
-            paymentConfig: extractPaymentConfigFromFormDoc(d.branding, d.paymentConfig),
-            quotaConfig: extractQuotaConfigFromFormDoc(d.branding),
-            liveQuotaCounts: extractQuotaCountsFromFormDoc(d.branding),
-            createdAt:
-              typeof d.createdAt?.toDate === 'function'
-                ? d.createdAt.toDate().toISOString()
-                : typeof d.createdAt === 'string' && d.createdAt.trim()
-                  ? d.createdAt
-                  : '',
-            fields: sanitizeFormFields(d.fields as FormField[]),
-            announcements:
-              d.announcements && typeof d.announcements === 'object'
-                ? sanitizeAnnouncementsForFirestore(d.announcements as DeptForm['announcements'])
-                : { formal: '', friendly: '', urgent: '' },
-          };
-        });
-      onForms(items);
-    },
+  activeUnsub = onSnapshot(
+    primaryQuery,
+    handleSnap,
     (error) => {
+      if (disposed) return;
       if (isFirestoreQuotaError(error)) {
         tripFirestoreQuotaGuard(error);
+        onError?.(new Error(error.message || 'Live forms subscription paused due to quota.'));
+        return;
       }
-      const wrapped = new Error(error.message || 'Live forms subscription failed.');
-      onError?.(wrapped);
+      const msg = error?.message || '';
+      const code = (error as { code?: string })?.code || '';
+      if (/permission|insufficient/i.test(msg) || code === 'permission-denied') {
+        onError?.(new Error(msg || 'Live forms subscription permission denied.'));
+        return;
+      }
+      // Recover seamlessly if `not-in` fails due to index/precondition/transport edge cases
+      console.warn('Primary live forms query failed; falling back to bounded collection stream:', msg);
+      try {
+        activeUnsub();
+      } catch {
+        // Ignore cleanup error
+      }
+      attachFallbackListener();
     }
   );
+
+  return () => {
+    disposed = true;
+    try {
+      activeUnsub();
+    } catch {
+      // Ignore unsubscribe errors
+    }
+  };
+}
+
+/**
+ * One-shot live Cloud Firestore snapshot for signed-in admins (fresh browsers, new Chrome
+ * profiles, or portal switching). Ensures all forms and submissions hydrate immediately
+ * even if a real-time WebChannel stream takes a moment to connect.
+ */
+export async function fetchLiveAdminCloudSnapshot(): Promise<{
+  forms: DeptForm[];
+  records: FormRecord[];
+  deletedFormIds: string[];
+}> {
+  if (!isFirestoreConfigured || !db || !auth?.currentUser || isFirestoreQuotaPaused()) {
+    return { forms: [], records: [], deletedFormIds: [] };
+  }
+
+  let formsSnap: QuerySnapshot<DocumentData>;
+  try {
+    const primaryQ = query(
+      collection(db, 'publicForms'),
+      where('category', 'not-in', [
+        '__student_index__',
+        '__staff_access__',
+        '__staff_portal__',
+        '__dept_access__',
+      ]),
+      limit(400)
+    );
+    formsSnap = await getDocs(primaryQ);
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/permission|insufficient/i.test(msg)) {
+      throw err;
+    }
+    formsSnap = await getDocs(query(collection(db, 'publicForms'), limit(450)));
+  }
+
+  const { items: forms, tombstonedIds: deletedFormIds } = parsePublicFormsSnapshot(formsSnap);
+
+  let records: FormRecord[] = [];
+  try {
+    const subsSnap = await getDocs(query(collection(db, 'submissions'), limit(500)));
+    const parsedRecords: FormRecord[] = [];
+    for (const docSnap of subsSnap.docs) {
+      const d = docSnap.data();
+      const rawData = (d.data && typeof d.data === 'object' ? d.data : {}) as Record<
+        string,
+        unknown
+      >;
+      const channel = typeof rawData.__staffChannel === 'string' ? rawData.__staffChannel : '';
+      if (
+        docSnap.id.startsWith('fmail-') ||
+        rawData.__emailChannel === 'form_email' ||
+        docSnap.id.startsWith('stfevt-') ||
+        channel === 'audit' ||
+        docSnap.id.startsWith('stfact-') ||
+        channel === 'action' ||
+        docSnap.id.startsWith('stfdev-') ||
+        channel === 'device_heartbeat'
+      ) {
+        continue;
+      }
+      const { data: dataMap, payment } = extractCleanSubmissionDataAndPayment(d.data, d.payment);
+      parsedRecords.push({
+        id: String(d.recordId || docSnap.id),
+        formId: String(d.formId || ''),
+        submittedAt: String(d.submittedAt || new Date().toISOString()),
+        status: (['Verified', 'Pending', 'Flagged'].includes(String(d.status))
+          ? d.status
+          : 'Pending') as RecordStatus,
+        syncState: (['Synced', 'Local Only', 'Sync Pending'].includes(String(d.syncState))
+          ? d.syncState
+          : 'Synced') as FormRecord['syncState'],
+        source: (['local', 'public-link'].includes(String(d.source))
+          ? d.source
+          : 'public-link') as FormRecord['source'],
+        data: dataMap,
+        attachments: sanitizeAttachmentsForFirestore(d.attachments as RecordAttachment[]),
+        notes: typeof d.notes === 'string' ? d.notes : undefined,
+        verificationCode: typeof d.verificationCode === 'string' ? d.verificationCode : undefined,
+        certificateStatus: (['Sent', 'Pending', 'Failed', 'Not Enabled'].includes(
+          String(d.certificateStatus)
+        )
+          ? d.certificateStatus
+          : 'Not Enabled') as FormRecord['certificateStatus'],
+        certificateId: typeof d.certificateId === 'string' ? d.certificateId : undefined,
+        payment,
+      });
+    }
+    parsedRecords.sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+    records = parsedRecords;
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      tripFirestoreQuotaGuard(err);
+    }
+  }
+
+  return { forms, records, deletedFormIds };
 }
 
 /**
@@ -1310,7 +1475,7 @@ export function subscribeToLiveSubmissions(
   if (!isFirestoreConfigured || !db || isFirestoreQuotaPaused()) {
     return () => {};
   }
-  const q = query(collection(db, 'submissions'), limit(300));
+  const q = query(collection(db, 'submissions'), limit(500));
   return onSnapshot(
     q,
     (snap) => {

@@ -172,28 +172,53 @@ export function mergeUniversityRegistriesByTimestamp(
     if (!remoteDept?.id) continue;
     const localDept = localById.get(remoteDept.id);
     if (!localDept) {
-      mergedMap.set(remoteDept.id, remoteDept);
+      mergedMap.set(remoteDept.id, {
+        ...remoteDept,
+        passwordHash: remoteDept.passwordHash || '',
+        passwordSalt: remoteDept.passwordSalt || '',
+        hasCredentials: Boolean(
+          remoteDept.hasCredentials || (remoteDept.email?.trim() && remoteDept.passwordHash?.trim())
+        ),
+      });
       continue;
     }
     const localMs = parseIsoMs(localDept.updatedAt);
     const remoteMs = parseIsoMs(remoteDept.updatedAt);
+    const resolvedHash = remoteDept.passwordHash || localDept.passwordHash || '';
+    const resolvedSalt = remoteDept.passwordSalt || localDept.passwordSalt || '';
+    const resolvedHasCreds = Boolean(
+      remoteDept.hasCredentials ||
+        localDept.hasCredentials ||
+        ((remoteDept.email || localDept.email)?.trim() && resolvedHash.trim())
+    );
     if (remoteMs > localMs) {
       mergedMap.set(remoteDept.id, {
         ...localDept,
         ...remoteDept,
         // Never wipe local password credentials if remote snapshot stripped them
-        passwordHash: remoteDept.passwordHash || localDept.passwordHash,
-        passwordSalt: remoteDept.passwordSalt || localDept.passwordSalt,
+        passwordHash: resolvedHash,
+        passwordSalt: resolvedSalt,
+        hasCredentials: resolvedHasCreds,
         // Preserve explicit logo from newer remote update (including empty string if deliberately cleared, unless remote omitted the key)
         logoDataUrl:
           remoteDept.logoDataUrl !== undefined
             ? remoteDept.logoDataUrl
             : localDept.logoDataUrl,
       });
-    } else if (remoteMs === localMs && remoteDept.logoDataUrl && !localDept.logoDataUrl) {
+    } else if (
+      (remoteMs === localMs && remoteDept.logoDataUrl && !localDept.logoDataUrl) ||
+      (!localDept.passwordHash && remoteDept.passwordHash) ||
+      (!localDept.hasCredentials && resolvedHasCreds)
+    ) {
       mergedMap.set(remoteDept.id, {
         ...localDept,
-        logoDataUrl: remoteDept.logoDataUrl,
+        passwordHash: resolvedHash,
+        passwordSalt: resolvedSalt,
+        hasCredentials: resolvedHasCreds,
+        logoDataUrl:
+          remoteMs === localMs && remoteDept.logoDataUrl && !localDept.logoDataUrl
+            ? remoteDept.logoDataUrl
+            : localDept.logoDataUrl,
       });
     }
   }

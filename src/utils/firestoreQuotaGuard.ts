@@ -13,7 +13,7 @@
 
 import type { FormRecord, TabId } from '../types';
 
-export const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+export const DEFAULT_QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 export const QUOTA_STORAGE_KEY = 'deptos_firestore_quota_guard_v1';
 
 export interface QuotaGuardState {
@@ -27,7 +27,7 @@ export interface QuotaGuardState {
 type QuotaGuardListener = (state: QuotaGuardState) => void;
 
 const QUOTA_ERROR_PATTERN =
-  /resource[-_\s]?exhausted|quota\s+exceeded|free\s+daily\s+(read|write|real-time)|maximum\s+backoff\s+delay|too\s+many\s+requests/i;
+  /resource[-_\s]?exhausted|quota\s+exceeded|free\s+daily\s+(read|write|real-time)|too\s+many\s+requests/i;
 
 let inMemoryPausedUntil = 0;
 let inMemoryTrippedAt = 0;

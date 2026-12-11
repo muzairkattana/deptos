@@ -202,7 +202,7 @@ export function computeSmartOperationsActions(params: {
   // 6. University Admin: department portals missing login credentials
   if (isUniversityAdmin && departments.length > 0) {
     const missingCreds = departments.filter(
-      (d) => !d.email?.trim() || !d.passwordHash?.trim()
+      (d) => !d.email?.trim() || (!d.passwordHash?.trim() && !d.hasCredentials)
     );
     if (missingCreds.length > 0) {
       actions.push({

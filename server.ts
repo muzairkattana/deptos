@@ -244,8 +244,32 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
   const sharedFormStore = new SharedFormStore();
   const certificateStore = new CertificateDiskStore();
-  const staffStore = new StaffServerStore('/tmp/deptos-staff-store.json');
-  const universityStore = new UniversityServerStore('/tmp/deptos-university-store.json');
+  const dataDir = path.resolve(process.cwd(), 'data');
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+  } catch {
+    // Non-blocking if directory already exists or is read-only
+  }
+  const migrateLegacyTmpStore = (legacyPath: string, durablePath: string): string => {
+    try {
+      if (!fs.existsSync(durablePath) && fs.existsSync(legacyPath)) {
+        fs.copyFileSync(legacyPath, durablePath);
+      }
+      return durablePath;
+    } catch {
+      return legacyPath;
+    }
+  };
+  const staffStorePath = migrateLegacyTmpStore(
+    '/tmp/deptos-staff-store.json',
+    path.join(dataDir, 'staff-store.json')
+  );
+  const universityStorePath = migrateLegacyTmpStore(
+    '/tmp/deptos-university-store.json',
+    path.join(dataDir, 'university-store.json')
+  );
+  const staffStore = new StaffServerStore(staffStorePath);
+  const universityStore = new UniversityServerStore(universityStorePath);
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
 
   // Delegated Staff Access & Activity Audit Log API
@@ -758,11 +782,17 @@ async function startServer() {
           error: 'Department portals can only update their own isolated workspace.',
         });
       }
-      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData);
+      const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
+      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData, {
+        allowEmptyOverwrite,
+      });
       return res.json({ ok: true, updatedAt: saved.updatedAt });
     }
     return requireUniversityAdminControl(req, res, () => {
-      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData);
+      const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
+      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData, {
+        allowEmptyOverwrite,
+      });
       return res.json({ ok: true, updatedAt: saved.updatedAt });
     });
   });

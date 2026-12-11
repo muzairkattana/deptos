@@ -358,6 +358,13 @@ export class UniversityServerStore {
             ? existingDept.updatedAt
             : String(raw.updatedAt || new Date().toISOString());
 
+        const incomingHash =
+          typeof raw.passwordHash === 'string' ? raw.passwordHash.trim().slice(0, 128) : '';
+        const incomingSalt =
+          typeof raw.passwordSalt === 'string' ? raw.passwordSalt.trim().slice(0, 128) : '';
+        const resolvedHash = incomingHash || existingDept?.passwordHash || '';
+        const resolvedSalt = incomingSalt || existingDept?.passwordSalt || '';
+
         const clean: DepartmentPortalAccount = {
           id: raw.id.trim().slice(0, 80),
           workspaceId: String(raw.workspaceId || 'ws-primary').trim().slice(0, 80),
@@ -367,8 +374,11 @@ export class UniversityServerStore {
           hodName: String(raw.hodName || '').trim().slice(0, 120),
           coordinatorName: String(raw.coordinatorName || '').trim().slice(0, 120),
           email: normalizeDepartmentEmail(raw.email || ''),
-          passwordHash: typeof raw.passwordHash === 'string' ? raw.passwordHash.slice(0, 128) : '',
-          passwordSalt: typeof raw.passwordSalt === 'string' ? raw.passwordSalt.slice(0, 128) : '',
+          passwordHash: resolvedHash,
+          passwordSalt: resolvedSalt,
+          hasCredentials: Boolean(
+            normalizeDepartmentEmail(raw.email || '') && resolvedHash
+          ),
           credentialVersion:
             typeof raw.credentialVersion === 'number' && Number.isFinite(raw.credentialVersion)
               ? Math.max(1, Math.floor(raw.credentialVersion))
@@ -949,8 +959,11 @@ export class UniversityServerStore {
       ? Date.parse(this.universityBranding.updatedAt) || 0
       : 0;
     for (const dept of this.departments.values()) {
-      const { passwordHash: _h, passwordSalt: _s, ...safeDept } = dept;
-      safeDepts.push(safeDept);
+      const { passwordHash, passwordSalt: _s, ...safeDept } = dept;
+      safeDepts.push({
+        ...safeDept,
+        hasCredentials: Boolean(dept.email?.trim() && passwordHash?.trim()),
+      });
       const deptMs = Date.parse(dept.updatedAt || '') || 0;
       if (deptMs > latestMs) latestMs = deptMs;
     }
@@ -1027,30 +1040,68 @@ export class UniversityServerStore {
     return changed;
   }
 
-  saveWorkspaceSnapshot(workspaceId: string, data: WorkspacePersistedData): WorkspacePersistedData {
+  saveWorkspaceSnapshot(
+    workspaceId: string,
+    data: WorkspacePersistedData,
+    options?: { allowEmptyOverwrite?: boolean }
+  ): WorkspacePersistedData {
     const cleanWsId = sanitizeText(workspaceId, 120, '');
     if (!cleanWsId) {
       throw new Error('Workspace ID is required.');
     }
-    const forms = Array.isArray(data.forms)
+    const existing = this.workspaces.get(cleanWsId);
+    const incomingForms = Array.isArray(data.forms)
       ? data.forms
           .filter((f) => f?.id && !this.deletedFormIds.has(f.id))
           .slice(0, 200)
           .map((f) => ({ ...f, workspaceId: cleanWsId }))
       : [];
-    const formIds = new Set(forms.map((f) => f.id));
-    const records = Array.isArray(data.records)
+    const incomingFormIds = new Set(incomingForms.map((f) => f.id));
+    const incomingRecords = Array.isArray(data.records)
       ? data.records
-          .filter((r) => r?.formId && !this.deletedFormIds.has(r.formId) && formIds.has(r.formId))
+          .filter(
+            (r) =>
+              r?.formId && !this.deletedFormIds.has(r.formId) && incomingFormIds.has(r.formId)
+          )
           .slice(0, 2000)
       : [];
+
+    // Guard against a fresh/unhydrated browser overwriting a populated server workspace with an empty snapshot
+    const existingNonDeletedForms = existing
+      ? existing.forms.filter((f) => f?.id && !this.deletedFormIds.has(f.id))
+      : [];
+    const existingNonDeletedRecords = existing
+      ? existing.records.filter((r) => r?.formId && !this.deletedFormIds.has(r.formId))
+      : [];
+    const preventEmptyClobber =
+      !options?.allowEmptyOverwrite &&
+      incomingForms.length === 0 &&
+      incomingRecords.length === 0 &&
+      (existingNonDeletedForms.length > 0 || existingNonDeletedRecords.length > 0);
+
+    const forms = preventEmptyClobber ? existingNonDeletedForms : incomingForms;
+    const records = preventEmptyClobber ? existingNonDeletedRecords : incomingRecords;
     const nowIso = data.updatedAt || new Date().toISOString();
     const snapshot: WorkspacePersistedData = {
       workspaceId: cleanWsId,
       forms,
       records,
-      contacts: Array.isArray(data.contacts) ? data.contacts.slice(0, 500) : [],
-      notes: Array.isArray(data.notes) ? data.notes.slice(0, 300) : [],
+      contacts:
+        Array.isArray(data.contacts) && data.contacts.length > 0
+          ? data.contacts.slice(0, 500)
+          : preventEmptyClobber && existing
+            ? existing.contacts
+            : Array.isArray(data.contacts)
+              ? data.contacts.slice(0, 500)
+              : [],
+      notes:
+        Array.isArray(data.notes) && data.notes.length > 0
+          ? data.notes.slice(0, 300)
+          : preventEmptyClobber && existing
+            ? existing.notes
+            : Array.isArray(data.notes)
+              ? data.notes.slice(0, 300)
+              : [],
       settings: data.settings,
       updatedAt: nowIso,
     };

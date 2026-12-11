@@ -26,7 +26,8 @@ test('isFirestoreQuotaError detects resource-exhausted and quota exceeded errors
     isFirestoreQuotaError("Quota exceeded for quota metric 'Free daily write units per project'"),
     true
   );
-  assert.equal(isFirestoreQuotaError('Using maximum backoff delay to prevent overloading'), true);
+  assert.equal(isFirestoreQuotaError('Using maximum backoff delay to prevent overloading'), false);
+  assert.equal(isFirestoreQuotaError('429 Too Many Requests'), true);
   assert.equal(isFirestoreQuotaError(new Error('Missing or insufficient permissions')), false);
   assert.equal(isFirestoreQuotaError(null), false);
 });

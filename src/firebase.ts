@@ -13,6 +13,7 @@ import {
   disableNetwork,
   enableNetwork,
   getFirestore,
+  initializeFirestore,
   setLogLevel as setFirestoreLogLevel,
   type Firestore,
 } from 'firebase/firestore';
@@ -35,10 +36,24 @@ export const FIREBASE_CONFIG = {
 
 export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
+const isNewApp = getApps().length === 0;
+const app = isNewApp ? initializeApp(FIREBASE_CONFIG) : getApps()[0];
+
+function createResilientFirestore(): Firestore {
+  if (isNewApp && typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(app, {
+        experimentalAutoDetectLongPolling: true,
+      });
+    } catch {
+      return getFirestore(app);
+    }
+  }
+  return getFirestore(app);
+}
 
 export const isFirestoreConfigured = true;
-export const db: Firestore | null = getFirestore(app);
+export const db: Firestore | null = createResilientFirestore();
 export const auth = getAuth(app);
 export const firebaseApp = app;
 

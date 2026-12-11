@@ -63,18 +63,6 @@ import {
   groupRecordsByDepartment,
 } from '../utils/departmentAnalytics';
 import { DepartmentBreakdownPanel } from './DepartmentBreakdownPanel';
-import { ColumnFilterHeader } from './ColumnFilterHeader';
-import {
-  applyColumnFiltersAndSort,
-  countActiveColumnFilters,
-  getUniqueColumnValues,
-  inferColumnFilterKind,
-  type ColumnFilterMap,
-  type ColumnFilterRule,
-  type ColumnSortSpec,
-  type FilterableColumnDef,
-} from '../utils/tableColumnFilterEngine';
-import { preserveExactPhoneString } from '../utils/phoneFormat';
 import {
   applyRecordSessionAttendance,
   buildMultiSessionAttendanceCsv,
@@ -375,16 +363,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
   }, [isOnline, forceOfflineMode, offlineQueue.length, isFlushingQueue, handleFlushOfflineQueue]);
 
-  const [columnFilters, setColumnFilters] = useState<ColumnFilterMap>({});
-  const [columnSort, setColumnSort] = useState<ColumnSortSpec | null>(null);
   const [exportScope, setExportScope] = useState<'filtered' | 'complete'>('complete');
 
-  // Clear reset confirmation, department filter, column filters, and cooldown map when switching forms
+  // Clear reset confirmation, department filter, and cooldown map when switching forms
   // (preserve incoming quick-view externalFilter if it targets this exact form)
   useEffect(() => {
     setConfirmResetOpen(false);
-    setColumnFilters({});
-    setColumnSort(null);
     scanCooldownMapRef.current.clear();
     if (externalFilter && (!externalFilter.formId || externalFilter.formId === activeFormId)) {
       return;
@@ -912,154 +896,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     onToast(`Reset attendance for ${toReset.length} participant(s).`, 'info');
   };
 
-  const sequenceNumberById = useMemo(() => {
-    const map = new Map<string, number>();
-    formRecords.forEach((rec, idx) => {
-      map.set(rec.id, idx + 1);
-    });
-    return map;
-  }, [formRecords]);
-
-  const attendanceFilterColumns = useMemo<FilterableColumnDef<FormRecord>[]>(() => {
-    const cols: FilterableColumnDef<FormRecord>[] = [
-      {
-        id: 'seq',
-        label: '#',
-        kind: 'sequence',
-        getValue: (rec, idx) => String(sequenceNumberById.get(rec.id) ?? idx + 1),
-        getNumericValue: (rec, idx) => sequenceNumberById.get(rec.id) ?? idx + 1,
-      },
-      {
-        id: 'name',
-        label: 'Name',
-        kind: 'text',
-        getValue: (rec) => extractParticipantName(rec, activeForm),
-      },
-      {
-        id: 'regNo',
-        label: 'Reg No',
-        kind: 'text',
-        getValue: (rec) =>
-          extractParticipantRegNo(rec, activeForm) ||
-          getRecordVerificationCode(rec, settings.refPrefix),
-      },
-      {
-        id: 'department',
-        label: 'Department',
-        kind: 'department',
-        getValue: (rec) => departmentSummary.recordDepartmentMap[rec.id]?.name || '',
-      },
-      {
-        id: 'status',
-        label: 'Attendance',
-        kind: 'status',
-        getValue: (rec) => getRecordSessionAttendance(rec, effectiveSessionId).status,
-      },
-      {
-        id: 'method',
-        label: 'Method',
-        kind: 'status',
-        getValue: (rec) => {
-          const att = getRecordSessionAttendance(rec, effectiveSessionId);
-          return att.method === 'qr' ? 'QR Scan' : att.method === 'manual' ? 'Manual' : '';
-        },
-      },
-      {
-        id: 'checkinDate',
-        label: 'Check-In Date',
-        kind: 'date',
-        getValue: (rec) => {
-          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
-          return ts ? new Date(ts).toLocaleDateString() : '';
-        },
-        getTimestamp: (rec) => {
-          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
-          if (!ts) return null;
-          const parsed = Date.parse(ts);
-          return Number.isNaN(parsed) ? null : parsed;
-        },
-      },
-      {
-        id: 'checkinTime',
-        label: 'Check-In Time',
-        kind: 'time',
-        getValue: (rec) => {
-          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
-          return ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-        },
-        getTimestamp: (rec) => {
-          const ts = getRecordSessionAttendance(rec, effectiveSessionId).checkedInAt;
-          if (!ts) return null;
-          const parsed = Date.parse(ts);
-          return Number.isNaN(parsed) ? null : parsed;
-        },
-      },
-    ];
-
-    if (!restrictedMode) {
-      cols.push({
-        id: 'phone',
-        label: 'Phone',
-        kind: 'phone',
-        getValue: (rec) => preserveExactPhoneString(extractRecordPhone(rec, activeForm)),
-      });
-      if (activeForm) {
-        const coveredLabels = new Set(['name', 'full name', 'reg no', 'registration number', 'phone', 'whatsapp', 'department']);
-        for (const f of activeForm.fields) {
-          if (coveredLabels.has(f.label.trim().toLowerCase())) continue;
-          const samples = formRecords
-            .slice(0, 25)
-            .map((r) => String(r.data[f.id] ?? '').trim())
-            .filter(Boolean);
-          cols.push({
-            id: `field:${f.id}`,
-            label: f.label,
-            kind: inferColumnFilterKind(f.type, f.label, samples),
-            getValue: (rec) => String(rec.data[f.id] ?? '').trim(),
-          });
-        }
-      }
-    }
-
-    return cols;
-  }, [
-    activeForm,
-    formRecords,
-    sequenceNumberById,
-    departmentSummary.recordDepartmentMap,
-    effectiveSessionId,
-    restrictedMode,
-    settings.refPrefix,
-  ]);
-
-  const attendanceUniqueValuesMap = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const col of attendanceFilterColumns) {
-      map.set(col.id, getUniqueColumnValues(formRecords, col));
-    }
-    return map;
-  }, [attendanceFilterColumns, formRecords]);
-
-  const activeColumnFilterCount = useMemo(
-    () => countActiveColumnFilters(columnFilters),
-    [columnFilters]
-  );
-
-  const handleChangeAttendanceColumnFilter = (
-    columnId: string,
-    nextRule: ColumnFilterRule | null
-  ) => {
-    setColumnFilters((prev) => {
-      const next = { ...prev };
-      if (!nextRule) {
-        delete next[columnId];
-      } else {
-        next[columnId] = nextRule;
-      }
-      return next;
-    });
-  };
-
   const filteredRecords = useMemo(() => {
     const deptScopedRecords = selectedDepartmentKey
       ? formRecords.filter(
@@ -1111,23 +947,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             refPrefix: settings.refPrefix,
           });
 
-    const columnProcessed = applyColumnFiltersAndSort(
-      list,
-      attendanceFilterColumns,
-      columnFilters,
-      columnSort
-    );
-    if (columnSort) {
-      return columnProcessed;
-    }
-
     if (sortMode === 'name') {
-      return [...columnProcessed].sort((a, b) =>
+      return [...list].sort((a, b) =>
         extractParticipantName(a, activeForm).localeCompare(extractParticipantName(b, activeForm))
       );
     }
     if (sortMode === 'present-first') {
-      return [...columnProcessed].sort((a, b) => {
+      return [...list].sort((a, b) => {
         const aAtt = getRecordSessionAttendance(a, effectiveSessionId);
         const bAtt = getRecordSessionAttendance(b, effectiveSessionId);
         const aP = aAtt.status === 'Present' ? 0 : 1;
@@ -1137,7 +963,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     if (sortMode === 'absent-first') {
-      return [...columnProcessed].sort((a, b) => {
+      return [...list].sort((a, b) => {
         const aA = getRecordSessionAttendance(a, effectiveSessionId).status === 'Absent' ? 0 : 1;
         const bA = getRecordSessionAttendance(b, effectiveSessionId).status === 'Absent' ? 0 : 1;
         if (aA !== bA) return aA - bA;
@@ -1147,13 +973,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       });
     }
     if (attendanceFilter === 'present') {
-      return [...columnProcessed].sort((a, b) => {
+      return [...list].sort((a, b) => {
         const atA = getRecordSessionAttendance(a, effectiveSessionId).checkedInAt || '';
         const atB = getRecordSessionAttendance(b, effectiveSessionId).checkedInAt || '';
         return atB.localeCompare(atA);
       });
     }
-    return columnProcessed;
+    return list;
   }, [
     formRecords,
     selectedDepartmentKey,
@@ -1166,9 +992,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     restrictedMode,
     settings.departmentName,
     settings.refPrefix,
-    attendanceFilterColumns,
-    columnFilters,
-    columnSort,
   ]);
 
   const exportTargetRecords =
@@ -2225,48 +2048,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 );
               })}
             </div>
-
-            {/* Per-Column Filter & Sort Header Bar (every column filterable & sortable) */}
-            {formRecords.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div
-                  data-testid="attendance-column-filters-bar"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  {attendanceFilterColumns.map((col, idx) => (
-                    <div
-                      key={col.id}
-                      className="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/80"
-                    >
-                      <ColumnFilterHeader
-                        columnId={col.id}
-                        label={col.label}
-                        kind={col.kind}
-                        uniqueValues={attendanceUniqueValuesMap.get(col.id) || []}
-                        rule={columnFilters[col.id]}
-                        sort={columnSort}
-                        onChangeRule={handleChangeAttendanceColumnFilter}
-                        onChangeSort={setColumnSort}
-                        align={idx >= attendanceFilterColumns.length - 2 ? 'right' : 'left'}
-                      />
-                    </div>
-                  ))}
-                  {(activeColumnFilterCount > 0 || columnSort) && (
-                    <button
-                      type="button"
-                      data-testid="attendance-clear-column-filters-btn"
-                      onClick={() => {
-                        setColumnFilters({});
-                        setColumnSort(null);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold hover:bg-rose-100 transition-colors"
-                    >
-                      Clear Column Filters ({activeColumnFilterCount})
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Empty States */}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  Award,
   Building2,
   Check,
   CheckCircle2,
@@ -33,6 +34,8 @@ import {
 import type {
   DepartmentPortalAccount,
   PortalActiveDevice,
+  PortalType,
+  SocietyCategory,
   TabId,
   UniversityBrandingConfig,
   UniversityRegistryState,
@@ -42,12 +45,19 @@ import { FIREBASE_PROJECT_ID } from '../firebase';
 import {
   buildDepartmentRefPrefix,
   buildDepartmentShortCode,
+  buildSocietyRefPrefix,
+  buildSocietyShortCode,
   computeUniversityAnalytics,
+  getPortalRoleLabels,
+  getPortalType,
+  isSocietyPortalAccount,
   isUniversityLevelPortalId,
   isValidDepartmentEmail,
   normalizeDepartmentEmail,
   normalizeLegacyCentralPortalName,
   resolveUniversityPortalName,
+  SOCIETY_CATEGORIES,
+  splitPortalsByType,
   UNIVERSITY_LEVEL_PORTAL_ID,
   UNIVERSITY_LEVEL_WORKSPACE_ID,
   type DepartmentWorkspaceStats,
@@ -68,6 +78,8 @@ export interface CreateDepartmentPortalInput {
   departmentName: string;
   shortCode: string;
   refPrefix: string;
+  portalType?: PortalType;
+  societyCategory?: SocietyCategory;
   hodName: string;
   coordinatorName: string;
   email: string;
@@ -80,6 +92,8 @@ export interface UpdateDepartmentPortalInput {
   departmentName?: string;
   shortCode?: string;
   refPrefix?: string;
+  portalType?: PortalType;
+  societyCategory?: SocietyCategory;
   hodName?: string;
   coordinatorName?: string;
   email?: string;
@@ -111,6 +125,7 @@ interface UniversityAdminViewProps {
     applyToAllDepartments: boolean
   ) => Promise<void>;
   onOpenDepartmentLoginPreview?: () => void;
+  onOpenSocietyLoginPreview?: () => void;
   onOpenStudentPortal?: () => void;
   onOpenLogs?: () => void;
   executiveWorkspaces?: ExecutiveDigestWorkspaceInput[];
@@ -119,7 +134,7 @@ interface UniversityAdminViewProps {
   onToast: (message: string, type?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
-type UniSubTab = 'departments' | 'digest' | 'branding' | 'access';
+type UniSubTab = 'departments' | 'societies' | 'digest' | 'branding' | 'access';
 
 const BRAND_ACCENT_PRESETS = [
   { name: 'Royal University', hex: '#1B3B8C' },
@@ -172,6 +187,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   onOpenDepartmentPortal,
   onUpdateUniversityBranding,
   onOpenDepartmentLoginPreview,
+  onOpenSocietyLoginPreview,
   onOpenStudentPortal,
   onOpenLogs,
   executiveWorkspaces = [],
@@ -184,8 +200,16 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused'>('all');
   const [sortBy, setSortBy] = useState<'name' | 'forms' | 'records'>('name');
 
-  // Create Department Modal state
+  // Societies filter state
+  const [societySearch, setSocietySearch] = useState('');
+  const [societyCategoryFilter, setSocietyCategoryFilter] = useState<'all' | SocietyCategory>('all');
+  const [societyStatusFilter, setSocietyStatusFilter] = useState<'all' | 'active' | 'paused'>('all');
+  const [societySortBy, setSocietySortBy] = useState<'name' | 'forms' | 'records'>('name');
+
+  // Create Department / Society Modal state
   const [createOpen, setCreateOpen] = useState(false);
+  const [createPortalType, setCreatePortalType] = useState<PortalType>('department');
+  const [createSocietyCategory, setCreateSocietyCategory] = useState<SocietyCategory>('Technical');
   const [createName, setCreateName] = useState('');
   const [createCode, setCreateCode] = useState('');
   const [createPrefix, setCreatePrefix] = useState('');
@@ -199,8 +223,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState('');
 
-  // Credentials & Department Edit Modal state
+  // Credentials & Department / Society Edit Modal state
   const [editDept, setEditDept] = useState<DepartmentPortalAccount | null>(null);
+  const [editSocietyCategory, setEditSocietyCategory] = useState<SocietyCategory>('General');
   const [editName, setEditName] = useState('');
   const [editCode, setEditCode] = useState('');
   const [editPrefix, setEditPrefix] = useState('');
@@ -217,6 +242,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
   // Shareable credentials confirmation sheet after create/password reset
   const [createdCredentials, setCreatedCredentials] = useState<{
     departmentName: string;
+    portalType: PortalType;
     email: string;
     password: string;
   } | null>(null);
@@ -253,12 +279,15 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     staffCount: 0,
   };
 
+  const { departments: academicDepartments, societies: societyPortals } = useMemo(
+    () => splitPortalsByType(registry.departments),
+    [registry.departments]
+  );
+
   const analytics = useMemo(
     () => computeUniversityAnalytics(registry.departments, workspaceStats, true),
     [registry.departments, workspaceStats]
   );
-
-  const deptFormsOnlyCount = Math.max(0, analytics.totalForms - centralStats.formsCount);
 
   const onlineDevicesByWorkspace = useMemo(() => {
     const map: Record<string, number> = {};
@@ -272,7 +301,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
 
   const filteredDepartments = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = registry.departments.filter((d) => {
+    const list = academicDepartments.filter((d) => {
       if (statusFilter === 'active' && !d.active) return false;
       if (statusFilter === 'paused' && d.active) return false;
       if (!q) return true;
@@ -299,7 +328,50 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
       if (!a.isPrimary && b.isPrimary) return 1;
       return a.departmentName.localeCompare(b.departmentName);
     });
-  }, [registry.departments, search, statusFilter, sortBy, workspaceStats]);
+  }, [academicDepartments, search, statusFilter, sortBy, workspaceStats]);
+
+  const filteredSocieties = useMemo(() => {
+    const q = societySearch.trim().toLowerCase();
+    const list = societyPortals.filter((s) => {
+      if (societyStatusFilter === 'active' && !s.active) return false;
+      if (societyStatusFilter === 'paused' && s.active) return false;
+      if (
+        societyCategoryFilter !== 'all' &&
+        (s.societyCategory || 'General') !== societyCategoryFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.departmentName.toLowerCase().includes(q) ||
+        s.shortCode.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.hodName.toLowerCase().includes(q) ||
+        s.coordinatorName.toLowerCase().includes(q) ||
+        String(s.societyCategory || '').toLowerCase().includes(q)
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      if (societySortBy === 'forms') {
+        const af = workspaceStats[a.workspaceId]?.formsCount || 0;
+        const bf = workspaceStats[b.workspaceId]?.formsCount || 0;
+        if (bf !== af) return bf - af;
+      } else if (societySortBy === 'records') {
+        const ar = workspaceStats[a.workspaceId]?.recordsCount || 0;
+        const br = workspaceStats[b.workspaceId]?.recordsCount || 0;
+        if (br !== ar) return br - ar;
+      }
+      return a.departmentName.localeCompare(b.departmentName);
+    });
+  }, [
+    societyPortals,
+    societySearch,
+    societyCategoryFilter,
+    societyStatusFilter,
+    societySortBy,
+    workspaceStats,
+  ]);
 
   const isUniversityCentralActive = isUniversityLevelPortalId(activeDepartmentId);
   const currentPortalOrigin =
@@ -316,7 +388,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     }
   };
 
-  const openCreateModal = () => {
+  const openCreateModal = (portalType: PortalType = 'department') => {
+    setCreatePortalType(portalType);
+    setCreateSocietyCategory('Technical');
     setCreateName('');
     setCreateCode('');
     setCreatePrefix('');
@@ -331,12 +405,35 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     setCreateOpen(true);
   };
 
+  const handleSwitchCreatePortalType = (nextType: PortalType) => {
+    setCreatePortalType(nextType);
+    if (createName.trim()) {
+      const uniShort = registry.universityBranding.universityShortName || 'UETM';
+      const derivedCode =
+        nextType === 'society'
+          ? buildSocietyShortCode(createName)
+          : buildDepartmentShortCode(createName);
+      setCreateCode(derivedCode);
+      setCreatePrefix(
+        nextType === 'society'
+          ? buildSocietyRefPrefix(uniShort, derivedCode)
+          : buildDepartmentRefPrefix(uniShort, derivedCode)
+      );
+    }
+  };
+
   const handleCreateDeptNameChange = (val: string) => {
     setCreateName(val);
-    const derivedCode = buildDepartmentShortCode(val);
+    const uniShort = registry.universityBranding.universityShortName || 'UETM';
+    const derivedCode =
+      createPortalType === 'society'
+        ? buildSocietyShortCode(val)
+        : buildDepartmentShortCode(val);
     setCreateCode(derivedCode);
     setCreatePrefix(
-      buildDepartmentRefPrefix(registry.universityBranding.universityShortName || 'UETM', derivedCode)
+      createPortalType === 'society'
+        ? buildSocietyRefPrefix(uniShort, derivedCode)
+        : buildDepartmentRefPrefix(uniShort, derivedCode)
     );
   };
 
@@ -346,44 +443,66 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     const name = createName.trim();
     const email = normalizeDepartmentEmail(createEmail);
     const password = createPassword;
+    const isSoc = createPortalType === 'society';
 
     if (name.length < 3) {
-      setCreateError('Enter the full department name (at least 3 characters).');
+      setCreateError(
+        `Enter the full ${isSoc ? 'society' : 'department'} name (at least 3 characters).`
+      );
       return;
     }
     if (!isValidDepartmentEmail(email)) {
-      setCreateError('Enter a valid department portal login email address.');
+      setCreateError(
+        `Enter a valid ${isSoc ? 'society' : 'department'} portal login email address.`
+      );
       return;
     }
     if (password.length < 6) {
-      setCreateError('Department portal password must be at least 6 characters.');
+      setCreateError(
+        `${isSoc ? 'Society' : 'Department'} portal password must be at least 6 characters.`
+      );
       return;
     }
 
     setCreateBusy(true);
     try {
-      const code = (createCode.trim() || buildDepartmentShortCode(name)).toUpperCase();
+      const uniShort = registry.universityBranding.universityShortName || 'UETM';
+      const code = (
+        createCode.trim() ||
+        (isSoc ? buildSocietyShortCode(name) : buildDepartmentShortCode(name))
+      ).toUpperCase();
       const prefix =
         createPrefix.trim() ||
-        buildDepartmentRefPrefix(registry.universityBranding.universityShortName || 'UETM', code);
+        (isSoc
+          ? buildSocietyRefPrefix(uniShort, code)
+          : buildDepartmentRefPrefix(uniShort, code));
       const res = await onCreateDepartment({
         departmentName: name,
         shortCode: code,
         refPrefix: prefix,
-        hodName: createHod.trim() || 'Head of Department',
-        coordinatorName: createCoord.trim() || 'Department Coordinator',
+        portalType: createPortalType,
+        ...(isSoc ? { societyCategory: createSocietyCategory } : {}),
+        hodName: createHod.trim() || (isSoc ? 'Faculty Advisor' : 'Head of Department'),
+        coordinatorName:
+          createCoord.trim() || (isSoc ? 'Society President' : 'Department Coordinator'),
         email,
         password,
         logoDataUrl: createLogo,
         allowCustomDepartmentLogo: createAllowLogo,
       });
       if (!res.ok) {
-        setCreateError(res.error || 'Could not create department portal.');
+        setCreateError(
+          res.error || `Could not create ${isSoc ? 'society' : 'department'} portal.`
+        );
         return;
       }
       setCreateOpen(false);
+      if (isSoc) {
+        setSubTab('societies');
+      }
       setCreatedCredentials({
         departmentName: name,
+        portalType: createPortalType,
         email,
         password,
       });
@@ -394,6 +513,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
 
   const openEditModal = (dept: DepartmentPortalAccount) => {
     setEditDept(dept);
+    setEditSocietyCategory(dept.societyCategory || 'General');
     setEditName(dept.departmentName);
     setEditCode(dept.shortCode);
     setEditPrefix(dept.refPrefix);
@@ -421,8 +541,12 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
       });
       if (target === 'create') setCreateLogo(dataUrl);
       else setEditLogo(dataUrl);
+      const isSocTarget =
+        target === 'create'
+          ? createPortalType === 'society'
+          : isSocietyPortalAccount(editDept);
       onToast(
-        'Department logo ready for online sync. Save changes to update across all portals and devices.',
+        `${isSocTarget ? 'Society' : 'Department'} logo ready for online sync. Save changes to update across all portals and devices.`,
         'success'
       );
     } catch {
@@ -434,13 +558,15 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
     e.preventDefault();
     if (!editDept) return;
     setEditError('');
+    const editPortalType = getPortalType(editDept);
+    const isSoc = editPortalType === 'society';
 
     const email = normalizeDepartmentEmail(editEmail);
     if (email && !isValidDepartmentEmail(email)) {
-      setEditError('Enter a valid department portal email address.');
+      setEditError(`Enter a valid ${isSoc ? 'society' : 'department'} portal email address.`);
       return;
     }
-    if (!editDept.passwordHash && email && editPassword.length < 6) {
+    if (!editDept.passwordHash && !editDept.hasCredentials && email && editPassword.length < 6) {
       setEditError('Set an initial password (at least 6 characters) when assigning portal email.');
       return;
     }
@@ -455,6 +581,8 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         departmentName: editName.trim() || editDept.departmentName,
         shortCode: editCode.trim().toUpperCase() || editDept.shortCode,
         refPrefix: editPrefix.trim() || editDept.refPrefix,
+        portalType: editPortalType,
+        ...(isSoc ? { societyCategory: editSocietyCategory } : {}),
         hodName: editHod.trim(),
         coordinatorName: editCoord.trim(),
         email,
@@ -463,7 +591,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         allowCustomDepartmentLogo: editAllowLogo,
       });
       if (!res.ok) {
-        setEditError(res.error || 'Could not save department portal settings.');
+        setEditError(
+          res.error || `Could not save ${isSoc ? 'society' : 'department'} portal settings.`
+        );
         return;
       }
       const savedDeptName = editName.trim() || editDept.departmentName;
@@ -472,6 +602,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
       if (email && savedPassword) {
         setCreatedCredentials({
           departmentName: savedDeptName,
+          portalType: editPortalType,
           email,
           password: savedPassword,
         });
@@ -601,7 +732,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                 {registry.universityBranding.universityName}
               </h1>
               <p className="text-xs text-slate-600 mt-0.5">
-                Provision isolated department portals, manage login credentials, run university-wide forms, and enforce official report branding.
+                Provision isolated department &amp; student society portals, manage login credentials, run university-wide forms, and enforce official report branding.
               </p>
             </div>
           </div>
@@ -618,8 +749,17 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             </button>
             <button
               type="button"
+              data-testid="uni-create-society-btn"
+              onClick={() => openCreateModal('society')}
+              className="min-h-[40px] px-3.5 rounded-lg border border-[var(--brand-primary)]/30 bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--brand-primary)] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Award className="w-4 h-4" />
+              Create Society Portal
+            </button>
+            <button
+              type="button"
               data-testid="uni-create-dept-btn"
-              onClick={openCreateModal}
+              onClick={() => openCreateModal('department')}
               className="min-h-[40px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
@@ -642,29 +782,28 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             <Building2 className="w-4 h-4 text-[var(--brand-primary)] shrink-0" />
           </div>
           <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
-            {analytics.totalDepartments}
+            {analytics.academicDepartments}
           </p>
           <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
-            {analytics.activeDepartments} active · {analytics.pausedDepartments} paused
+            {analytics.activeAcademicDepartments} active · {analytics.pausedAcademicDepartments} paused
           </p>
         </button>
 
         <button
           type="button"
-          data-testid="uni-kpi-ready-portals"
-          onClick={() => setSubTab('access')}
-          className="text-left rounded-xl bg-white border border-slate-200 hover:border-sky-300 hover:bg-sky-50/30 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
+          data-testid="uni-kpi-societies"
+          onClick={() => setSubTab('societies')}
+          className="text-left rounded-xl bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 sm:p-4 transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-            <span className="truncate">Ready Login Portals</span>
-            <KeyRound className="w-4 h-4 text-sky-600 shrink-0" />
+            <span className="truncate">Society Portals</span>
+            <Award className="w-4 h-4 text-indigo-600 shrink-0" />
           </div>
           <p className="fluid-kpi-value font-bold text-slate-900 mt-1.5 tabular-nums leading-none">
-            {analytics.configuredPortals}
-            <span className="text-xs font-medium text-slate-400">/{analytics.totalDepartments}</span>
+            {analytics.totalSocieties}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1.5 truncate">
-            Email &amp; password assigned
+          <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
+            {analytics.activeSocieties} active · {analytics.pausedSocieties} paused
           </p>
         </button>
 
@@ -685,7 +824,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             {analytics.totalForms}
           </p>
           <p className="text-[11px] text-slate-500 mt-1.5 tabular-nums truncate">
-            {centralStats.formsCount} university · {deptFormsOnlyCount} department
+            {centralStats.formsCount} uni · {analytics.departmentForms} dept · {analytics.societyForms} society
           </p>
         </button>
 
@@ -716,7 +855,8 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         <div className="flex items-center gap-1 -mb-px">
           {(
             [
-              { id: 'departments', label: `Portals & Directory (${registry.departments.length + 1})` },
+              { id: 'departments', label: `Departments (${academicDepartments.length})` },
+              { id: 'societies', label: `Societies (${societyPortals.length})` },
               { id: 'digest', label: 'Executive Digest & Calendar' },
               { id: 'branding', label: 'University Logo & Reports' },
               { id: 'access', label: `Live Devices & Access (${portalDevices.length})` },
@@ -928,7 +1068,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
             {filteredDepartments.length === 0 ? (
               <div className="p-8 text-center" data-testid="uni-departments-empty-state">
                 <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
-                {registry.departments.length === 0 ? (
+                {academicDepartments.length === 0 ? (
                   <>
                     <p className="text-sm font-semibold text-slate-800 mt-2">
                       No department portals created yet
@@ -939,7 +1079,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     <button
                       type="button"
                       data-testid="uni-create-first-dept-btn"
-                      onClick={openCreateModal}
+                      onClick={() => openCreateModal('department')}
                       className="mt-4 min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95"
                     >
                       <Plus className="w-4 h-4" />
@@ -969,7 +1109,9 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     staffCount: 0,
                   };
                   const isSelected = activeDepartmentId === dept.id;
-                  const hasCredentials = Boolean(dept.email && dept.passwordHash);
+                  const hasCredentials = Boolean(
+                    dept.email && (dept.passwordHash || dept.hasCredentials)
+                  );
                   const liveOnlineCount = onlineDevicesByWorkspace[dept.workspaceId] || 0;
 
                   return (
@@ -1129,6 +1271,371 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                             data-testid={`uni-delete-dept-btn-${dept.shortCode.toLowerCase()}`}
                             onClick={() => setDeleteTarget(dept)}
                             aria-label={`Delete ${dept.departmentName}`}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 text-xs font-semibold inline-flex items-center justify-center"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SUB-TAB 1B: STUDENT SOCIETIES & CLUBS PORTALS */}
+      {subTab === 'societies' && (
+        <div className="space-y-4">
+          {/* Societies Isolation & Governance Overview Strip */}
+          <section className="rounded-xl bg-white border border-slate-200 p-4 sm:p-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Award className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Student Societies &amp; Clubs Portal Hub
+                    </h2>
+                    <span className="text-xs font-semibold text-indigo-700">
+                      · Strictly Isolated Society Workspaces
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Every society receives its own private workspace for events, registrations, attendance sheets, QR passes, certificates, emails, and cabinet directory — with zero access to other societies, academic departments, or University Admin controls.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-xs text-slate-600 tabular-nums">
+                    <span>
+                      <strong className="text-slate-900">{analytics.totalSocieties}</strong> societies
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      <strong className="text-emerald-700">{analytics.activeSocieties}</strong> active
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      <strong className="text-slate-900">{analytics.societyForms}</strong> forms
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span>
+                      <strong className="text-slate-900">{analytics.societyRecords}</strong> participants
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onOpenSocietyLoginPreview && (
+                  <button
+                    type="button"
+                    onClick={onOpenSocietyLoginPreview}
+                    className="min-h-[38px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <UserCog className="w-3.5 h-3.5" />
+                    Preview Society Login
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="uni-societies-tab-create-btn"
+                  onClick={() => openCreateModal('society')}
+                  className="min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  Create Society Portal
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Societies Directory */}
+          <section
+            data-testid="uni-societies-directory"
+            className="rounded-xl bg-white border border-slate-200 overflow-hidden"
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Society Portals Directory ({filteredSocieties.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Manage society credentials, annual cabinet password handovers, logos, and portal status.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+                <div className="relative flex-1 sm:flex-none sm:w-52">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={societySearch}
+                    onChange={(e) => setSocietySearch(e.target.value)}
+                    placeholder="Search society, advisor, president..."
+                    aria-label="Search society portals"
+                    className="w-full min-h-[36px] pl-8 pr-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400"
+                  />
+                </div>
+
+                <select
+                  value={societyCategoryFilter}
+                  onChange={(e) =>
+                    setSocietyCategoryFilter(e.target.value as 'all' | SocietyCategory)
+                  }
+                  aria-label="Filter societies by category"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Categories</option>
+                  {SOCIETY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={societyStatusFilter}
+                  onChange={(e) =>
+                    setSocietyStatusFilter(e.target.value as 'all' | 'active' | 'paused')
+                  }
+                  aria-label="Filter societies by status"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
+                >
+                  <option value="all">All Status</option>
+                  <option value="active">Active Only</option>
+                  <option value="paused">Paused Only</option>
+                </select>
+
+                <select
+                  value={societySortBy}
+                  onChange={(e) =>
+                    setSocietySortBy(e.target.value as 'name' | 'forms' | 'records')
+                  }
+                  aria-label="Sort societies"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="forms">Sort: Most Forms</option>
+                  <option value="records">Sort: Most Records</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredSocieties.length === 0 ? (
+              <div className="p-8 text-center" data-testid="uni-societies-empty-state">
+                <Award className="w-8 h-8 text-slate-300 mx-auto" />
+                {societyPortals.length === 0 ? (
+                  <>
+                    <p className="text-sm font-semibold text-slate-800 mt-2">
+                      No society portals created yet
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                      Provision dedicated portals for student societies (e.g., IEEE, GDG, Literary, Sports, Welfare). Each society manages only its own events, attendance, certificates, emails, and members.
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="uni-create-first-society-btn"
+                      onClick={() => openCreateModal('society')}
+                      className="mt-4 min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Create First Society Portal
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-semibold text-slate-800 mt-2">
+                      No society portals match your filter
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Try clearing your search or category filter, or create a new society portal.
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filteredSocieties.map((soc) => {
+                  const stats = workspaceStats[soc.workspaceId] || {
+                    workspaceId: soc.workspaceId,
+                    formsCount: 0,
+                    activeFormsCount: 0,
+                    recordsCount: 0,
+                    verifiedRecordsCount: 0,
+                    staffCount: 0,
+                  };
+                  const isSelected = activeDepartmentId === soc.id;
+                  const hasCredentials = Boolean(
+                    soc.email && (soc.passwordHash || soc.hasCredentials)
+                  );
+                  const liveOnlineCount = onlineDevicesByWorkspace[soc.workspaceId] || 0;
+
+                  return (
+                    <div
+                      key={soc.id}
+                      data-testid={`uni-society-card-${soc.shortCode.toLowerCase()}`}
+                      className={`p-4 sm:p-5 transition-colors ${
+                        isSelected ? 'bg-indigo-50/40' : 'hover:bg-slate-50/60'
+                      }`}
+                    >
+                      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <div className="w-11 h-11 rounded-lg border border-indigo-200/80 bg-indigo-50/60 text-indigo-800 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden">
+                            {soc.logoDataUrl ? (
+                              <img
+                                src={soc.logoDataUrl}
+                                alt={soc.departmentName}
+                                className="w-full h-full object-contain p-1"
+                              />
+                            ) : (
+                              soc.shortCode
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <h3 className="text-sm font-bold text-slate-900 truncate">
+                                {soc.departmentName}
+                              </h3>
+                              <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/70 px-1.5 py-0.5 rounded">
+                                {soc.societyCategory || 'General'}
+                              </span>
+                              <span
+                                className={`text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                                  soc.active ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    soc.active ? 'bg-emerald-500' : 'bg-amber-500'
+                                  }`}
+                                />
+                                {soc.active ? 'Active' : 'Paused'}
+                              </span>
+                              {isSelected && (
+                                <span className="text-xs font-semibold text-[var(--brand-primary)]">
+                                  · Currently Selected
+                                </span>
+                              )}
+                              {liveOnlineCount > 0 && (
+                                <span className="text-xs font-medium text-sky-700">
+                                  · {liveOnlineCount} live {liveOnlineCount === 1 ? 'device' : 'devices'}
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span className="font-mono text-[11px] font-semibold text-slate-700">
+                                {soc.shortCode}
+                              </span>
+                              <span>·</span>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {soc.refPrefix}
+                              </span>
+                              {soc.hodName && (
+                                <>
+                                  <span>·</span>
+                                  <span>Advisor: {soc.hodName}</span>
+                                </>
+                              )}
+                              {soc.coordinatorName && (
+                                <>
+                                  <span>·</span>
+                                  <span>President: {soc.coordinatorName}</span>
+                                </>
+                              )}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-xs tabular-nums">
+                              <span className="inline-flex items-center gap-1.5 text-slate-700">
+                                <Mail className="w-3.5 h-3.5 text-slate-400" />
+                                {hasCredentials ? (
+                                  <span className="font-mono text-[11px] font-medium text-slate-800">
+                                    {soc.email}
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700 font-medium">
+                                    Login email &amp; password not assigned
+                                  </span>
+                                )}
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span className="text-slate-600">
+                                <strong className="text-slate-900">{stats.formsCount}</strong> forms (
+                                {stats.activeFormsCount} active)
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span className="text-slate-600">
+                                <strong className="text-slate-900">{stats.recordsCount}</strong> participants (
+                                <strong className="text-emerald-700">
+                                  {stats.verifiedRecordsCount}
+                                </strong>{' '}
+                                verified)
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`uni-open-society-btn-${soc.shortCode.toLowerCase()}`}
+                            onClick={() => onOpenDepartmentPortal(soc.id, 'home')}
+                            className="min-h-[34px] px-3 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-95 whitespace-nowrap"
+                          >
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                            Open Portal
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenDepartmentPortal(soc.id, 'forms')}
+                            className="min-h-[34px] px-3 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            <FilePlus2 className="w-3.5 h-3.5" />
+                            New Form
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(soc)}
+                            className="min-h-[34px] px-3 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            Credentials &amp; Handover
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onToggleDepartmentActive(soc.id, !soc.active)}
+                            aria-label={
+                              soc.active
+                                ? `Pause ${soc.departmentName} portal`
+                                : `Activate ${soc.departmentName} portal`
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            {soc.active ? (
+                              <>
+                                <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                                Pause
+                              </>
+                            ) : (
+                              <>
+                                <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
+                                Activate
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            data-testid={`uni-delete-society-btn-${soc.shortCode.toLowerCase()}`}
+                            onClick={() => setDeleteTarget(soc)}
+                            aria-label={`Delete ${soc.departmentName}`}
                             className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 text-xs font-semibold inline-flex items-center justify-center"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1533,6 +2040,16 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                     Preview Department Login
                   </button>
                 )}
+                {onOpenSocietyLoginPreview && (
+                  <button
+                    type="button"
+                    onClick={onOpenSocietyLoginPreview}
+                    className="min-h-[36px] px-3 rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-800 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-indigo-100/70 whitespace-nowrap"
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    Preview Society Login
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1542,15 +2059,15 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                   Tier 1 · University Super Admin
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Authenticated via Firebase Auth Email &amp; Password. Full authority over University-Level forms, every department portal, official logo branding, credentials, and live device sessions.
+                  Authenticated via Firebase Auth Email &amp; Password. Full authority over University-Level forms, every department &amp; society portal, official logo branding, credentials, and live device sessions.
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
                 <p className="text-xs font-bold text-sky-700">
-                  Tier 2 · Department Portals
+                  Tier 2 · Department &amp; Society Portals
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Sign in using email &amp; password provisioned by University Admin. Strictly isolated to their own department&apos;s forms, records, attendance, and staff. Rotating credentials revokes active sessions instantly.
+                  Sign in using email &amp; password provisioned by University Admin. Strictly isolated to their own workspace&apos;s forms, records, attendance, cabinet/contacts, and staff. Rotating credentials revokes active sessions instantly.
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
@@ -1566,465 +2083,577 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
         </div>
       )}
 
-      {/* CREATE DEPARTMENT PORTAL MODAL */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Create Department Portal"
-            className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-auto"
-          >
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Create Ready Department Portal</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Provisions an isolated department workspace and portal email &amp; password.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                aria-label="Close modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateSubmit} className="p-5 space-y-3.5">
-              {createError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{createError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label htmlFor="create-dept-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Department Name *
-                  </label>
-                  <input
-                    id="create-dept-name"
-                    type="text"
-                    value={createName}
-                    onChange={(e) => handleCreateDeptNameChange(e.target.value)}
-                    placeholder="e.g. Department of Software Engineering"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                    required
-                  />
-                </div>
+      {/* CREATE DEPARTMENT OR SOCIETY PORTAL MODAL */}
+      {createOpen && (() => {
+        const createLabels = getPortalRoleLabels(createPortalType);
+        const isSocCreate = createPortalType === 'society';
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Create ${createLabels.portalLabel}`}
+              className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-auto"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                 <div>
-                  <label htmlFor="create-dept-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Short Code *
-                  </label>
-                  <input
-                    id="create-dept-code"
-                    type="text"
-                    value={createCode}
-                    onChange={(e) => setCreateCode(e.target.value.toUpperCase())}
-                    placeholder="SE"
-                    maxLength={8}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
-                    required
-                  />
+                  <h2 className="text-base font-bold text-slate-900">
+                    Create Ready {createLabels.portalLabel}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Provisions an isolated {createLabels.unitLabel.toLowerCase()} workspace and portal email &amp; password.
+                  </p>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="create-dept-prefix" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ref Prefix
-                  </label>
-                  <input
-                    id="create-dept-prefix"
-                    type="text"
-                    value={createPrefix}
-                    onChange={(e) => setCreatePrefix(e.target.value)}
-                    placeholder="UETM-SE/2026"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="create-dept-hod" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Head of Department
-                  </label>
-                  <input
-                    id="create-dept-hod"
-                    type="text"
-                    value={createHod}
-                    onChange={(e) => setCreateHod(e.target.value)}
-                    placeholder="Dr. Usman Khan"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="create-dept-coord" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Coordinator
-                  </label>
-                  <input
-                    id="create-dept-coord"
-                    type="text"
-                    value={createCoord}
-                    onChange={(e) => setCreateCoord(e.target.value)}
-                    placeholder="Engr. Bilal"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 space-y-3">
-                <p className="text-xs font-bold text-slate-900">
-                  Department Portal Login Credentials
-                </p>
-                <div>
-                  <label htmlFor="create-dept-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Portal Login Email *
-                  </label>
-                  <input
-                    id="create-dept-email"
-                    type="email"
-                    value={createEmail}
-                    onChange={(e) => setCreateEmail(e.target.value)}
-                    placeholder="se.portal@uetm.edu.pk"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                    required
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label htmlFor="create-dept-pass" className="text-xs font-semibold text-slate-700">
-                      Portal Password *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setCreatePassword(generateStrongPassword())}
-                      className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
-                    >
-                      Generate Strong Password
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <input
-                      id="create-dept-pass"
-                      type={createShowPass ? 'text' : 'password'}
-                      value={createPassword}
-                      onChange={(e) => setCreatePassword(e.target.value)}
-                      className="w-full min-h-[38px] rounded-lg border border-slate-200 pl-3 pr-10 text-xs font-mono text-slate-900"
-                      required
-                      minLength={6}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setCreateShowPass((v) => !v)}
-                      aria-label={createShowPass ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    >
-                      {createShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Department Logo Assignment (Optional — defaults to University Logo) */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
-                      <img
-                        src={createLogo || effectiveUniLogo}
-                        alt="Department email header logo preview"
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800">
-                        Department Logo <span className="text-slate-400 font-normal">(Optional)</span>
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        {createLogo
-                          ? 'Custom department logo assigned for emails & reports.'
-                          : 'Uses the official University Logo by default.'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      {createLogo ? 'Change' : 'Assign Logo'}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => void handleUploadDeptLogo(e, 'create')}
-                        className="sr-only"
-                      />
-                    </label>
-                    {createLogo && (
-                      <button
-                        type="button"
-                        onClick={() => setCreateLogo('')}
-                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
-                      >
-                        Use Default
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setCreateOpen(false)}
-                  className="min-h-[38px] px-4 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold"
+                  aria-label="Close modal"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={createBusy}
-                  data-testid="uni-create-dept-submit"
-                  className="min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
-                >
-                  {createBusy ? 'Creating Portal...' : 'Create Ready Portal'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
 
-      {/* EDIT DEPARTMENT & CREDENTIALS MODAL */}
-      {editDept && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Manage Department Portal Credentials"
-            className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-auto"
-          >
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Manage Department Email &amp; Password
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Changing email or password immediately signs out active sessions for {editDept.departmentName}.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditDept(null)}
-                aria-label="Close modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleEditSubmit} className="p-5 space-y-3.5">
-              {editError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{editError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label htmlFor="edit-dept-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Department Name
-                  </label>
-                  <input
-                    id="edit-dept-name"
-                    type="text"
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="edit-dept-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Short Code
-                  </label>
-                  <input
-                    id="edit-dept-code"
-                    type="text"
-                    value={editCode}
-                    onChange={(e) => setEditCode(e.target.value.toUpperCase())}
-                    maxLength={8}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="edit-dept-prefix" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ref Prefix
-                  </label>
-                  <input
-                    id="edit-dept-prefix"
-                    type="text"
-                    value={editPrefix}
-                    onChange={(e) => setEditPrefix(e.target.value)}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="edit-dept-hod" className="block text-xs font-semibold text-slate-700 mb-1">
-                    HOD
-                  </label>
-                  <input
-                    id="edit-dept-hod"
-                    type="text"
-                    value={editHod}
-                    onChange={(e) => setEditHod(e.target.value)}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="edit-dept-coord" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Coordinator
-                  </label>
-                  <input
-                    id="edit-dept-coord"
-                    type="text"
-                    value={editCoord}
-                    onChange={(e) => setEditCoord(e.target.value)}
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 space-y-3">
-                <div>
-                  <label htmlFor="edit-dept-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Department Portal Email
-                  </label>
-                  <input
-                    id="edit-dept-email"
-                    type="email"
-                    value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
-                    placeholder="dept.portal@uetm.edu.pk"
-                    className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label htmlFor="edit-dept-pass" className="text-xs font-semibold text-slate-700">
-                      New Password {editDept.passwordHash ? '(leave blank to keep current)' : '*'}
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditPassword(generateStrongPassword());
-                        setEditShowPass(true);
-                      }}
-                      className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
-                    >
-                      Generate Password
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <input
-                      id="edit-dept-pass"
-                      type={editShowPass ? 'text' : 'password'}
-                      value={editPassword}
-                      onChange={(e) => setEditPassword(e.target.value)}
-                      placeholder={editDept.passwordHash ? '••••••••••' : 'Enter initial password'}
-                      className="w-full min-h-[38px] rounded-lg border border-slate-200 pl-3 pr-10 text-xs font-mono text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setEditShowPass((v) => !v)}
-                      aria-label={editShowPass ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                    >
-                      {editShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Department Logo Assignment (Optional — defaults to University Logo) */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
-                      <img
-                        src={editLogo || effectiveUniLogo}
-                        alt="Department email header logo preview"
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800">
-                        Department Logo <span className="text-slate-400 font-normal">(Optional)</span>
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        {editLogo
-                          ? 'Custom department logo assigned for this department.'
-                          : 'Using official University Logo by default.'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      {editLogo ? 'Change' : 'Assign Logo'}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => void handleUploadDeptLogo(e, 'edit')}
-                        className="sr-only"
-                      />
-                    </label>
-                    {editLogo && (
-                      <button
-                        type="button"
-                        onClick={() => setEditLogo('')}
-                        className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
-                      >
-                        Use Default
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => onRevokeDepartmentSessions(editDept.id)}
-                  className="min-h-[36px] px-3 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
-                >
-                  Force Sign-Out All Devices
-                </button>
-                <div className="flex items-center gap-2">
+              <form onSubmit={handleCreateSubmit} className="p-5 space-y-3.5">
+                {/* Portal Type Switcher */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
                   <button
                     type="button"
-                    onClick={() => setEditDept(null)}
-                    className="min-h-[36px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold"
+                    onClick={() => handleSwitchCreatePortalType('department')}
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                      !isSocCreate
+                        ? 'bg-white text-[var(--brand-primary)] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    Department Portal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchCreatePortalType('society')}
+                    className={`min-h-[34px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all ${
+                      isSocCreate
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    Society Portal
+                  </button>
+                </div>
+
+                {createError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{createError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="create-dept-name"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {createLabels.unitLabel} Name *
+                    </label>
+                    <input
+                      id="create-dept-name"
+                      type="text"
+                      value={createName}
+                      onChange={(e) => handleCreateDeptNameChange(e.target.value)}
+                      placeholder={createLabels.namePlaceholder}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="create-dept-code"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Short Code *
+                    </label>
+                    <input
+                      id="create-dept-code"
+                      type="text"
+                      value={createCode}
+                      onChange={(e) => setCreateCode(e.target.value.toUpperCase())}
+                      placeholder={createLabels.shortCodePlaceholder}
+                      maxLength={8}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {isSocCreate && (
+                  <div>
+                    <label
+                      htmlFor="create-society-category"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Society Category *
+                    </label>
+                    <select
+                      id="create-society-category"
+                      value={createSocietyCategory}
+                      onChange={(e) => setCreateSocietyCategory(e.target.value as SocietyCategory)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900"
+                    >
+                      {SOCIETY_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="create-dept-prefix"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Ref Prefix
+                    </label>
+                    <input
+                      id="create-dept-prefix"
+                      type="text"
+                      value={createPrefix}
+                      onChange={(e) => setCreatePrefix(e.target.value)}
+                      placeholder={isSocCreate ? 'UETM-SOC-IEEE/2026' : 'UETM-SE/2026'}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="create-dept-hod"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {createLabels.headLabel}
+                    </label>
+                    <input
+                      id="create-dept-hod"
+                      type="text"
+                      value={createHod}
+                      onChange={(e) => setCreateHod(e.target.value)}
+                      placeholder={createLabels.headPlaceholder}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="create-dept-coord"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {createLabels.coordinatorLabel}
+                    </label>
+                    <input
+                      id="create-dept-coord"
+                      type="text"
+                      value={createCoord}
+                      onChange={(e) => setCreateCoord(e.target.value)}
+                      placeholder={createLabels.coordinatorPlaceholder}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <p className="text-xs font-bold text-slate-900">
+                    {createLabels.portalLabel} Login Credentials
+                  </p>
+                  <div>
+                    <label
+                      htmlFor="create-dept-email"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Portal Login Email *
+                    </label>
+                    <input
+                      id="create-dept-email"
+                      type="email"
+                      value={createEmail}
+                      onChange={(e) => setCreateEmail(e.target.value)}
+                      placeholder={createLabels.emailPlaceholder}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="create-dept-pass" className="text-xs font-semibold text-slate-700">
+                        Portal Password *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setCreatePassword(generateStrongPassword())}
+                        className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
+                      >
+                        Generate Strong Password
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="create-dept-pass"
+                        type={createShowPass ? 'text' : 'password'}
+                        value={createPassword}
+                        onChange={(e) => setCreatePassword(e.target.value)}
+                        className="w-full min-h-[38px] rounded-lg border border-slate-200 pl-3 pr-10 text-xs font-mono text-slate-900"
+                        required
+                        minLength={6}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCreateShowPass((v) => !v)}
+                        aria-label={createShowPass ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      >
+                        {createShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Department / Society Logo Assignment (Optional — defaults to University Logo) */}
+                <div className="pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                        <img
+                          src={createLogo || effectiveUniLogo}
+                          alt={`${createLabels.unitLabel} logo preview`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800">
+                          {createLabels.unitLabel} Logo{' '}
+                          <span className="text-slate-400 font-normal">(Optional)</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {createLogo
+                            ? `Custom ${createLabels.unitLabel.toLowerCase()} logo assigned alongside official University Logo.`
+                            : 'Uses the official University Logo by default.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        {createLogo ? 'Change' : 'Assign Logo'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={(e) => void handleUploadDeptLogo(e, 'create')}
+                          className="sr-only"
+                        />
+                      </label>
+                      {createLogo && (
+                        <button
+                          type="button"
+                          onClick={() => setCreateLogo('')}
+                          className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
+                        >
+                          Use Default
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setCreateOpen(false)}
+                    className="min-h-[38px] px-4 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={editBusy}
-                    className="min-h-[36px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+                    disabled={createBusy}
+                    data-testid="uni-create-dept-submit"
+                    className="min-h-[38px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
                   >
-                    {editBusy ? 'Saving...' : 'Save Credentials'}
+                    {createBusy
+                      ? 'Creating Portal...'
+                      : isSocCreate
+                        ? 'Create Society Portal'
+                        : 'Create Ready Portal'}
                   </button>
                 </div>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* EDIT DEPARTMENT OR SOCIETY & CREDENTIALS MODAL */}
+      {editDept && (() => {
+        const editPortalType = getPortalType(editDept);
+        const editLabels = getPortalRoleLabels(editPortalType);
+        const isSocEdit = editPortalType === 'society';
+        const hasExistingCreds = Boolean(editDept.passwordHash || editDept.hasCredentials);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Manage ${editLabels.portalLabel} Credentials`}
+              className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-auto"
+            >
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    {isSocEdit
+                      ? 'Manage Society Credentials & Handover'
+                      : 'Manage Department Email & Password'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Changing email or password immediately signs out previous sessions for {editDept.departmentName} while keeping all historical records safe.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditDept(null)}
+                  aria-label="Close modal"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleEditSubmit} className="p-5 space-y-3.5">
+                {editError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{editError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label htmlFor="edit-dept-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                      {editLabels.unitLabel} Name
+                    </label>
+                    <input
+                      id="edit-dept-name"
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="edit-dept-code" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Short Code
+                    </label>
+                    <input
+                      id="edit-dept-code"
+                      type="text"
+                      value={editCode}
+                      onChange={(e) => setEditCode(e.target.value.toUpperCase())}
+                      maxLength={8}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                {isSocEdit && (
+                  <div>
+                    <label
+                      htmlFor="edit-society-category"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Society Category
+                    </label>
+                    <select
+                      id="edit-society-category"
+                      value={editSocietyCategory}
+                      onChange={(e) => setEditSocietyCategory(e.target.value as SocietyCategory)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900"
+                    >
+                      {SOCIETY_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="edit-dept-prefix" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Ref Prefix
+                    </label>
+                    <input
+                      id="edit-dept-prefix"
+                      type="text"
+                      value={editPrefix}
+                      onChange={(e) => setEditPrefix(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="edit-dept-hod" className="block text-xs font-semibold text-slate-700 mb-1">
+                      {editLabels.headLabel}
+                    </label>
+                    <input
+                      id="edit-dept-hod"
+                      type="text"
+                      value={editHod}
+                      onChange={(e) => setEditHod(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="edit-dept-coord" className="block text-xs font-semibold text-slate-700 mb-1">
+                      {editLabels.coordinatorLabel}
+                    </label>
+                    <input
+                      id="edit-dept-coord"
+                      type="text"
+                      value={editCoord}
+                      onChange={(e) => setEditCoord(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 space-y-3">
+                  <div>
+                    <label htmlFor="edit-dept-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                      {editLabels.portalLabel} Email
+                    </label>
+                    <input
+                      id="edit-dept-email"
+                      type="email"
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      placeholder={editLabels.emailPlaceholder}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="edit-dept-pass" className="text-xs font-semibold text-slate-700">
+                        New Password {hasExistingCreds ? '(leave blank to keep current)' : '*'}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditPassword(generateStrongPassword());
+                          setEditShowPass(true);
+                        }}
+                        className="text-[11px] font-semibold text-[var(--brand-primary)] hover:underline"
+                      >
+                        Generate Password
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="edit-dept-pass"
+                        type={editShowPass ? 'text' : 'password'}
+                        value={editPassword}
+                        onChange={(e) => setEditPassword(e.target.value)}
+                        placeholder={hasExistingCreds ? '••••••••••' : 'Enter initial password'}
+                        className="w-full min-h-[38px] rounded-lg border border-slate-200 pl-3 pr-10 text-xs font-mono text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditShowPass((v) => !v)}
+                        aria-label={editShowPass ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      >
+                        {editShowPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Department / Society Logo Assignment */}
+                <div className="pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-full border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                        <img
+                          src={editLogo || effectiveUniLogo}
+                          alt={`${editLabels.unitLabel} logo preview`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800">
+                          {editLabels.unitLabel} Logo{' '}
+                          <span className="text-slate-400 font-normal">(Optional)</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {editLogo
+                            ? `Custom ${editLabels.unitLabel.toLowerCase()} logo assigned for this portal.`
+                            : 'Using official University Logo by default.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        {editLogo ? 'Change' : 'Assign Logo'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={(e) => void handleUploadDeptLogo(e, 'edit')}
+                          className="sr-only"
+                        />
+                      </label>
+                      {editLogo && (
+                        <button
+                          type="button"
+                          onClick={() => setEditLogo('')}
+                          className="min-h-[32px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600"
+                        >
+                          Use Default
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => onRevokeDepartmentSessions(editDept.id)}
+                    className="min-h-[36px] px-3 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100"
+                  >
+                    Force Sign-Out All Devices
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditDept(null)}
+                      className="min-h-[36px] px-3.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={editBusy}
+                      className="min-h-[36px] px-4 rounded-lg bg-[var(--brand-primary)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60"
+                    >
+                      {editBusy ? 'Saving...' : 'Save Credentials'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* SHAREABLE CREDENTIALS CONFIRMATION MODAL */}
       {createdCredentials && (
@@ -2032,17 +2661,25 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Department Portal Credentials Ready"
+            aria-label={`${createdCredentials.portalType === 'society' ? 'Society' : 'Department'} Portal Credentials Ready`}
             className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-emerald-700">Portal Ready</p>
+                <p className="text-xs font-semibold text-emerald-700">
+                  {createdCredentials.portalType === 'society'
+                    ? 'Society Portal Ready'
+                    : 'Department Portal Ready'}
+                </p>
                 <h3 className="text-base font-bold text-slate-900 mt-0.5">
                   {createdCredentials.departmentName}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Share these login details with the department coordinator. Password is stored hashed and cannot be viewed again.
+                  Share these login details with the{' '}
+                  {createdCredentials.portalType === 'society'
+                    ? 'society president / faculty advisor'
+                    : 'department coordinator'}
+                  . Password is stored hashed and cannot be viewed again.
                 </p>
               </div>
               <button
@@ -2061,6 +2698,12 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                 <span className="text-slate-900 truncate">{currentPortalOrigin}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Sign-In Tab:</span>
+                <span className="text-slate-900 font-semibold">
+                  {createdCredentials.portalType === 'society' ? 'Society' : 'Department'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500">Email:</span>
                 <span className="text-slate-900 font-semibold">{createdCredentials.email}</span>
               </div>
@@ -2076,7 +2719,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
                 onClick={() =>
                   handleCopyText(
                     'cred-invite',
-                    `Department Portal Ready — ${createdCredentials.departmentName}\nPortal Link: ${currentPortalOrigin}\nSelect "Department Portal" tab\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}`,
+                    `${createdCredentials.portalType === 'society' ? 'Society' : 'Department'} Portal Ready — ${createdCredentials.departmentName}\nPortal Link: ${currentPortalOrigin}\nSelect "${createdCredentials.portalType === 'society' ? 'Society' : 'Department'}" tab\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.password}`,
                     'Login invite'
                   )
                 }
@@ -2092,6 +2735,7 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
               <button
                 type="button"
                 onClick={() => setCreatedCredentials(null)}
+                data-testid="uni-cred-done-btn"
                 className="min-h-[38px] px-4 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold"
               >
                 Done
@@ -2104,10 +2748,14 @@ export const UniversityAdminView: React.FC<UniversityAdminViewProps> = ({
       {/* CONFIRM DELETE DIALOG */}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="Delete Department Portal?"
+        title={
+          isSocietyPortalAccount(deleteTarget)
+            ? 'Delete Society Portal?'
+            : 'Delete Department Portal?'
+        }
         description={
           deleteTarget
-            ? `Remove "${deleteTarget.departmentName}" (${deleteTarget.shortCode}) and revoke its department portal login credentials immediately?`
+            ? `Remove "${deleteTarget.departmentName}" (${deleteTarget.shortCode}) and revoke its ${isSocietyPortalAccount(deleteTarget) ? 'society' : 'department'} portal login credentials immediately?`
             : ''
         }
         confirmLabel="Delete Portal"

@@ -12,8 +12,8 @@
   "categories": ["education", "productivity", "utilities"],
   "icons": [
     {
-      "src": "/pwa-192x192.png",
-      "sizes": "192x192",
+      "src": "/assets/aistudio/small_logo_3a03b7a5.png",
+      "sizes": "200x200",
       "type": "image/png",
       "purpose": "any"
     },

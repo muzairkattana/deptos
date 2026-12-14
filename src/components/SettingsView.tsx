@@ -18,9 +18,11 @@ import {
 import type {
   DeptForm,
   DeptSettings,
+  SocietyCategory,
   StaffAccount,
   StaffActiveDevice,
 } from '../types';
+import { SOCIETY_CATEGORIES } from '../utils/universityAdmin';
 import {
   DEFAULT_DEPARTMENT_LOGO_PATH,
   DEFAULT_UNIVERSITY_LOGO_PATH,
@@ -135,6 +137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useBranding();
   const readOnly = false;
   const uniBrandingLocked = Boolean(isDepartmentPortalManaged);
+  const isSocietyPortal = settings.portalType === 'society';
 
   const [syncingSnapshot, setSyncingSnapshot] = useState(false);
   const [syncingPortalName, setSyncingPortalName] = useState(false);
@@ -675,7 +678,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div className="sm:col-span-2">
             <label htmlFor="set-dept-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Portal / Department Name
+              {isSocietyPortal ? 'Society Name' : 'Portal / Department Name'}
             </label>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <input
@@ -685,7 +688,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={readOnly}
                 value={settings.departmentName}
                 onChange={(e) => onUpdateSettings({ departmentName: e.target.value })}
-                placeholder="e.g., University of Engineering and Technology Mardan — University Portal"
+                placeholder={
+                  isSocietyPortal
+                    ? 'e.g., IEEE Student Branch UETM'
+                    : 'e.g., University of Engineering and Technology Mardan — University Portal'
+                }
                 className="flex-1 min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm text-slate-900"
               />
               {onSyncPortalNameToCloud && (
@@ -712,6 +719,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Auto-syncs to Cloud Storage, emails, dropdowns, all devices/accounts, and existing forms.
             </p>
           </div>
+          {isSocietyPortal && (
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="set-society-category"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Society Category
+              </label>
+              <select
+                id="set-society-category"
+                data-testid="settings-society-category-select"
+                disabled={readOnly}
+                value={settings.societyCategory || 'General'}
+                onChange={(e) =>
+                  onUpdateSettings({ societyCategory: e.target.value as SocietyCategory })
+                }
+                className="w-full sm:max-w-xs min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900"
+              >
+                {SOCIETY_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Categorizes your society across the University Societies Directory and reports.
+              </p>
+            </div>
+          )}
           <div>
             <label htmlFor="set-tagline" className="block text-xs font-semibold text-slate-700 mb-1">
               Tagline / Motto
@@ -742,7 +778,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="set-admin-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Admin / Coordinator Name
+              {isSocietyPortal ? 'President / General Secretary Name' : 'Admin / Coordinator Name'}
             </label>
             <input
               id="set-admin-name"
@@ -755,7 +791,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="set-admin-title" className="block text-xs font-semibold text-slate-700 mb-1">
-              Admin Signature Title
+              {isSocietyPortal ? 'President / Officer Signature Title' : 'Admin Signature Title'}
             </label>
             <input
               id="set-admin-title"
@@ -768,7 +804,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <div>
             <label htmlFor="set-hod-name" className="block text-xs font-semibold text-slate-700 mb-1">
-              Approver / Head of Department Name
+              {isSocietyPortal ? 'Faculty Advisor / Patron Name' : 'Approver / Head of Department Name'}
             </label>
             <input
               id="set-hod-name"

@@ -3767,13 +3767,16 @@ export async function syncDepartmentAccessDocToFirestore(
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'university_admin');
   const docPath = `publicForms/${accessDocId}`;
 
+  const isSociety = dept.portalType === 'society';
   const brandingPayload: Record<string, string> = {
     __kind: 'dept_access_v1',
-    departmentId: sanitizeFirestoreId(dept.id, 'dept'),
+    departmentId: sanitizeFirestoreId(dept.id, isSociety ? 'soc' : 'dept'),
     workspaceId: sanitizeFirestoreId(dept.workspaceId, 'ws-primary'),
-    departmentName: truncateString(dept.departmentName || 'Department', 160),
-    shortCode: truncateString(dept.shortCode || 'DEPT', 16),
-    refPrefix: truncateString(dept.refPrefix || 'DEPT/2026', 32),
+    departmentName: truncateString(dept.departmentName || (isSociety ? 'Society' : 'Department'), 160),
+    shortCode: truncateString(dept.shortCode || (isSociety ? 'SOC' : 'DEPT'), 16),
+    refPrefix: truncateString(dept.refPrefix || (isSociety ? 'SOC/2026' : 'DEPT/2026'), 32),
+    portalType: isSociety ? 'society' : 'department',
+    societyCategory: truncateString(isSociety ? dept.societyCategory || 'General' : '', 48),
     hodName: truncateString(dept.hodName || '', 120),
     coordinatorName: truncateString(dept.coordinatorName || '', 120),
     email: normalizedEmail,
@@ -3800,7 +3803,10 @@ export async function syncDepartmentAccessDocToFirestore(
 
   const mutableFields: Record<string, unknown> = {
     workspaceId: sanitizeFirestoreId(dept.workspaceId, 'ws-primary'),
-    title: truncateString(`Department Portal: ${dept.departmentName}`, 200),
+    title: truncateString(
+      `${isSociety ? 'Society' : 'Department'} Portal: ${dept.departmentName}`,
+      200
+    ),
     category: '__dept_access__',
     status: dept.active ? 'Active' : 'Paused',
     fields: [],
@@ -3895,11 +3901,21 @@ export async function authenticateDepartmentViaFirestore(
         error: 'Invalid department portal email or password.',
       };
     }
+    const resolvedPortalType = b.portalType === 'society' ? 'society' : 'department';
+    const resolvedSocietyCategory =
+      resolvedPortalType === 'society' && typeof b.societyCategory === 'string' && b.societyCategory.trim()
+        ? (b.societyCategory.trim() as DepartmentPortalAccount['societyCategory'])
+        : resolvedPortalType === 'society'
+          ? 'General'
+          : undefined;
     if (d.status !== 'Active' || b.active === '0' || b.active === false) {
       return {
         ok: false,
         reason: 'paused',
-        error: 'This Department Portal has been paused by University Administration.',
+        error:
+          resolvedPortalType === 'society'
+            ? 'This Society Portal has been paused by University Administration.'
+            : 'This Department Portal has been paused by University Administration.',
       };
     }
     const salt = typeof b.passwordSalt === 'string' ? b.passwordSalt : '';
@@ -3909,7 +3925,7 @@ export async function authenticateDepartmentViaFirestore(
       return {
         ok: false,
         reason: 'invalid_password',
-        error: 'Invalid department portal email or password.',
+        error: 'Invalid portal email or password.',
       };
     }
 
@@ -3917,9 +3933,15 @@ export async function authenticateDepartmentViaFirestore(
     const department: DepartmentPortalAccount = {
       id: String(b.departmentId || accessDocId),
       workspaceId: String(b.workspaceId || 'ws-primary'),
-      departmentName: String(b.departmentName || 'Department'),
-      shortCode: String(b.shortCode || 'DEPT'),
-      refPrefix: String(b.refPrefix || 'DEPT/2026'),
+      departmentName: String(
+        b.departmentName || (resolvedPortalType === 'society' ? 'Society' : 'Department')
+      ),
+      shortCode: String(b.shortCode || (resolvedPortalType === 'society' ? 'SOC' : 'DEPT')),
+      refPrefix: String(
+        b.refPrefix || (resolvedPortalType === 'society' ? 'SOC/2026' : 'DEPT/2026')
+      ),
+      portalType: resolvedPortalType,
+      ...(resolvedSocietyCategory ? { societyCategory: resolvedSocietyCategory } : {}),
       hodName: String(b.hodName || ''),
       coordinatorName: String(b.coordinatorName || ''),
       email: normalized,
@@ -3992,6 +4014,13 @@ export async function checkDepartmentSessionViaFirestore(
     if (remoteVersion !== expectedCredentialVersion) {
       return { active: false, reason: 'revoked' };
     }
+    const resolvedPortalType = b.portalType === 'society' ? 'society' : 'department';
+    const resolvedSocietyCategory =
+      resolvedPortalType === 'society' && typeof b.societyCategory === 'string' && b.societyCategory.trim()
+        ? (b.societyCategory.trim() as DepartmentPortalAccount['societyCategory'])
+        : resolvedPortalType === 'society'
+          ? 'General'
+          : undefined;
     return {
       active: true,
       department: {
@@ -4000,6 +4029,8 @@ export async function checkDepartmentSessionViaFirestore(
         departmentName: String(b.departmentName || 'Department'),
         shortCode: String(b.shortCode || 'DEPT'),
         refPrefix: String(b.refPrefix || 'DEPT/2026'),
+        portalType: resolvedPortalType,
+        ...(resolvedSocietyCategory ? { societyCategory: resolvedSocietyCategory } : {}),
         hodName: String(b.hodName || ''),
         coordinatorName: String(b.coordinatorName || ''),
         logoDataUrl: typeof b.logoDataUrl === 'string' ? b.logoDataUrl : '',

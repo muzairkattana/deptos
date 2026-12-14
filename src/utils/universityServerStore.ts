@@ -365,12 +365,34 @@ export class UniversityServerStore {
         const resolvedHash = incomingHash || existingDept?.passwordHash || '';
         const resolvedSalt = incomingSalt || existingDept?.passwordSalt || '';
 
+        const resolvedPortalType = raw.portalType === 'society' ? 'society' : 'department';
+        const resolvedSocietyCategory =
+          resolvedPortalType === 'society' &&
+          typeof raw.societyCategory === 'string' &&
+          raw.societyCategory.trim()
+            ? (raw.societyCategory.trim().slice(0, 48) as DepartmentPortalAccount['societyCategory'])
+            : resolvedPortalType === 'society'
+              ? 'General'
+              : undefined;
+
         const clean: DepartmentPortalAccount = {
           id: raw.id.trim().slice(0, 80),
           workspaceId: String(raw.workspaceId || 'ws-primary').trim().slice(0, 80),
-          departmentName: String(raw.departmentName || 'Department').trim().slice(0, 160),
-          shortCode: String(raw.shortCode || 'DEPT').trim().slice(0, 16),
-          refPrefix: String(raw.refPrefix || 'DEPT/2026').trim().slice(0, 32),
+          departmentName: String(
+            raw.departmentName || (resolvedPortalType === 'society' ? 'Society' : 'Department')
+          )
+            .trim()
+            .slice(0, 160),
+          shortCode: String(raw.shortCode || (resolvedPortalType === 'society' ? 'SOC' : 'DEPT'))
+            .trim()
+            .slice(0, 16),
+          refPrefix: String(
+            raw.refPrefix || (resolvedPortalType === 'society' ? 'SOC/2026' : 'DEPT/2026')
+          )
+            .trim()
+            .slice(0, 32),
+          portalType: resolvedPortalType,
+          ...(resolvedSocietyCategory ? { societyCategory: resolvedSocietyCategory } : {}),
           hodName: String(raw.hodName || '').trim().slice(0, 120),
           coordinatorName: String(raw.coordinatorName || '').trim().slice(0, 120),
           email: normalizeDepartmentEmail(raw.email || ''),
@@ -464,7 +486,10 @@ export class UniversityServerStore {
       return {
         ok: false,
         status: 403,
-        error: 'This Department Portal has been paused by University Administration.',
+        error:
+          matched.portalType === 'society'
+            ? 'This Society Portal has been paused by University Administration.'
+            : 'This Department Portal has been paused by University Administration.',
       };
     }
 
@@ -522,6 +547,7 @@ export class UniversityServerStore {
 
     const { passwordHash: _h, passwordSalt: _s, ...safeDept } = matched;
 
+    const isSociety = matched.portalType === 'society';
     const device: PortalActiveDevice = {
       ...deviceInfo,
       sessionId,
@@ -529,8 +555,8 @@ export class UniversityServerStore {
       actorId: matched.id,
       actorName: matched.coordinatorName || matched.departmentName,
       actorIdentifier: matched.email,
-      roleLabel: 'Department Portal Admin',
-      portalName: `${matched.departmentName} Portal`,
+      roleLabel: isSociety ? 'Society Portal Admin' : 'Department Portal Admin',
+      portalName: `${matched.departmentName} ${isSociety ? 'Society Portal' : 'Portal'}`,
       departmentId: matched.id,
       departmentName: matched.departmentName,
       workspaceId: matched.workspaceId,
@@ -550,6 +576,8 @@ export class UniversityServerStore {
         workspaceId: matched.workspaceId,
         departmentName: matched.departmentName,
         shortCode: matched.shortCode,
+        portalType: isSociety ? 'society' : 'department',
+        ...(isSociety && matched.societyCategory ? { societyCategory: matched.societyCategory } : {}),
         email: matched.email,
         hodName: matched.hodName,
         coordinatorName: matched.coordinatorName,
@@ -588,6 +616,7 @@ export class UniversityServerStore {
       );
       stored.deviceInfo = merged;
     }
+    const isSociety = dept.portalType === 'society';
     return {
       ...stored.deviceInfo,
       sessionId: stored.sessionId,
@@ -595,8 +624,8 @@ export class UniversityServerStore {
       actorId: dept.id,
       actorName: dept.coordinatorName || dept.departmentName,
       actorIdentifier: dept.email,
-      roleLabel: 'Department Portal Admin',
-      portalName: `${dept.departmentName} Portal`,
+      roleLabel: isSociety ? 'Society Portal Admin' : 'Department Portal Admin',
+      portalName: `${dept.departmentName} ${isSociety ? 'Society Portal' : 'Portal'}`,
       departmentId: dept.id,
       departmentName: dept.departmentName,
       workspaceId: dept.workspaceId,
@@ -863,6 +892,7 @@ export class UniversityServerStore {
     }
 
     const { passwordHash: _h, passwordSalt: _s, ...safeDept } = dept;
+    const isSociety = dept.portalType === 'society';
 
     return {
       ok: true,
@@ -873,6 +903,8 @@ export class UniversityServerStore {
         workspaceId: dept.workspaceId,
         departmentName: dept.departmentName,
         shortCode: dept.shortCode,
+        portalType: isSociety ? 'society' : 'department',
+        ...(isSociety && dept.societyCategory ? { societyCategory: dept.societyCategory } : {}),
         email: dept.email,
         hodName: dept.hodName,
         coordinatorName: dept.coordinatorName,

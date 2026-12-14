@@ -1,10 +1,98 @@
 import type {
   DepartmentPortalAccount,
   DeptSettings,
+  PortalType,
+  SocietyCategory,
   UniversityBrandingConfig,
   UniversityRegistryState,
 } from '../types';
 import { normalizeLegacyBrandShortName, SYSTEM_BRAND_NAME } from './brandingEngine';
+
+export const SOCIETY_CATEGORIES: SocietyCategory[] = [
+  'Technical',
+  'Cultural',
+  'Sports',
+  'Literary',
+  'Entrepreneurship',
+  'Welfare',
+  'General',
+];
+
+export function getPortalType(
+  account?: { portalType?: PortalType } | null
+): PortalType {
+  return account?.portalType === 'society' ? 'society' : 'department';
+}
+
+export function isSocietyPortalAccount(
+  account?: { portalType?: PortalType } | null
+): boolean {
+  return getPortalType(account) === 'society';
+}
+
+export function splitPortalsByType(accounts: DepartmentPortalAccount[]): {
+  departments: DepartmentPortalAccount[];
+  societies: DepartmentPortalAccount[];
+} {
+  const departments: DepartmentPortalAccount[] = [];
+  const societies: DepartmentPortalAccount[] = [];
+  for (const acc of accounts) {
+    if (isSocietyPortalAccount(acc)) {
+      societies.push(acc);
+    } else {
+      departments.push(acc);
+    }
+  }
+  return { departments, societies };
+}
+
+export interface PortalRoleLabels {
+  portalType: PortalType;
+  unitLabel: string;
+  unitPlural: string;
+  portalLabel: string;
+  headLabel: string;
+  coordinatorLabel: string;
+  namePlaceholder: string;
+  shortCodePlaceholder: string;
+  headPlaceholder: string;
+  coordinatorPlaceholder: string;
+  emailPlaceholder: string;
+  logoLabel: string;
+}
+
+export function getPortalRoleLabels(portalType: PortalType): PortalRoleLabels {
+  if (portalType === 'society') {
+    return {
+      portalType: 'society',
+      unitLabel: 'Society',
+      unitPlural: 'Societies',
+      portalLabel: 'Society Portal',
+      headLabel: 'Faculty Advisor / Patron',
+      coordinatorLabel: 'President / General Secretary',
+      namePlaceholder: 'e.g., IEEE Student Branch UETM',
+      shortCodePlaceholder: 'IEEE',
+      headPlaceholder: 'e.g., Dr. Tariq Shah',
+      coordinatorPlaceholder: 'e.g., Hamza Ali (President)',
+      emailPlaceholder: 'ieee.society@uetmardan.edu.pk',
+      logoLabel: 'Society Logo (Optional)',
+    };
+  }
+  return {
+    portalType: 'department',
+    unitLabel: 'Department',
+    unitPlural: 'Departments',
+    portalLabel: 'Department Portal',
+    headLabel: 'Head of Department (HOD)',
+    coordinatorLabel: 'Portal Coordinator',
+    namePlaceholder: 'e.g., Department of Electrical Engineering',
+    shortCodePlaceholder: 'EE',
+    headPlaceholder: 'e.g., Prof. Dr. Salman Khan',
+    coordinatorPlaceholder: 'e.g., Engr. Ayesha Siddiqui',
+    emailPlaceholder: 'ee.portal@uetmardan.edu.pk',
+    logoLabel: 'Department Logo (Optional)',
+  };
+}
 
 export const DEPT_ACCESS_DOC_PREFIX = 'deptacc_';
 export const UNIVERSITY_MASTER_CONFIG_ID = 'university_master';
@@ -233,6 +321,45 @@ export function buildDepartmentWorkspaceId(shortCode: string): string {
   return `ws-dept-${slug || 'unit'}-${suffix}`;
 }
 
+export function buildSocietyShortCode(societyName: string): string {
+  const cleaned = String(societyName || '')
+    .replace(/\b(society|club|student|branch|chapter|of|and|the|uet|uetm|university)\b/gi, ' ')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim();
+  if (!cleaned) return 'SOC';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 1) {
+    return words[0].slice(0, 6).toUpperCase();
+  }
+  return words
+    .slice(0, 4)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
+}
+
+export function buildSocietyRefPrefix(universityShortName: string, shortCode: string): string {
+  const uni = String(universityShortName || 'UNIV')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 6);
+  const soc = String(shortCode || 'SOC')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 6);
+  const year = new Date().getFullYear();
+  return `${uni || 'UNIV'}-SOC-${soc || 'CLUB'}/${year}`;
+}
+
+export function buildSocietyWorkspaceId(shortCode: string): string {
+  const slug = String(shortCode || 'soc')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 12);
+  const suffix = Math.random().toString(36).slice(2, 7);
+  return `ws-soc-${slug || 'club'}-${suffix}`;
+}
+
 export function generateDepartmentPasswordSalt(): string {
   const bytes = new Uint8Array(16);
   if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
@@ -400,6 +527,12 @@ export function applyUniversityBrandingToDepartmentSettings(
 
   if (department) {
     if (department.id) next.departmentId = department.id;
+    next.portalType = getPortalType(department);
+    if (department.portalType === 'society') {
+      next.societyCategory = department.societyCategory || next.societyCategory || 'General';
+    } else {
+      next.societyCategory = undefined;
+    }
     if (department.departmentName) {
       next.departmentName = normalizeLegacyCentralPortalName(department.departmentName);
     }
@@ -412,6 +545,8 @@ export function applyUniversityBrandingToDepartmentSettings(
       next.logoDataUrl = uniBranding.universityLogoDataUrl;
     }
   } else if (next.departmentId === UNIVERSITY_LEVEL_PORTAL_ID) {
+    next.portalType = 'department';
+    next.societyCategory = undefined;
     if (uniBranding.portalName?.trim()) {
       next.departmentName = normalizeLegacyCentralPortalName(uniBranding.portalName);
     } else if (next.departmentName) {
@@ -436,8 +571,19 @@ export interface UniversityAnalyticsSummary {
   activeDepartments: number;
   pausedDepartments: number;
   configuredPortals: number;
+  academicDepartments: number;
+  activeAcademicDepartments: number;
+  pausedAcademicDepartments: number;
+  totalSocieties: number;
+  activeSocieties: number;
+  pausedSocieties: number;
+  configuredSocieties: number;
   totalForms: number;
+  departmentForms: number;
+  societyForms: number;
   totalRecords: number;
+  departmentRecords: number;
+  societyRecords: number;
   totalVerifiedRecords: number;
 }
 
@@ -449,19 +595,50 @@ export function computeUniversityAnalytics(
   let activeDepartments = 0;
   let pausedDepartments = 0;
   let configuredPortals = 0;
+  let academicDepartments = 0;
+  let activeAcademicDepartments = 0;
+  let pausedAcademicDepartments = 0;
+  let totalSocieties = 0;
+  let activeSocieties = 0;
+  let pausedSocieties = 0;
+  let configuredSocieties = 0;
   let totalForms = 0;
+  let departmentForms = 0;
+  let societyForms = 0;
   let totalRecords = 0;
+  let departmentRecords = 0;
+  let societyRecords = 0;
   let totalVerifiedRecords = 0;
 
   for (const dept of departments) {
+    const isSoc = isSocietyPortalAccount(dept);
     if (dept.active) activeDepartments += 1;
     else pausedDepartments += 1;
-    if (dept.email && dept.passwordHash) configuredPortals += 1;
+    if (dept.email && (dept.passwordHash || dept.hasCredentials)) configuredPortals += 1;
+
+    if (isSoc) {
+      totalSocieties += 1;
+      if (dept.active) activeSocieties += 1;
+      else pausedSocieties += 1;
+      if (dept.email && (dept.passwordHash || dept.hasCredentials)) configuredSocieties += 1;
+    } else {
+      academicDepartments += 1;
+      if (dept.active) activeAcademicDepartments += 1;
+      else pausedAcademicDepartments += 1;
+    }
+
     const stats = statsByWorkspace[dept.workspaceId];
     if (stats) {
       totalForms += stats.formsCount;
       totalRecords += stats.recordsCount;
       totalVerifiedRecords += stats.verifiedRecordsCount;
+      if (isSoc) {
+        societyForms += stats.formsCount;
+        societyRecords += stats.recordsCount;
+      } else {
+        departmentForms += stats.formsCount;
+        departmentRecords += stats.recordsCount;
+      }
     }
   }
 
@@ -479,8 +656,19 @@ export function computeUniversityAnalytics(
     activeDepartments,
     pausedDepartments,
     configuredPortals,
+    academicDepartments,
+    activeAcademicDepartments,
+    pausedAcademicDepartments,
+    totalSocieties,
+    activeSocieties,
+    pausedSocieties,
+    configuredSocieties,
     totalForms,
+    departmentForms,
+    societyForms,
     totalRecords,
+    departmentRecords,
+    societyRecords,
     totalVerifiedRecords,
   };
 }

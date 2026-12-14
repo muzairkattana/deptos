@@ -22,7 +22,15 @@ import {
   isPhoneColumnHeader,
   preserveExactPhoneString,
 } from '../utils/phoneFormat';
-import { isExcludedVerifiedExportColumn } from '../utils/passFooterFormat';
+import {
+  formatPassInstitutionLabel,
+  isExcludedVerifiedExportColumn,
+  truncateTextToMaxWidth,
+} from '../utils/passFooterFormat';
+import {
+  ATTENDANCE_PDF_PALETTE,
+  formatAttendanceDepartmentSubtitle,
+} from '../utils/attendancePdfTheme';
 
 export interface AttendanceExportRow {
   serialNo: number;
@@ -91,32 +99,6 @@ function formatFullDateTime(iso?: string): string {
   } catch {
     return '';
   }
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = String(hex || '').replace('#', '').trim();
-  if (clean.length !== 6) return [27, 59, 140];
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [27, 59, 140];
-  return [r, g, b];
-}
-
-function darkenRgb([r, g, b]: [number, number, number], factor = 0.72): [number, number, number] {
-  return [
-    Math.max(0, Math.round(r * factor)),
-    Math.max(0, Math.round(g * factor)),
-    Math.max(0, Math.round(b * factor)),
-  ];
-}
-
-function tintRgb([r, g, b]: [number, number, number], mix = 0.9): [number, number, number] {
-  return [
-    Math.round(r + (255 - r) * mix),
-    Math.round(g + (255 - g) * mix),
-    Math.round(b + (255 - b) * mix),
-  ];
 }
 
 async function loadImageAsDataUrl(src?: string): Promise<string | null> {
@@ -373,9 +355,10 @@ export async function downloadAttendanceExcelSheet(
 
 /**
  * Generates an executive, publication-grade Landscape A4 Attendance Sheet PDF
- * featuring a deep branded hero letterhead, 4 KPI stat cards with an inline vector
- * progress gauge, color-coded Present/Absent status badges, clean contact details,
- * check-in method/time, repeating headers, page numbers, and an official sign-off block.
+ * styled in Deep Heritage Forest Emerald, Burnished Antique Gold, and Warm Archival Ivory.
+ * Features a bespoke institutional letterhead, dedicated event context ribbon, 4 crisp KPI
+ * summary cards with vector progress gauge, precision-aligned table with drawn Present/Absent
+ * status pills, repeating continuation headers, and a formal verification sign-off block.
  */
 export async function buildAttendancePdfDocument(
   form: DeptForm,
@@ -389,96 +372,179 @@ export async function buildAttendancePdfDocument(
   const pageHeight = doc.internal.pageSize.getHeight(); // 210mm
   const marginX = 14;
   const contentWidth = pageWidth - marginX * 2; // 269mm
+  const P = ATTENDANCE_PDF_PALETTE;
 
-  const brandRgb = hexToRgb(settings.accentColor || '#1B3B8C');
-  const brandDarkRgb = darkenRgb(brandRgb, 0.72);
-  const brandSoftRgb = tintRgb(brandRgb, 0.92);
-  const emeraldRgb: [number, number, number] = [5, 150, 105];
-  const emeraldBgRgb: [number, number, number] = [220, 252, 231];
-  const emeraldTextRgb: [number, number, number] = [22, 101, 52];
-  const roseBgRgb: [number, number, number] = [254, 242, 242];
-  const roseTextRgb: [number, number, number] = [185, 28, 28];
-  const amberRgb: [number, number, number] = [217, 119, 6];
+  const fitText = (text: string, maxWidth: number): string =>
+    truncateTextToMaxWidth(text, maxWidth, (candidate) => doc.getTextWidth(candidate));
 
   // =========================================================================
-  // 1. HERO BRANDED LETTERHEAD BANNER (Top 36mm)
+  // 1. PRESTIGE INSTITUTIONAL LETTERHEAD BAND (Deep Heritage Forest + Gold)
   // =========================================================================
-  doc.setFillColor(brandDarkRgb[0], brandDarkRgb[1], brandDarkRgb[2]);
-  doc.rect(0, 0, pageWidth, 34, 'F');
+  const heroHeight = 31;
+  const rightPanelW = 92;
+  const rightPanelX = pageWidth - rightPanelW;
 
-  // Subtle decorative brand accent strip along the right corner & bottom edge
-  doc.setFillColor(brandRgb[0], brandRgb[1], brandRgb[2]);
-  doc.rect(pageWidth - 96, 0, 96, 34, 'F');
-  doc.setFillColor(emeraldRgb[0], emeraldRgb[1], emeraldRgb[2]);
-  doc.rect(0, 34, pageWidth, 1.6, 'F');
+  // Deep Heritage Forest base band
+  doc.setFillColor(...P.forestDeep);
+  doc.rect(0, 0, pageWidth, heroHeight, 'F');
 
-  // Official Logo in crisp white badge frame (if configured)
-  const logoSrc = settings.universityLogoDataUrl || settings.logoDataUrl;
+  // Subtle architectural tone panel on the right for metadata
+  doc.setFillColor(...P.forestMid);
+  doc.rect(rightPanelX, 0, rightPanelW, heroHeight, 'F');
+
+  // Precision Burnished Gold vertical divider between identity and metadata
+  doc.setDrawColor(...P.goldAccent);
+  doc.setLineWidth(0.45);
+  doc.line(rightPanelX, 5.2, rightPanelX, heroHeight - 5.2);
+
+  // Signature Burnished Antique Gold accent rule along bottom edge of header
+  doc.setFillColor(...P.goldAccent);
+  doc.rect(0, heroHeight, pageWidth, 1.3, 'F');
+
+  // Institution Crest / Logo rendered transparently without a white square box
+  const logoSrc =
+    settings.universityLogoDataUrl ||
+    settings.logoDataUrl ||
+    '/assets/aistudio/small_logo_3a03b7a5.png';
   const logoData = await loadImageAsDataUrl(logoSrc);
   let textStartX = marginX;
   if (logoData) {
     try {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(marginX, 6.5, 21, 21, 3.5, 3.5, 'F');
       const fmt = logoData.includes('image/png') ? 'PNG' : 'JPEG';
-      doc.addImage(logoData, fmt, marginX + 1.8, 8.3, 17.4, 17.4);
-      textStartX = marginX + 26;
+      const logoSize = 21.5;
+      const logoY = (heroHeight - logoSize) / 2;
+      doc.addImage(logoData, fmt, marginX, logoY, logoSize, logoSize);
+      // Whisper-thin circular Champagne Gold rim around the circular crest (no fill)
+      doc.setDrawColor(...P.goldChampagne);
+      doc.setLineWidth(0.32);
+      doc.circle(marginX + logoSize / 2, logoY + logoSize / 2, logoSize / 2 + 0.35, 'S');
+      textStartX = marginX + logoSize + 4.5;
     } catch {
       textStartX = marginX;
     }
   }
 
-  // Eyebrow badge text
+  const maxLeftTextW = Math.max(80, rightPanelX - textStartX - 6);
+
+  // Eyebrow kicker in Champagne Gold
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(186, 230, 253);
-  doc.text('OFFICIAL ATTENDANCE REGISTER', textStartX, 11.2);
+  doc.setFontSize(7.2);
+  doc.setTextColor(...P.goldChampagne);
+  doc.text('OFFICIAL ATTENDANCE REGISTER', textStartX, 10.6);
 
   // University / Organization Name
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
-  doc.setTextColor(255, 255, 255);
-  doc.text((settings.universityName || 'University Operations Portal').slice(0, 56), textStartX, 18.2);
-
-  // Department Name + Tagline
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(226, 232, 240);
-  const deptSub = [settings.departmentName, settings.tagline].filter(Boolean).join('  ·  ');
-  doc.text(deptSub.slice(0, 74), textStartX, 24.4);
-
-  // Event Title pill-line inside banner footer
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.setTextColor(255, 255, 255);
-  doc.text(`Event: ${model.formTitle.slice(0, 68)}`, textStartX, 30.2);
-
-  // Right-side Metadata Block inside Banner
-  const rightMetaX = pageWidth - marginX;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(255, 255, 255);
-  doc.text(`Ref: ${model.refNo}`, rightMetaX, 11.5, { align: 'right' });
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(226, 232, 240);
-  doc.text(`Date: ${model.generatedDateLabel} · ${model.generatedTimeLabel}`, rightMetaX, 17.4, {
-    align: 'right',
-  });
-  doc.text(`Venue: ${model.venue.slice(0, 36)}`, rightMetaX, 23.0, { align: 'right' });
+  doc.setFontSize(14.2);
+  doc.setTextColor(...P.paperWhite);
   doc.text(
-    model.isGoogleForm ? 'Source: Linked Google Form' : `Category: ${model.category}`,
+    fitText(settings.universityName || 'University Operations Portal', maxLeftTextW),
+    textStartX,
+    17.6
+  );
+
+  // Deduplicated Department / Portal Subtitle
+  const deptSubtitle = formatAttendanceDepartmentSubtitle(
+    settings.universityName,
+    settings.departmentName,
+    settings.tagline
+  );
+  if (deptSubtitle) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(...P.headerSubtleText);
+    doc.text(fitText(deptSubtitle, maxLeftTextW), textStartX, 23.6);
+  }
+
+  // Optional Campus Address Line
+  if (settings.address) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...P.headerAddressText);
+    doc.text(fitText(settings.address, maxLeftTextW), textStartX, 28.2);
+  }
+
+  // Right-side Metadata Block inside architectural emerald panel
+  const rightMetaX = pageWidth - marginX;
+  const maxRightMetaW = rightPanelW - marginX - 6;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(...P.goldChampagne);
+  doc.text(fitText(`REF  ·  ${model.refNo}`, maxRightMetaW), rightMetaX, 10.4, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(...P.paperWhite);
+  doc.text(
+    fitText(`Issued: ${model.generatedDateLabel}  ·  ${model.generatedTimeLabel}`, maxRightMetaW),
     rightMetaX,
-    28.6,
+    16.2,
+    { align: 'right' }
+  );
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(...P.headerSubtleText);
+  doc.text(fitText(`Venue: ${model.venue}`, maxRightMetaW), rightMetaX, 21.6, { align: 'right' });
+  doc.text(
+    fitText(
+      model.isGoogleForm ? 'Source: Linked Google Form' : `Category: ${model.category}`,
+      maxRightMetaW
+    ),
+    rightMetaX,
+    26.8,
     { align: 'right' }
   );
 
   // =========================================================================
-  // 2. EXECUTIVE 4-CARD KPI SUMMARY STRIP (y = 41mm..62mm)
+  // 2. DEDICATED EVENT & PROGRAM CONTEXT RIBBON (y = 35.8..48.2mm)
   // =========================================================================
-  const cardY = 40.5;
-  const cardH = 20.5;
+  const ribbonY = heroHeight + 4.8;
+  const ribbonH = 12.6;
+  doc.setFillColor(...P.ivorySurface);
+  doc.setDrawColor(...P.stoneBorder);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(marginX, ribbonY, contentWidth, ribbonH, 2.2, 2.2, 'FD');
+
+  // Left: Event / Program Title
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  doc.setTextColor(...P.forestAccent);
+  doc.text('EVENT / SESSION TITLE', marginX + 4.5, ribbonY + 4.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.8);
+  doc.setTextColor(...P.inkPrimary);
+  doc.text(fitText(model.formTitle, 174), marginX + 4.5, ribbonY + 9.9);
+
+  // Subtle vertical separator inside ribbon
+  const ribbonSepX = marginX + 184;
+  doc.setDrawColor(...P.stoneBorder);
+  doc.setLineWidth(0.25);
+  doc.line(ribbonSepX, ribbonY + 2.6, ribbonSepX, ribbonY + ribbonH - 2.6);
+
+  // Right: Coordinator / Prepared By
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.4);
+  doc.setTextColor(...P.inkMuted);
+  doc.text('COORDINATOR / PREPARED BY', ribbonSepX + 4.5, ribbonY + 4.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(...P.inkSecondary);
+  const coordinatorLine = [settings.adminName || 'Department Coordinator', settings.adminTitle]
+    .filter(Boolean)
+    .join(' · ');
+  doc.text(
+    fitText(coordinatorLine, contentWidth - (ribbonSepX - marginX) - 9),
+    ribbonSepX + 4.5,
+    ribbonY + 9.6
+  );
+
+  // =========================================================================
+  // 3. EXECUTIVE 4-CARD KPI SUMMARY STRIP (y = 51.8..71.8mm)
+  // =========================================================================
+  const cardY = ribbonY + ribbonH + 3.6;
+  const cardH = 19.6;
   const cardGap = 4.5;
   const cardW = (contentWidth - cardGap * 3) / 4;
 
@@ -487,107 +553,126 @@ export async function buildAttendancePdfDocument(
     label: string,
     value: string,
     sub: string,
-    accent: [number, number, number],
-    bgTint: [number, number, number] = [255, 255, 255]
+    topRuleColor: [number, number, number],
+    bgColor: [number, number, number],
+    borderColor: [number, number, number],
+    valueColor: [number, number, number]
   ) => {
     const x = marginX + index * (cardW + cardGap);
-    doc.setFillColor(bgTint[0], bgTint[1], bgTint[2]);
-    doc.setDrawColor(226, 232, 240);
+    doc.setFillColor(...bgColor);
+    doc.setDrawColor(...borderColor);
     doc.setLineWidth(0.3);
-    doc.roundedRect(x, cardY, cardW, cardH, 2.5, 2.5, 'FD');
+    doc.roundedRect(x, cardY, cardW, cardH, 2.2, 2.2, 'FD');
 
-    // Left vertical color bar
-    doc.setFillColor(accent[0], accent[1], accent[2]);
-    doc.roundedRect(x, cardY, 2.2, cardH, 1.2, 1.2, 'F');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(label.toUpperCase(), x + 6, cardY + 6.2);
+    // Precision inset top accent rule (clean institutional bar, zero clunky left stripe)
+    doc.setFillColor(...topRuleColor);
+    doc.roundedRect(x + 2.5, cardY + 0.35, cardW - 5, 1.0, 0.5, 0.5, 'F');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.setTextColor(15, 23, 42);
-    doc.text(value, x + 6, cardY + 13.8);
+    doc.setFontSize(6.8);
+    doc.setTextColor(...P.inkMuted);
+    doc.text(label.toUpperCase(), x + 4.5, cardY + 5.9);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15.5);
+    doc.setTextColor(...valueColor);
+    doc.text(value, x + 4.5, cardY + 13.4);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(sub, x + 6, cardY + 18.2);
+    doc.setFontSize(7.1);
+    doc.setTextColor(...P.inkSecondary);
+    doc.text(fitText(sub, cardW - 9), x + 4.5, cardY + 17.6);
   };
 
   drawKpiCard(
     0,
     'Total Registered',
     String(model.stats.total),
-    `${model.isGoogleForm ? 'Google Form' : 'Form'} Roster`,
-    brandRgb,
-    brandSoftRgb
+    `${model.isGoogleForm ? 'Linked Google Form' : 'Official Event'} Roster`,
+    P.forestDeep,
+    P.paperWhite,
+    P.stoneBorder,
+    P.inkPrimary
   );
   drawKpiCard(
     1,
     'Present',
     String(model.stats.present),
-    `QR: ${model.qrCheckedInCount}  ·  Manual: ${model.manualCheckedInCount}`,
-    emeraldRgb,
-    [240, 253, 244]
+    `QR Scan: ${model.qrCheckedInCount}  ·  Manual: ${model.manualCheckedInCount}`,
+    P.presentDot,
+    P.presentBg,
+    P.presentBorder,
+    P.presentText
   );
   drawKpiCard(
     2,
     'Absent',
     String(model.stats.absent),
-    model.stats.absent === 0 ? 'Full attendance achieved' : 'Not checked in',
-    amberRgb,
-    [255, 251, 235]
+    model.stats.absent === 0 ? 'Full attendance achieved' : 'Not yet checked in',
+    P.absentCardAccent,
+    P.absentCardBg,
+    P.absentCardBorder,
+    P.absentCardValue
   );
 
-  // Card 4: Attendance Rate with inline vector progress bar
+  // Card 4: Attendance Rate with crisp vector progress bar & fraction
   {
     const x = marginX + 3 * (cardW + cardGap);
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(226, 232, 240);
+    doc.setFillColor(...P.ivorySurface);
+    doc.setDrawColor(...P.stoneBorder);
     doc.setLineWidth(0.3);
-    doc.roundedRect(x, cardY, cardW, cardH, 2.5, 2.5, 'FD');
-    doc.setFillColor(emeraldRgb[0], emeraldRgb[1], emeraldRgb[2]);
-    doc.roundedRect(x, cardY, 2.2, cardH, 1.2, 1.2, 'F');
+    doc.roundedRect(x, cardY, cardW, cardH, 2.2, 2.2, 'FD');
+
+    doc.setFillColor(...P.goldAccent);
+    doc.roundedRect(x + 2.5, cardY + 0.35, cardW - 5, 1.0, 0.5, 0.5, 'F');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text('ATTENDANCE RATE', x + 6, cardY + 6.2);
+    doc.setFontSize(6.8);
+    doc.setTextColor(...P.inkMuted);
+    doc.text('ATTENDANCE RATE', x + 4.5, cardY + 5.9);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(15.5);
-    doc.setTextColor(emeraldTextRgb[0], emeraldTextRgb[1], emeraldTextRgb[2]);
-    doc.text(`${model.stats.rate}%`, x + 6, cardY + 13.4);
+    doc.setFontSize(15);
+    doc.setTextColor(...P.forestDeep);
+    doc.text(`${model.stats.rate}%`, x + 4.5, cardY + 12.9);
 
-    // Inline progress bar track + emerald fill
-    const barX = x + 6;
-    const barY = cardY + 15.6;
-    const barW = cardW - 11;
-    doc.setFillColor(226, 232, 240);
-    doc.roundedRect(barX, barY, barW, 2.4, 1.2, 1.2, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    doc.setTextColor(...P.inkSecondary);
+    doc.text(
+      `${model.stats.present} / ${model.stats.total}`,
+      x + cardW - 4.5,
+      cardY + 12.6,
+      { align: 'right' }
+    );
+
+    // Inline vector progress gauge
+    const barX = x + 4.5;
+    const barY = cardY + 15.1;
+    const barW = cardW - 9;
+    doc.setFillColor(...P.stoneBorder);
+    doc.roundedRect(barX, barY, barW, 2.3, 1.15, 1.15, 'F');
     if (model.stats.rate > 0) {
       const fillW = Math.max(2.6, (barW * model.stats.rate) / 100);
-      doc.setFillColor(emeraldRgb[0], emeraldRgb[1], emeraldRgb[2]);
-      doc.roundedRect(barX, barY, fillW, 2.4, 1.2, 1.2, 'F');
+      doc.setFillColor(...P.forestAccent);
+      doc.roundedRect(barX, barY, fillW, 2.3, 1.15, 1.15, 'F');
     }
   }
 
   // =========================================================================
-  // 3. STYLED PARTICIPANT ATTENDANCE TABLE
+  // 4. PUBLICATION-GRADE PARTICIPANT ATTENDANCE TABLE
   // =========================================================================
   const head = [
     [
       '#',
-      'Participant Name',
-      'Reg / ID No',
-      'Phone / WhatsApp',
-      'Email Address',
-      'Verification Code',
-      'Attendance',
-      'Method',
-      'Check-In Time',
+      'PARTICIPANT NAME',
+      'REG / ID NO.',
+      'CONTACT NO.',
+      'EMAIL ADDRESS',
+      'VERIFICATION CODE',
+      'ATTENDANCE',
+      'METHOD',
+      'CHECK-IN TIME',
     ],
   ];
 
@@ -607,181 +692,167 @@ export async function buildAttendancePdfDocument(
       : [['—', 'No registered participants in this form', '—', '—', '—', '—', '—', '—', '—']];
 
   autoTable(doc, {
-    startY: cardY + cardH + 5.5,
+    startY: cardY + cardH + 4.4,
     head,
     body,
     theme: 'grid',
+    rowPageBreak: 'avoid',
     styles: {
       font: 'helvetica',
-      fontSize: 8.1,
-      cellPadding: { top: 2.8, right: 2.6, bottom: 2.8, left: 2.6 },
-      textColor: [15, 23, 42],
-      lineColor: [226, 232, 240],
+      fontSize: 8.0,
+      cellPadding: { top: 2.3, right: 2.5, bottom: 2.3, left: 2.5 },
+      textColor: P.inkPrimary,
+      lineColor: P.stoneBorder,
       lineWidth: 0.2,
       valign: 'middle',
       overflow: 'linebreak',
     },
     headStyles: {
-      fillColor: brandDarkRgb,
-      textColor: [255, 255, 255],
+      fillColor: P.forestDeep,
+      textColor: P.paperWhite,
       fontStyle: 'bold',
-      fontSize: 7.7,
-      cellPadding: { top: 3.3, right: 2.6, bottom: 3.3, left: 2.6 },
+      fontSize: 7.2,
+      cellPadding: { top: 3.1, right: 2.5, bottom: 3.3, left: 2.5 },
+      lineColor: P.forestDeep,
     },
     alternateRowStyles: {
-      fillColor: [248, 250, 252],
+      fillColor: P.ivorySurface,
     },
     columnStyles: {
-      0: { cellWidth: 10, halign: 'center', fontStyle: 'bold', textColor: [71, 85, 105] },
-      1: { cellWidth: 44, fontStyle: 'bold' },
-      2: { cellWidth: 27, font: 'courier', fontSize: 7.8 },
-      3: { cellWidth: 30, font: 'courier', fontSize: 7.6 },
-      4: { cellWidth: 49, fontSize: 7.6, textColor: [51, 65, 85] },
-      5: { cellWidth: 37, font: 'courier', fontSize: 7.2, textColor: [71, 85, 105] },
-      6: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
-      7: { cellWidth: 22, halign: 'center', fontSize: 7.8 },
-      8: { cellWidth: 26, halign: 'center', font: 'courier', fontSize: 7.6 },
+      0: { cellWidth: 10, halign: 'center', fontStyle: 'bold', textColor: P.inkMuted },
+      1: { cellWidth: 43, fontStyle: 'bold', textColor: P.inkPrimary },
+      2: { cellWidth: 27, font: 'courier', fontSize: 7.7, textColor: P.inkPrimary },
+      3: { cellWidth: 29, font: 'courier', fontSize: 7.5, textColor: P.inkSecondary },
+      4: { cellWidth: 47, fontSize: 7.5, textColor: P.inkSecondary },
+      5: { cellWidth: 36, font: 'courier', fontSize: 7.1, textColor: P.inkMuted },
+      6: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+      7: { cellWidth: 23, halign: 'center', fontSize: 7.7, textColor: P.inkSecondary },
+      8: { cellWidth: 28, halign: 'center', font: 'courier', fontSize: 7.5, textColor: P.inkSecondary },
     },
     didParseCell: (hookData) => {
-      if (hookData.section === 'body' && hookData.column.index === 6) {
-        const val = String(hookData.cell.raw || '').toUpperCase();
-        if (val === 'PRESENT') {
-          hookData.cell.styles.fillColor = emeraldBgRgb;
-          hookData.cell.styles.textColor = emeraldTextRgb;
-        } else if (val === 'ABSENT') {
-          hookData.cell.styles.fillColor = roseBgRgb;
-          hookData.cell.styles.textColor = roseTextRgb;
-        }
+      if (hookData.section === 'head' && [0, 6, 7, 8].includes(hookData.column.index)) {
+        hookData.cell.styles.halign = 'center';
+      }
+      if (hookData.section === 'body' && hookData.column.index === 6 && model.rows.length > 0) {
+        // Suppress default text so didDrawCell draws a crisp centered vector status pill
+        hookData.cell.text = [''];
       }
       if (hookData.section === 'body' && hookData.column.index === 7) {
         const val = String(hookData.cell.raw || '');
         if (val === 'QR Scan') {
-          hookData.cell.styles.textColor = brandRgb;
+          hookData.cell.styles.textColor = P.forestAccent;
           hookData.cell.styles.fontStyle = 'bold';
+        } else if (val === 'Manual') {
+          hookData.cell.styles.textColor = P.inkPrimary;
+          hookData.cell.styles.fontStyle = 'bold';
+        } else {
+          hookData.cell.styles.textColor = P.inkMuted;
         }
       }
     },
-    margin: { left: marginX, right: marginX, top: 18, bottom: 26 },
+    didDrawCell: (hookData) => {
+      // Crisp Burnished Gold hairline along the bottom edge of the table header row
+      if (hookData.section === 'head') {
+        doc.setDrawColor(...P.goldAccent);
+        doc.setLineWidth(0.55);
+        doc.line(
+          hookData.cell.x,
+          hookData.cell.y + hookData.cell.height,
+          hookData.cell.x + hookData.cell.width,
+          hookData.cell.y + hookData.cell.height
+        );
+      }
+
+      // Draw refined Present / Absent rounded status pill with indicator dot
+      if (hookData.section === 'body' && hookData.column.index === 6 && model.rows.length > 0) {
+        const rawStatus = String(hookData.cell.raw || '').toUpperCase();
+        const isPresent = rawStatus === 'PRESENT';
+        const pillW = 21.4;
+        const pillH = 5.2;
+        const px = hookData.cell.x + (hookData.cell.width - pillW) / 2;
+        const py = hookData.cell.y + (hookData.cell.height - pillH) / 2;
+        const centerY = py + pillH / 2;
+
+        doc.setFillColor(...(isPresent ? P.presentBg : P.absentBg));
+        doc.setDrawColor(...(isPresent ? P.presentBorder : P.absentBorder));
+        doc.setLineWidth(0.25);
+        doc.roundedRect(px, py, pillW, pillH, 2.6, 2.6, 'FD');
+
+        // Crisp status dot geometrically aligned on pill centerline
+        doc.setFillColor(...(isPresent ? P.presentDot : P.absentDot));
+        doc.circle(px + 3.1, centerY, 0.78, 'F');
+
+        // Status label vertically centered on the exact same centerline
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.5);
+        doc.setTextColor(...(isPresent ? P.presentText : P.absentText));
+        doc.text(isPresent ? 'PRESENT' : 'ABSENT', px + pillW / 2 + 1.15, centerY + 0.12, {
+          align: 'center',
+          baseline: 'middle',
+        });
+      }
+    },
+    margin: { left: marginX, right: marginX, top: 18, bottom: 20.5 },
   });
 
   // =========================================================================
-  // 4. OFFICIAL SIGN-OFF & VERIFICATION FOOTER BLOCK (Final Page)
-  // =========================================================================
-  const finalY =
-    ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120) + 11;
-  let sigY = finalY;
-  if (sigY > pageHeight - 34) {
-    doc.addPage();
-    sigY = 26;
-  }
-
-  // Optional Official Stamp & Authorized Signature images
-  if (settings.officialStampDataUrl) {
-    const stampData = await loadImageAsDataUrl(settings.officialStampDataUrl);
-    if (stampData) {
-      try {
-        const stampFmt = stampData.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(stampData, stampFmt, pageWidth / 2 - 11, sigY - 4, 22, 22);
-      } catch {
-        // Ignore invalid stamp
-      }
-    }
-  }
-  if (settings.authorizedSignatureDataUrl) {
-    const sigData = await loadImageAsDataUrl(settings.authorizedSignatureDataUrl);
-    if (sigData) {
-      try {
-        const sigFmt = sigData.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(sigData, sigFmt, pageWidth - 78, sigY - 6, 42, 13);
-      } catch {
-        // Ignore invalid signature
-      }
-    }
-  }
-
-  doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.35);
-
-  // Left signature line: Event Coordinator / Admin
-  doc.line(marginX + 4, sigY + 10, marginX + 68, sigY + 10);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
-  doc.setTextColor(15, 23, 42);
-  doc.text(settings.adminName || 'Department Coordinator', marginX + 4, sigY + 15);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(71, 85, 105);
-  doc.text(settings.adminTitle || 'Event Administrator', marginX + 4, sigY + 19.2);
-
-  // Center verification summary stamp line
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
-  doc.text(
-    `Verified Attendance Summary: ${model.stats.present} Present / ${model.stats.absent} Absent (${model.stats.rate}%)`,
-    pageWidth / 2,
-    sigY + 14.5,
-    { align: 'center' }
-  );
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.3);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Generated ${model.generatedDateLabel} at ${model.generatedTimeLabel}`,
-    pageWidth / 2,
-    sigY + 18.8,
-    { align: 'center' }
-  );
-
-  // Right signature line: Head of Department
-  const rightSigX = pageWidth - marginX - 68;
-  doc.line(rightSigX, sigY + 10, pageWidth - marginX - 4, sigY + 10);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
-  doc.setTextColor(15, 23, 42);
-  doc.text(settings.hodName || 'Head of Department', rightSigX, sigY + 15);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(71, 85, 105);
-  doc.text(settings.hodTitle || 'Approving Authority', rightSigX, sigY + 19.2);
-
-  // =========================================================================
-  // 5. CONSISTENT FOOTER BAR ON EVERY PAGE
+  // 5. RUNNING CONTINUATION HEADERS & CONSISTENT PAGE FOOTERS
   // =========================================================================
   const totalPages = doc.getNumberOfPages();
+  const instFooterLabel = formatPassInstitutionLabel(
+    settings.departmentName,
+    settings.universityName
+  );
+
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
-    // Subtle mini-header accent line on continuation pages (page 2+)
+
+    // Refined continuation header band on page 2+
     if (p > 1) {
-      doc.setFillColor(brandDarkRgb[0], brandDarkRgb[1], brandDarkRgb[2]);
-      doc.rect(0, 0, pageWidth, 3.2, 'F');
+      doc.setFillColor(...P.forestDeep);
+      doc.rect(0, 0, pageWidth, 2.8, 'F');
+      doc.setFillColor(...P.goldAccent);
+      doc.rect(0, 2.8, pageWidth, 0.65, 'F');
+
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text(`${model.formTitle} — Attendance Register`, marginX, 11.5);
-      doc.text(`Ref: ${model.refNo}`, pageWidth - marginX, 11.5, { align: 'right' });
-      doc.setDrawColor(226, 232, 240);
-      doc.line(marginX, 13.5, pageWidth - marginX, 13.5);
+      doc.setTextColor(...P.forestDeep);
+      doc.text(fitText(`${model.formTitle} — Official Attendance Register`, 190), marginX, 11.4);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...P.inkMuted);
+      doc.text(`Ref: ${model.refNo}  ·  ${model.generatedDateLabel}`, pageWidth - marginX, 11.4, {
+        align: 'right',
+      });
+
+      doc.setDrawColor(...P.stoneBorder);
+      doc.setLineWidth(0.25);
+      doc.line(marginX, 13.8, pageWidth - marginX, 13.8);
     }
 
-    doc.setDrawColor(226, 232, 240);
+    // Bottom footer separator rule
+    doc.setDrawColor(...P.stoneBorder);
     doc.setLineWidth(0.25);
     doc.line(marginX, pageHeight - 14.5, pageWidth - marginX, pageHeight - 14.5);
 
+    const rightFooterText = `Official Attendance Sheet  ·  Ref ${model.refNo}  ·  Page ${p} of ${totalPages}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.3);
+    const rightFooterW = doc.getTextWidth(rightFooterText);
+
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.4);
-    doc.setTextColor(100, 116, 139);
+    doc.setTextColor(...P.inkMuted);
     doc.text(
-      `${settings.universityName} · ${settings.departmentName}`,
+      fitText(instFooterLabel || settings.universityName || 'Official Attendance Register', contentWidth - rightFooterW - 10),
       marginX,
       pageHeight - 10
     );
-    doc.text(
-      `Official Attendance Sheet · Ref ${model.refNo} · Page ${p} of ${totalPages}`,
-      pageWidth - marginX,
-      pageHeight - 10,
-      { align: 'right' }
-    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...P.inkSecondary);
+    doc.text(rightFooterText, pageWidth - marginX, pageHeight - 10, { align: 'right' });
+
     drawPdfStudioFooter(doc, pageWidth, pageHeight - 5, { fontSize: 6.5 });
   }
 

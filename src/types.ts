@@ -372,7 +372,15 @@ export interface FormRecord {
   isSample?: boolean;
 }
 
-export type ContactCategory = 'Faculty' | 'Class Rep (CR)' | 'Student Committee' | 'Admin Staff';
+export type ContactCategory =
+  | 'Faculty'
+  | 'Class Rep (CR)'
+  | 'Student Committee'
+  | 'Admin Staff'
+  | 'Executive Cabinet'
+  | 'Faculty Advisor'
+  | 'Member'
+  | 'Volunteer';
 
 export interface DeptContact {
   id: string;
@@ -656,8 +664,21 @@ export interface DeptSettings {
   staffPortalKey?: string;
   universityBrandingLocked?: boolean;
   departmentId?: string;
+  portalType?: PortalType;
+  societyCategory?: SocietyCategory;
   automation?: EventAutomationConfig;
 }
+
+export type PortalType = 'department' | 'society';
+
+export type SocietyCategory =
+  | 'Technical'
+  | 'Cultural'
+  | 'Sports'
+  | 'Literary'
+  | 'Entrepreneurship'
+  | 'Welfare'
+  | 'General';
 
 export interface UniversityBrandingConfig {
   universityName: string;
@@ -678,6 +699,10 @@ export interface DepartmentPortalAccount {
   departmentName: string;
   shortCode: string;
   refPrefix: string;
+  /** Distinguishes Academic Department Portals from Student Society Portals (defaults to 'department') */
+  portalType?: PortalType;
+  /** Classification category for Society Portals (e.g. Technical, Cultural, Sports) */
+  societyCategory?: SocietyCategory;
   hodName: string;
   coordinatorName: string;
   email: string;
@@ -701,6 +726,8 @@ export interface DepartmentPortalSession {
   workspaceId: string;
   departmentName: string;
   shortCode: string;
+  portalType?: PortalType;
+  societyCategory?: SocietyCategory;
   email: string;
   hodName: string;
   coordinatorName: string;

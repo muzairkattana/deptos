@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Award,
   Building2,
   Eye,
   EyeOff,
@@ -15,10 +16,10 @@ import {
   UserCog,
   X,
 } from 'lucide-react';
-import type { DeptSettings } from '../types';
+import type { DeptSettings, PortalType } from '../types';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
-export type LoginPortalSection = 'university' | 'department' | 'staff';
+export type LoginPortalSection = 'university' | 'department' | 'society' | 'staff';
 
 interface SignInGateProps {
   settings: DeptSettings;
@@ -27,7 +28,11 @@ interface SignInGateProps {
   isSigningIn: boolean;
   authError: string | null;
   onLogin: (email: string, password: string) => Promise<void>;
-  onDepartmentLogin?: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  onDepartmentLogin?: (
+    email: string,
+    password: string,
+    expectedPortalType?: PortalType
+  ) => Promise<{ ok: boolean; error?: string }>;
   onStaffLogin?: (username: string, passcode: string) => Promise<{ ok: boolean; error?: string }>;
   initialSection?: LoginPortalSection;
   departmentNotice?: string | null;
@@ -122,7 +127,7 @@ const InstitutionalBrandLockup: React.FC<InstitutionalBrandLockupProps> = ({
               isDesktop ? 'text-[11.5px]' : 'text-[10px] sm:text-[11px]'
             }`}
           >
-            University &amp; Department Operations Suite
+            University, Department &amp; Society Suite
           </p>
         </div>
       </div>
@@ -231,32 +236,43 @@ export const SignInGate: React.FC<SignInGateProps> = ({
     onClearError?.();
     onClearDepartmentNotice?.();
 
+    const isSocietyTab = loginSection === 'society';
+    const portalLabel = isSocietyTab ? 'Society' : 'Department';
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setLocalError(
-        'No internet connection detected. Department login requires an active internet connection to verify credentials with Firebase.'
+        `No internet connection detected. ${portalLabel} login requires an active internet connection to verify credentials with Firebase.`
       );
       return;
     }
 
     const trimmedEmail = deptEmail.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setLocalError('Enter the Department Portal email assigned by University Administration.');
+      setLocalError(
+        `Enter the ${portalLabel} Portal email assigned by University Administration.`
+      );
       return;
     }
     if (!deptPassword) {
-      setLocalError('Enter your Department Portal password.');
+      setLocalError(`Enter your ${portalLabel} Portal password.`);
       return;
     }
     if (!onDepartmentLogin) {
-      setLocalError('Department portal sign-in is not available right now.');
+      setLocalError(`${portalLabel} portal sign-in is not available right now.`);
       return;
     }
 
     setDeptSubmitting(true);
     try {
-      const result = await onDepartmentLogin(trimmedEmail, deptPassword);
+      const result = await onDepartmentLogin(
+        trimmedEmail,
+        deptPassword,
+        isSocietyTab ? 'society' : 'department'
+      );
       if (!result.ok) {
-        setLocalError(result.error || 'Invalid department email or password.');
+        setLocalError(
+          result.error || `Invalid ${portalLabel.toLowerCase()} email or password.`
+        );
       }
     } catch {
       setLocalError('Unable to sign in right now. Please try again.');
@@ -315,7 +331,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   const busy =
     loginSection === 'university'
       ? isSigningIn
-      : loginSection === 'department'
+      : loginSection === 'department' || loginSection === 'society'
         ? deptSubmitting
         : staffSubmitting;
 
@@ -495,12 +511,12 @@ export const SignInGate: React.FC<SignInGateProps> = ({
         <main className="login-form-panel relative z-10 -mt-3 rounded-t-[24px] lg:mt-0 lg:rounded-none shadow-[0_-10px_28px_rgba(15,23,42,0.08)] lg:shadow-none shrink-0 lg:shrink lg:h-full lg:col-span-5 flex flex-col justify-between min-h-0 overflow-hidden login-light-mesh border-t border-slate-200/80 lg:border-t-0 lg:border-l lg:border-slate-200/80 px-5 pt-3.5 pb-2.5 sm:px-7 sm:pt-5 sm:pb-4 lg:px-9 lg:py-6 xl:px-11 xl:py-7">
           {/* Core Sign-In Composition */}
           <div className="login-form-inner w-full max-w-[380px] mx-auto lg:my-auto">
-            {/* Same Login Page — 3-Tier Portal Section Switcher (University / Department / Staff) */}
+            {/* Same Login Page — 4-Tier Portal Section Switcher (University / Department / Society / Staff) */}
             <div
               role="tablist"
               aria-label="Choose sign-in portal section"
               data-testid="login-section-switcher"
-              className="login-tab-switcher grid grid-cols-3 gap-1 p-1 rounded-xl sm:rounded-2xl bg-slate-100 border border-slate-200/80 mb-3 sm:mb-4"
+              className="login-tab-switcher grid grid-cols-4 gap-1 p-1 rounded-xl sm:rounded-2xl bg-slate-100 border border-slate-200/80 mb-3 sm:mb-4"
             >
               <button
                 type="button"
@@ -508,13 +524,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 data-testid="login-tab-university"
                 aria-selected={loginSection === 'university'}
                 onClick={() => handleSwitchSection('university')}
-                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                className={`min-h-[38px] px-1 sm:px-1.5 rounded-xl text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
                   loginSection === 'university'
                     ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[var(--brand-primary)] shrink-0" />
                 <span>University</span>
               </button>
               <button
@@ -523,14 +539,29 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 data-testid="login-tab-department"
                 aria-selected={loginSection === 'department'}
                 onClick={() => handleSwitchSection('department')}
-                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                className={`min-h-[38px] px-1 sm:px-1.5 rounded-xl text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
                   loginSection === 'department'
                     ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                <span>Department</span>
+                <Building2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <span>Dept</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="login-tab-society"
+                aria-selected={loginSection === 'society'}
+                onClick={() => handleSwitchSection('society')}
+                className={`min-h-[38px] px-1 sm:px-1.5 rounded-xl text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
+                  loginSection === 'society'
+                    ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Award className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <span>Society</span>
               </button>
               <button
                 type="button"
@@ -538,13 +569,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                 data-testid="login-tab-staff"
                 aria-selected={loginSection === 'staff'}
                 onClick={() => handleSwitchSection('staff')}
-                className={`min-h-[40px] px-2 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 transition-all ${
+                className={`min-h-[38px] px-1 sm:px-1.5 rounded-xl text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
                   loginSection === 'staff'
                     ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <UserCheck className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                <UserCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[var(--brand-primary)] shrink-0" />
                 <span>Staff</span>
               </button>
             </div>
@@ -556,11 +587,13 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   ? 'University Admin Sign-In'
                   : loginSection === 'department'
                     ? 'Department Portal Sign-In'
-                    : 'Staff Portal Sign-In'}
+                    : loginSection === 'society'
+                      ? 'Society Portal Sign-In'
+                      : 'Staff Portal Sign-In'}
               </h1>
             </div>
 
-            {loginSection === 'department' && departmentNotice && (
+            {(loginSection === 'department' || loginSection === 'society') && departmentNotice && (
               <div
                 role="alert"
                 data-testid="department-forced-logout-banner"
@@ -734,26 +767,36 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   <span>Full University Control · Firebase Cloud Auth</span>
                 </div>
               </form>
-            ) : loginSection === 'department' ? (
+            ) : loginSection === 'department' || loginSection === 'society' ? (
               <form
                 onSubmit={handleDepartmentSubmit}
-                data-testid="department-login-form"
+                data-testid={
+                  loginSection === 'society' ? 'society-login-form' : 'department-login-form'
+                }
                 className="login-form-stack mt-3.5 sm:mt-4 flex flex-col gap-3"
                 noValidate
               >
-                {/* Department Email Field */}
+                {/* Department or Society Email Field */}
                 <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="dept-login-email"
                     className="block text-[12px] font-semibold text-slate-700"
                   >
-                    Department Portal Email
+                    {loginSection === 'society'
+                      ? 'Society Portal Email'
+                      : 'Department Portal Email'}
                   </label>
                   <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
-                    <Building2 className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    {loginSection === 'society' ? (
+                      <Award className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    ) : (
+                      <Building2 className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
+                    )}
                     <input
                       id="dept-login-email"
-                      data-testid="dept-email-input"
+                      data-testid={
+                        loginSection === 'society' ? 'society-email-input' : 'dept-email-input'
+                      }
                       type="email"
                       autoComplete="email"
                       required
@@ -762,7 +805,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                         setDeptEmail(e.target.value);
                         if (localError) setLocalError(null);
                       }}
-                      placeholder="department@uetm.edu.pk"
+                      placeholder={
+                        loginSection === 'society'
+                          ? 'society@uetm.edu.pk'
+                          : 'department@uetm.edu.pk'
+                      }
                       className="login-input-control w-full min-h-[42px] sm:min-h-[44px] bg-transparent pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none rounded-xl"
                     />
                     {deptEmail.length > 0 && (
@@ -772,7 +819,11 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                           setDeptEmail('');
                           if (localError) setLocalError(null);
                         }}
-                        aria-label="Clear department email"
+                        aria-label={
+                          loginSection === 'society'
+                            ? 'Clear society email'
+                            : 'Clear department email'
+                        }
                         className="absolute right-1.5 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -781,19 +832,25 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   </div>
                 </div>
 
-                {/* Department Password Field */}
+                {/* Department or Society Password Field */}
                 <div className="login-field-group flex flex-col gap-1">
                   <label
                     htmlFor="dept-login-password"
                     className="block text-[12px] font-semibold text-slate-700"
                   >
-                    Department Portal Password
+                    {loginSection === 'society'
+                      ? 'Society Portal Password'
+                      : 'Department Portal Password'}
                   </label>
                   <div className="group relative flex items-center rounded-xl border border-slate-200/95 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_1px_rgba(15,23,42,0.02)] hover:border-slate-300 focus-within:border-[var(--brand-primary)] focus-within:ring-[3.5px] focus-within:ring-[rgba(var(--brand-primary-rgb),0.12)] transition-[border-color,box-shadow] duration-150">
                     <KeyRound className="w-4 h-4 text-slate-400 group-focus-within:text-[var(--brand-primary)] absolute left-3.5 pointer-events-none transition-colors duration-150" />
                     <input
                       id="dept-login-password"
-                      data-testid="dept-password-input"
+                      data-testid={
+                        loginSection === 'society'
+                          ? 'society-password-input'
+                          : 'dept-password-input'
+                      }
                       type={showDeptPassword ? 'text' : 'password'}
                       autoComplete="current-password"
                       required
@@ -828,22 +885,30 @@ export const SignInGate: React.FC<SignInGateProps> = ({
                   </div>
                 )}
 
-                {/* Primary Department Sign-In Button */}
+                {/* Primary Sign-In Button */}
                 <div className="pt-0.5">
                   <button
                     type="submit"
-                    data-testid="dept-login-submit-btn"
+                    data-testid={
+                      loginSection === 'society'
+                        ? 'society-login-submit-btn'
+                        : 'dept-login-submit-btn'
+                    }
                     disabled={busy}
                     className="login-submit-btn group w-full min-h-[44px] sm:min-h-[46px] px-5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_28px_-10px_rgba(var(--brand-primary-rgb),0.72)] transition-all duration-150 whitespace-nowrap"
                   >
                     {busy ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Opening Department Portal…
+                        {loginSection === 'society'
+                          ? 'Opening Society Portal…'
+                          : 'Opening Department Portal…'}
                       </>
                     ) : (
                       <>
-                        Sign In to Department Portal
+                        {loginSection === 'society'
+                          ? 'Sign In to Society Portal'
+                          : 'Sign In to Department Portal'}
                         <ArrowRight className="w-4 h-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                       </>
                     )}
@@ -852,8 +917,16 @@ export const SignInGate: React.FC<SignInGateProps> = ({
 
                 {/* Quiet Governance Note */}
                 <div className="login-assurance-line flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-                  <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                  <span>Credentials &amp; logo managed by University Admin</span>
+                  {loginSection === 'society' ? (
+                    <Award className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                  ) : (
+                    <Building2 className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                  )}
+                  <span>
+                    {loginSection === 'society'
+                      ? 'Isolated Society workspace · Managed by University Admin'
+                      : 'Credentials & logo managed by University Admin'}
+                  </span>
                 </div>
               </form>
             ) : (

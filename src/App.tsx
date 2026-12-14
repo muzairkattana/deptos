@@ -48,6 +48,7 @@ import type {
   ExternalRecordFilter,
   FormRecord,
   PortalActiveDevice,
+  PortalType,
   RecordAttachment,
   RecordStatus,
   StaffAccount,
@@ -349,13 +350,16 @@ import {
   applyUniversityBrandingToDepartmentSettings,
   belongsToWorkspaceScopedId,
   buildDepartmentWorkspaceId,
+  buildSocietyWorkspaceId,
   createDefaultUniversityRegistry,
   createUniversityLevelPortalDescriptor,
   filterItemsByWorkspaceId,
   filterRecordsByWorkspaceForms,
   generateDepartmentPasswordSalt,
+  getPortalType,
   getWorkspaceConfigDocId,
   hashDepartmentPassword,
+  isSocietyPortalAccount,
   isUniversityLevelPortalId,
   isValidDepartmentEmail,
   makeWorkspaceScopedDocId,
@@ -366,6 +370,7 @@ import {
   resolveUniversityPortalName,
   resolveUniversityPortalShortLabel,
   saveLocalUniversityRegistry,
+  splitPortalsByType,
   type DepartmentWorkspaceStats,
 } from './utils/universityAdmin';
 import { staffDeviceToPortalDevice } from './utils/logsAnalytics';
@@ -4616,9 +4621,16 @@ export default function App() {
     async (
       input: CreateDepartmentPortalInput
     ): Promise<{ ok: boolean; error?: string; department?: DepartmentPortalAccount }> => {
+      const portalType: PortalType = input.portalType === 'society' ? 'society' : 'department';
+      const isSociety = portalType === 'society';
       const normalizedEmail = normalizeDepartmentEmail(input.email);
       if (!isValidDepartmentEmail(normalizedEmail)) {
-        return { ok: false, error: 'Enter a valid department email address.' };
+        return {
+          ok: false,
+          error: isSociety
+            ? 'Enter a valid society email address.'
+            : 'Enter a valid department email address.',
+        };
       }
       const cleanPassword = input.password.trim();
       if (cleanPassword.length < 6) {
@@ -4630,24 +4642,30 @@ export default function App() {
       ) {
         return {
           ok: false,
-          error: 'Another department portal is already using this email address.',
+          error: 'Another department or society portal is already using this email address.',
         };
       }
 
       const salt = generateDepartmentPasswordSalt();
       const passwordHash = await hashDepartmentPassword(cleanPassword, salt);
       const now = new Date().toISOString();
-      const deptId = `dept-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const workspaceId = buildDepartmentWorkspaceId(input.shortCode);
+      const deptId = `${isSociety ? 'soc' : 'dept'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const workspaceId = isSociety
+        ? buildSocietyWorkspaceId(input.shortCode)
+        : buildDepartmentWorkspaceId(input.shortCode);
 
       const newDept: DepartmentPortalAccount = {
         id: deptId,
         workspaceId,
+        portalType,
+        societyCategory: isSociety ? input.societyCategory || 'General' : undefined,
         departmentName: input.departmentName.trim(),
         shortCode: input.shortCode.trim().toUpperCase(),
         refPrefix: input.refPrefix.trim(),
-        hodName: input.hodName.trim() || 'Head of Department',
-        coordinatorName: input.coordinatorName.trim() || 'Department Coordinator',
+        hodName: input.hodName.trim() || (isSociety ? 'Faculty Advisor' : 'Head of Department'),
+        coordinatorName:
+          input.coordinatorName.trim() ||
+          (isSociety ? 'Society President' : 'Department Coordinator'),
         email: normalizedEmail,
         passwordHash,
         passwordSalt: salt,
@@ -4685,7 +4703,9 @@ export default function App() {
       };
       await persistUniversityRegistry(nextRegistry, { changedDeptIds: [newDept.id] });
       showToast(
-        `Created ready-to-use portal for ${newDept.departmentName} (${normalizedEmail}).`,
+        isSociety
+          ? `Created ready-to-use society portal for ${newDept.departmentName} (${normalizedEmail}).`
+          : `Created ready-to-use portal for ${newDept.departmentName} (${normalizedEmail}).`,
         'success'
       );
       return { ok: true, department: newDept };
@@ -4732,8 +4752,14 @@ export default function App() {
       }
 
       const now = new Date().toISOString();
+      const nextPortalType: PortalType = patch.portalType ?? getPortalType(existing);
       const updatedDept: DepartmentPortalAccount = {
         ...existing,
+        portalType: nextPortalType,
+        societyCategory:
+          nextPortalType === 'society'
+            ? patch.societyCategory ?? existing.societyCategory ?? 'General'
+            : undefined,
         departmentName: patch.departmentName?.trim() || existing.departmentName,
         shortCode: patch.shortCode?.trim().toUpperCase() || existing.shortCode,
         refPrefix: patch.refPrefix?.trim() || existing.refPrefix,
@@ -5112,6 +5138,7 @@ export default function App() {
   const handleDepartmentSignOut = useCallback(
     async (notice?: string) => {
       const activeDept = departmentSessionRef.current;
+      const wasSociety = activeDept?.portalType === 'society';
       if (activeDept?.token && !activeDept.token.startsWith('local-') && !activeDept.token.startsWith('cloud-')) {
         void fetch('/api/university/department-logout', {
           method: 'POST',
@@ -5127,20 +5154,27 @@ export default function App() {
       if (notice) {
         setDepartmentForcedLogoutNotice(notice);
       }
-      setLoginOverlaySection('department');
-      showToast(notice || 'Signed out of Department Portal.', notice ? 'warning' : 'info');
+      setLoginOverlaySection(wasSociety ? 'society' : 'department');
+      showToast(
+        notice || (wasSociety ? 'Signed out of Society Portal.' : 'Signed out of Department Portal.'),
+        notice ? 'warning' : 'info'
+      );
     },
     [showToast]
   );
 
   const handleDepartmentLogin = useCallback(
-    async (emailInput: string, passwordInput: string): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      emailInput: string,
+      passwordInput: string,
+      expectedPortalType?: PortalType
+    ): Promise<{ ok: boolean; error?: string }> => {
       setDepartmentForcedLogoutNotice(null);
+      const loginKindLabel = expectedPortalType === 'society' ? 'Society' : 'Department';
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return {
           ok: false,
-          error:
-            'No internet connection detected. Department login requires an active internet connection to verify credentials with Firebase.',
+          error: `No internet connection detected. ${loginKindLabel} login requires an active internet connection to verify credentials with Firebase.`,
         };
       }
       if (!isFirestoreConfigured) {
@@ -5159,7 +5193,19 @@ export default function App() {
       if (!cloudRes.ok) {
         return {
           ok: false,
-          error: cloudRes.error || 'Invalid department portal email or password.',
+          error:
+            cloudRes.error || `Invalid ${loginKindLabel.toLowerCase()} portal email or password.`,
+        };
+      }
+
+      const actualPortalType = getPortalType(cloudRes.department);
+      if (expectedPortalType && actualPortalType !== expectedPortalType) {
+        return {
+          ok: false,
+          error:
+            actualPortalType === 'society'
+              ? 'This email belongs to a Society Portal — please sign in using the Society tab.'
+              : 'This email belongs to an Academic Department Portal — please sign in using the Dept tab.',
         };
       }
 
@@ -5194,6 +5240,11 @@ export default function App() {
         sessionId: deviceSessionId,
         departmentId: cloudRes.department.id,
         workspaceId: cloudRes.department.workspaceId,
+        portalType: actualPortalType,
+        societyCategory:
+          actualPortalType === 'society'
+            ? cloudRes.department.societyCategory || 'General'
+            : undefined,
         departmentName: cloudRes.department.departmentName,
         shortCode: cloudRes.department.shortCode,
         email: cloudRes.department.email,
@@ -10281,19 +10332,30 @@ export default function App() {
                         {staffSession.name} · {activeStaffRoleDef?.label}
                       </span>
                     ) : isUniversityAdmin && activeTab === 'university' ? (
-                      <span>
-                        University Super Administration · {universityRegistry.departments.length}{' '}
-                        {universityRegistry.departments.length === 1 ? 'Department' : 'Departments'}
-                      </span>
+                      (() => {
+                        const { departments: academicDepts, societies } = splitPortalsByType(
+                          universityRegistry.departments
+                        );
+                        return (
+                          <span>
+                            University Super Administration · {academicDepts.length}{' '}
+                            {academicDepts.length === 1 ? 'Department' : 'Departments'} ·{' '}
+                            {societies.length} {societies.length === 1 ? 'Society' : 'Societies'}
+                          </span>
+                        );
+                      })()
                     ) : (
                       <>
                         <span className="header-brand-compact-text">
                           {appShortName} · {settings.departmentName}
                         </span>
                         <span className="header-brand-desktop-text">
-                          {isDepartmentPortal && departmentSession
-                            ? `${settings.departmentName} · Department Portal`
-                            : settings.departmentName}
+                          {isSocietyPortalAccount(settings) ||
+                          departmentSession?.portalType === 'society'
+                            ? `${settings.departmentName} · Society Portal`
+                            : isDepartmentPortal && departmentSession
+                              ? `${settings.departmentName} · Department Portal`
+                              : settings.departmentName}
                         </span>
                       </>
                     )}
@@ -10549,18 +10611,38 @@ export default function App() {
                     }}
                     className="block w-full max-w-full min-w-0 min-h-[38px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
                   >
-                    <optgroup label="University Portal">
-                      <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
-                        {resolveUniversityPortalName(universityRegistry.universityBranding)}
-                      </option>
-                    </optgroup>
-                    <optgroup label="Department Portals">
-                      {universityRegistry.departments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.departmentName} ({d.shortCode})
-                        </option>
-                      ))}
-                    </optgroup>
+                    {(() => {
+                      const { departments: academicDepts, societies } = splitPortalsByType(
+                        universityRegistry.departments
+                      );
+                      return (
+                        <>
+                          <optgroup label="University Portal">
+                            <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
+                              {resolveUniversityPortalName(universityRegistry.universityBranding)}
+                            </option>
+                          </optgroup>
+                          {academicDepts.length > 0 && (
+                            <optgroup label="Department Portals">
+                              {academicDepts.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.departmentName} ({d.shortCode})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {societies.length > 0 && (
+                            <optgroup label="Society Portals">
+                              {societies.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.departmentName} ({s.shortCode})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </>
+                      );
+                    })()}
                   </select>
                 </div>
               </div>
@@ -10632,6 +10714,7 @@ export default function App() {
                   onOpenDepartmentPortal={handleOpenDepartmentPortal}
                   onUpdateUniversityBranding={handleUpdateUniversityBranding}
                   onOpenDepartmentLoginPreview={() => setLoginOverlaySection('department')}
+                  onOpenSocietyLoginPreview={() => setLoginOverlaySection('society')}
                   onOpenStudentPortal={handleOpenStudentPortal}
                   onOpenLogs={() => navigateTab('logs')}
                   executiveWorkspaces={executiveDigestWorkspaces}
@@ -11117,7 +11200,7 @@ export default function App() {
                   portalDevices={combinedPortalDevices}
                   portalScopeLabel={
                     isUniversityAdmin && isUniversityLevelPortalId(activeDepartmentId)
-                      ? 'All University & Department Portals'
+                      ? 'All University, Department & Society Portals'
                       : settings.departmentName
                   }
                   isUniversityAdmin={isUniversityAdmin}
@@ -11128,11 +11211,17 @@ export default function App() {
                     displayName:
                       settings.adminName?.trim() ||
                       activeWorkspaceUserDisplay?.displayName ||
-                      (isUniversityAdmin ? 'University Administrator' : 'Department Administrator'),
+                      (isUniversityAdmin
+                        ? 'University Administrator'
+                        : departmentSession?.portalType === 'society'
+                          ? 'Society President'
+                          : 'Department Administrator'),
                     email: activeWorkspaceUserDisplay?.email || null,
                     roleLabel: isUniversityAdmin
                       ? 'University Super Admin'
-                      : 'Department Portal Admin',
+                      : departmentSession?.portalType === 'society'
+                        ? 'Society Portal Admin'
+                        : 'Department Portal Admin',
                     signedInAt:
                       departmentSession?.signedInAt || adminSessionStartedAtRef.current,
                     portalTier: isUniversityAdmin ? 'university' : 'department',

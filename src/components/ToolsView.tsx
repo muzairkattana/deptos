@@ -123,12 +123,18 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onDeleteNote,
   onToast,
 }) => {
+  const isSocietyPortal = settings.portalType === 'society';
+
   // === 1. Contacts & Broadcast State ===
   const [contactSearch, setContactSearch] = useState('');
   const [contactCategory, setContactCategory] = useState<'All' | ContactCategory>('All');
   const [contactExportFormId, setContactExportFormId] = useState<string>('ALL');
   const [exportingContactsKind, setExportingContactsKind] = useState<'pdf' | 'csv' | 'xlsx' | null>(null);
   const [contactFormOpen, setContactFormOpen] = useState(false);
+
+  useEffect(() => {
+    setContactCategory('All');
+  }, [isSocietyPortal]);
 
   const exportableParticipantContacts = useMemo<ParticipantContactExportRow[]>(() => {
     const formMap = new Map(forms.map((f) => [f.id, f]));
@@ -418,7 +424,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     setNoteContent('');
     setNoteCheckDraft('');
     setNoteDueDate('');
-    onToast('Saved departmental note live.', 'success');
+    onToast(isSocietyPortal ? 'Saved society note live.' : 'Saved departmental note live.', 'success');
   };
 
   return (
@@ -428,15 +434,17 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         <div className="flex flex-col gap-3.5 sm:gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-              Departmental Tools Hub
+              {isSocietyPortal ? 'Society Tools Hub' : 'Departmental Tools Hub'}
             </h1>
             <p className="text-xs text-slate-600 mt-1">
-              Hands-free event autopilot, live QR verification scanner, camera page-to-table scanner, faculty &amp; CR directory, and cloud-synced admin notes
+              {isSocietyPortal
+                ? 'Hands-free event autopilot, live QR verification scanner, camera page-to-table scanner, society cabinet & member directory, and cloud-synced admin notes'
+                : 'Hands-free event autopilot, live QR verification scanner, camera page-to-table scanner, faculty & CR directory, and cloud-synced admin notes'}
             </p>
           </div>
           <div
             role="tablist"
-            aria-label="Departmental tools"
+            aria-label={isSocietyPortal ? 'Society tools' : 'Departmental tools'}
             className="grid grid-cols-2 sm:inline-flex flex-wrap items-center gap-1.5 sm:gap-1 p-1.5 sm:p-1 rounded-xl bg-white border border-sky-200/85 shadow-2xs w-full sm:w-auto sm:self-start"
           >
             {[
@@ -516,19 +524,29 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <section className="lg:col-span-8 rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Faculty, CR &amp; Participant Directory</h2>
+                <h2
+                  data-testid={isSocietyPortal ? 'society-directory-heading' : 'dept-directory-heading'}
+                  className="text-base font-bold text-slate-900"
+                >
+                  {isSocietyPortal
+                    ? 'Society Cabinet & Member Directory'
+                    : 'Faculty, CR & Participant Directory'}
+                </h2>
                 <p className="text-xs text-slate-500">
-                  Participant phone numbers from form entries are automatically saved here — tap any number for WhatsApp chat or email to message directly
+                  {isSocietyPortal
+                    ? 'Manage executive cabinet, faculty advisors, active members, volunteers & auto-saved event participants — tap any number for WhatsApp or email'
+                    : 'Participant phone numbers from form entries are automatically saved here — tap any number for WhatsApp chat or email to message directly'}
                 </p>
               </div>
               <button
                 type="button"
+                data-testid="add-directory-contact-btn"
                 onClick={() => {
                   setEditingContact(null);
                   setContactDraft({
                     name: '',
                     role: '',
-                    category: 'Class Rep (CR)',
+                    category: isSocietyPortal ? 'Executive Cabinet' : 'Class Rep (CR)',
                     semester: '',
                     section: '',
                     whatsapp: '',
@@ -540,7 +558,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-xl bg-[var(--dept-accent)] hover:opacity-95 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs active:scale-[0.99] transition-all"
               >
                 <Plus className="w-4 h-4" />
-                Add Contact
+                {isSocietyPortal ? 'Add Member' : 'Add Contact'}
               </button>
             </div>
 
@@ -618,28 +636,35 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                   type="text"
                   value={contactSearch}
                   onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Search faculty, CRs, committees…"
-                  aria-label="Search department contacts"
+                  placeholder={
+                    isSocietyPortal
+                      ? 'Search president, cabinet, advisors, members, volunteers…'
+                      : 'Search faculty, CRs, committees…'
+                  }
+                  aria-label={
+                    isSocietyPortal ? 'Search society cabinet and members' : 'Search department contacts'
+                  }
                   className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-slate-200 text-xs text-slate-900"
                 />
               </div>
               <div className="flex items-center gap-1 overflow-x-auto p-1 rounded-xl bg-slate-100">
-                {(['All', 'Faculty', 'Class Rep (CR)', 'Student Committee', 'Admin Staff'] as const).map(
-                  (cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setContactCategory(cat)}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
-                        contactCategory === cat
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  )
-                )}
+                {(isSocietyPortal
+                  ? (['All', 'Executive Cabinet', 'Faculty Advisor', 'Member', 'Volunteer'] as const)
+                  : (['All', 'Faculty', 'Class Rep (CR)', 'Student Committee', 'Admin Staff'] as const)
+                ).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setContactCategory(cat)}
+                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                      contactCategory === cat
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1155,7 +1180,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <h3 id="contact-modal-title" className="text-base font-bold text-slate-900">
-                {editingContact ? 'Edit Contact' : 'Add Department Contact'}
+                {editingContact
+                  ? isSocietyPortal
+                    ? 'Edit Society Member'
+                    : 'Edit Contact'
+                  : isSocietyPortal
+                    ? 'Add Society Member / Cabinet'
+                    : 'Add Department Contact'}
               </h3>
               <button
                 type="button"
@@ -1167,10 +1198,52 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </button>
             </div>
 
+            {isSocietyPortal && (
+              <div>
+                <p className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                  Quick Society Role Presets
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { label: 'President', category: 'Executive Cabinet' },
+                      { label: 'Vice President', category: 'Executive Cabinet' },
+                      { label: 'General Secretary', category: 'Executive Cabinet' },
+                      { label: 'Treasurer', category: 'Executive Cabinet' },
+                      { label: 'Event Lead', category: 'Executive Cabinet' },
+                      { label: 'Faculty Advisor', category: 'Faculty Advisor' },
+                      { label: 'Active Member', category: 'Member' },
+                      { label: 'Volunteer', category: 'Volunteer' },
+                    ] as Array<{ label: string; category: ContactCategory }>
+                  ).map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        setContactDraft((d) => ({
+                          ...d,
+                          role: preset.label,
+                          category: preset.category,
+                        }))
+                      }
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                        contactDraft.role === preset.label
+                          ? 'border-[var(--brand-primary)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)]'
+                          : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-3">
               <input
                 type="text"
                 required
+                data-testid="contact-modal-name-input"
                 value={contactDraft.name}
                 onChange={(e) => setContactDraft((d) => ({ ...d, name: e.target.value }))}
                 placeholder="Full Name"
@@ -1179,26 +1252,50 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               <input
                 type="text"
                 required
+                data-testid="contact-modal-role-input"
                 value={contactDraft.role}
                 onChange={(e) => setContactDraft((d) => ({ ...d, role: e.target.value }))}
-                placeholder="Role (e.g., Class Rep BSCS 6A)"
+                placeholder={
+                  isSocietyPortal
+                    ? 'Role (e.g., President, General Secretary, Volunteer)'
+                    : 'Role (e.g., Class Rep BSCS 6A)'
+                }
                 className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 text-sm"
               />
               <select
+                aria-label={isSocietyPortal ? 'Society Member Category' : 'Contact Category'}
+                data-testid="contact-modal-category-select"
                 value={contactDraft.category}
                 onChange={(e) =>
                   setContactDraft((d) => ({ ...d, category: e.target.value as ContactCategory }))
                 }
                 className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-sm"
               >
-                <option value="Faculty">Faculty</option>
-                <option value="Class Rep (CR)">Class Rep (CR)</option>
-                <option value="Student Committee">Student Committee</option>
-                <option value="Admin Staff">Admin Staff</option>
+                {isSocietyPortal ? (
+                  <>
+                    <option value="Executive Cabinet">Executive Cabinet</option>
+                    <option value="Faculty Advisor">Faculty Advisor</option>
+                    <option value="Member">Member</option>
+                    <option value="Volunteer">Volunteer</option>
+                    {['Faculty', 'Class Rep (CR)', 'Student Committee', 'Admin Staff'].includes(
+                      contactDraft.category
+                    ) && (
+                      <option value={contactDraft.category}>{contactDraft.category}</option>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <option value="Faculty">Faculty</option>
+                    <option value="Class Rep (CR)">Class Rep (CR)</option>
+                    <option value="Student Committee">Student Committee</option>
+                    <option value="Admin Staff">Admin Staff</option>
+                  </>
+                )}
               </select>
               <div className="grid grid-cols-2 gap-2.5">
                 <input
                   type="text"
+                  data-testid="contact-modal-whatsapp-input"
                   value={contactDraft.whatsapp}
                   onChange={(e) => setContactDraft((d) => ({ ...d, whatsapp: e.target.value }))}
                   placeholder="WhatsApp (+92...)"
@@ -1206,6 +1303,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                 />
                 <input
                   type="email"
+                  data-testid="contact-modal-email-input"
                   value={contactDraft.email}
                   onChange={(e) => setContactDraft((d) => ({ ...d, email: e.target.value }))}
                   placeholder="Email address"
@@ -1224,9 +1322,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               </button>
               <button
                 type="submit"
+                data-testid="contact-modal-save-btn"
                 className="min-h-[44px] sm:min-h-[42px] px-5 rounded-xl bg-[var(--dept-accent)] hover:opacity-95 text-white text-xs font-semibold shadow-xs"
               >
-                Save Contact
+                {isSocietyPortal ? 'Save Member' : 'Save Contact'}
               </button>
             </div>
           </form>

@@ -386,6 +386,40 @@ export function computeUniversityShortName(
   return acronym || clean.slice(0, 12);
 }
 
+function renderCircularIconDataUrl(
+  img: HTMLImageElement,
+  size: number,
+  padRatio: number = 0
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Transparent background clipped to a crisp circle — never draws a white square box
+  ctx.clearRect(0, 0, size, size);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+
+  const pad = Math.round(size * padRatio);
+  const maxDim = size - pad * 2;
+  const nw = img.naturalWidth || maxDim;
+  const nh = img.naturalHeight || maxDim;
+  const scale = Math.min(maxDim / nw, maxDim / nh);
+  const drawW = nw * scale;
+  const drawH = nh * scale;
+  const dx = (size - drawW) / 2;
+  const dy = (size - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
+}
+
 function renderSquareIconDataUrl(
   img: HTMLImageElement,
   size: number,
@@ -397,7 +431,7 @@ function renderSquareIconDataUrl(
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
-  // Solid crisp white tile background so circular emblems & transparent PNGs look crisp on Android & iOS
+  // Solid white bleed strictly for maskable / iOS home-screen icons where OS masks the shape
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, size, size);
 
@@ -416,9 +450,9 @@ function renderSquareIconDataUrl(
 }
 
 /**
- * Regenerates crisp square PNG app icons (192x192 any, 512x512 any, 512x512 maskable safe-zone,
- * 180x180 apple-touch-icon) from the uploaded University Logo and dynamically updates:
- * - <link id="dynamic-favicon">
+ * Regenerates crisp circular transparent website favicons and PWA app icons from the
+ * University Logo and dynamically updates:
+ * - <link id="dynamic-favicon"> & <link id="dynamic-shortcut-icon"> (rounded transparent circle)
  * - <link id="dynamic-apple-icon">
  * - <meta id="dynamic-apple-title" name="apple-mobile-web-app-title">
  * - <meta name="theme-color">
@@ -452,26 +486,24 @@ export function updateDynamicAppIconAndManifest(
       appleTitleMeta.content = appShortName;
     }
 
-    if (!universityLogoSrc) {
-      resolve(null);
-      return;
-    }
+    const effectiveLogoSrc = universityLogoSrc || '/assets/aistudio/small_logo_3a03b7a5.png';
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
-        const icon192 = renderSquareIconDataUrl(img, 192, 0.06);
-        const icon512 = renderSquareIconDataUrl(img, 512, 0.06);
+        const circularFavicon64 = renderCircularIconDataUrl(img, 64, 0);
+        const circularIcon192 = renderCircularIconDataUrl(img, 192, 0);
+        const circularIcon512 = renderCircularIconDataUrl(img, 512, 0);
         const iconMaskable512 = renderSquareIconDataUrl(img, 512, 0.16);
-        const apple180 = renderSquareIconDataUrl(img, 180, 0.08);
+        const apple180 = renderCircularIconDataUrl(img, 180, 0.02);
 
-        if (!icon512) {
+        if (!circularIcon512) {
           resolve(null);
           return;
         }
 
-        // Update Favicon
+        // Update Favicon (rounded transparent circle, never square white box)
         let favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
         if (!favicon) {
           favicon = document.createElement('link');
@@ -479,18 +511,24 @@ export function updateDynamicAppIconAndManifest(
           document.head.appendChild(favicon);
         }
         favicon.type = 'image/png';
-        favicon.href = icon192 || icon512;
+        favicon.href = circularFavicon64 || circularIcon192;
 
-        // Update Apple Touch Icon (180x180 PNG required by iOS Safari)
+        const shortcutIcon = document.querySelector<HTMLLinkElement>('link[rel="shortcut icon"]');
+        if (shortcutIcon) {
+          shortcutIcon.type = 'image/png';
+          shortcutIcon.href = circularFavicon64 || circularIcon192;
+        }
+
+        // Update Apple Touch Icon
         let appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
         if (!appleIcon) {
           appleIcon = document.createElement('link');
           appleIcon.rel = 'apple-touch-icon';
           document.head.appendChild(appleIcon);
         }
-        appleIcon.href = apple180 || icon192;
+        appleIcon.href = apple180 || circularIcon192;
 
-        // Update Dynamic Blob PWA Manifest with University Short Name & University Logo Icons
+        // Update Dynamic Blob PWA Manifest with University Short Name & Circular University Logo Icons
         const manifest = {
           id: '/',
           name: fullAppName,
@@ -504,13 +542,13 @@ export function updateDynamicAppIconAndManifest(
           theme_color: themeColor || '#1B3B8C',
           icons: [
             {
-              src: icon192,
+              src: circularIcon192,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: icon512,
+              src: circularIcon512,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
@@ -538,13 +576,13 @@ export function updateDynamicAppIconAndManifest(
         }
         manifestLink.href = activeManifestBlobUrl;
 
-        resolve(icon512);
+        resolve(circularIcon512);
       } catch {
         resolve(null);
       }
     };
     img.onerror = () => resolve(null);
-    img.src = universityLogoSrc;
+    img.src = effectiveLogoSrc;
   });
 }
 

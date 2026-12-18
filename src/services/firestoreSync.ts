@@ -22,6 +22,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, isFirestoreConfigured, OperationType } from '../firebase';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 import type {
   ContactCategory,
   DeptContact,
@@ -144,6 +145,12 @@ import { DEFAULT_SETTINGS } from '../data/seedData';
 export const STUDENT_INDEX_DOC_PREFIX = 'stuidx_';
 export const DELETED_FORM_DOC_PREFIX = 'delform_';
 export const DELETED_FORM_CATEGORY = '__deleted_form__';
+
+function randomIdSuffix(byteLen = 4): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 export interface CloudChatThreadDoc {
   id: string;
@@ -1063,7 +1070,7 @@ export async function submitPublicFormToFirestore(params: {
   }
   const safeFormId = sanitizeFirestoreId(params.form.id, 'form');
   const recordId = sanitizeFirestoreId(
-    `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    `rec-${Date.now()}-${randomIdSuffix(4)}`,
     `rec-${Date.now()}`
   );
   const submittedAt = new Date().toISOString();
@@ -1548,6 +1555,10 @@ export function subscribeToLiveSubmissions(
         }
 
         if (docSnap.id.startsWith('stfact-') || channel === 'action') {
+          // Reject untrusted anonymous action documents lacking a verified ownerId
+          if (typeof d.ownerId !== 'string' || !d.ownerId.trim()) {
+            continue;
+          }
           const paymentRaw =
             d.payment && typeof d.payment === 'object'
               ? (d.payment as Record<string, unknown>)
@@ -3252,7 +3263,7 @@ export async function writeStaffAuditEventToFirestore(
   if (!isFirestoreConfigured || !db || !accessId || isFirestoreQuotaPaused()) return;
   const safeAccessId = sanitizeFirestoreId(accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
   const safeSuffix = sanitizeFirestoreId(
-    entry.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    entry.id || `${Date.now()}-${randomIdSuffix(4)}`,
     `${Date.now()}`
   );
   const recordId = safeSuffix.startsWith('stfevt-')
@@ -3334,7 +3345,7 @@ export async function writeStaffActionToFirestore(params: {
   if (!isFirestoreConfigured || !db || !params.accessId) return;
   const safeAccessId = sanitizeFirestoreId(params.accessId, `${STAFF_ACCESS_DOC_PREFIX}unknown`);
   const docId = sanitizeFirestoreId(
-    `stfact-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    `stfact-${Date.now()}-${randomIdSuffix(4)}`,
     `stfact-${Date.now()}`
   );
   const nowIso = new Date().toISOString();
@@ -4111,10 +4122,7 @@ export async function mirrorStudentEntriesToServer(
   try {
     await fetch('/api/student-portal/sync-index', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'DeptOS-Admin',
-      },
+      headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
       body: JSON.stringify({ entries: entries.slice(0, 1000) }),
     });
   } catch {

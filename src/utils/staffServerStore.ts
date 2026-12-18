@@ -131,16 +131,30 @@ function buildDeviceTelemetryInput(
   };
 }
 
-function computeSaltedPasscodeHashNode(passcode: string, salt: string): string {
+function verifySaltedPasscodeHashNode(
+  passcode: string,
+  salt: string,
+  expectedHash: string
+): boolean {
   const clean = passcode.trim();
-  const round1 = crypto
-    .createHash('sha256')
-    .update(`deptos-staff-v1:${salt}:${clean}`, 'utf8')
-    .digest('hex');
-  return crypto
-    .createHash('sha256')
-    .update(`${salt}:${round1}`, 'utf8')
-    .digest('hex');
+  if (!clean || !salt || !expectedHash) return false;
+  let candidate = '';
+  if (expectedHash.startsWith('pbkdf2_v2:')) {
+    const derived = crypto
+      .pbkdf2Sync(clean, `deptos-staff-v2:${salt}`, 120_000, 32, 'sha256')
+      .toString('hex');
+    candidate = `pbkdf2_v2:${derived}`;
+  } else {
+    const round1 = crypto
+      .createHash('sha256')
+      .update(`deptos-staff-v1:${salt}:${clean}`, 'utf8')
+      .digest('hex');
+    candidate = crypto
+      .createHash('sha256')
+      .update(`${salt}:${round1}`, 'utf8')
+      .digest('hex');
+  }
+  return timingSafeHexMatch(candidate, expectedHash);
 }
 
 function timingSafeHexMatch(a: string, b: string): boolean {
@@ -604,8 +618,7 @@ export class StaffServerStore {
       };
     }
 
-    const candidateHash = computeSaltedPasscodeHashNode(passcode, matched.passcodeSalt);
-    if (!timingSafeHexMatch(candidateHash, matched.passcodeHash)) {
+    if (!verifySaltedPasscodeHashNode(passcode, matched.passcodeSalt, matched.passcodeHash)) {
       return { ok: false, status: 401, error: 'Invalid staff username or passcode.' };
     }
 

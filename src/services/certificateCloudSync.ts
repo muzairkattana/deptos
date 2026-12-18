@@ -7,6 +7,7 @@ import {
   markCertificateRemovedForForm,
 } from '../utils/certificatePersistence';
 import { publishPublicFormToFirestore } from './firestoreSync';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 export interface OnlineCertificateSaveResult {
   ok: boolean;
@@ -17,19 +18,10 @@ export interface OnlineCertificateSaveResult {
 }
 
 function buildAuthHeaders(bearerToken?: string): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (
-    bearerToken &&
-    !bearerToken.startsWith('local-') &&
-    !bearerToken.startsWith('cloud-')
-  ) {
-    headers.Authorization = `Bearer ${bearerToken}`;
-  } else {
-    headers['X-Requested-With'] = 'DeptOS-Admin';
-  }
-  return headers;
+  return buildPortalAuthHeaders(
+    { 'Content-Type': 'application/json' },
+    { explicitToken: bearerToken, excludeStaff: true }
+  );
 }
 
 /**
@@ -84,7 +76,7 @@ export async function saveFormCertificateOnline(params: {
     try {
       await fetch(`/api/public-forms/${encodeURIComponent(formId)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders(params.bearerToken),
         body: JSON.stringify({
           workspaceId,
           form: { ...params.form, certificateConfig: boundConfig },
@@ -156,7 +148,7 @@ export async function removeFormCertificateOnline(params: {
     try {
       await fetch(`/api/public-forms/${encodeURIComponent(formId)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildAuthHeaders(params.bearerToken),
         body: JSON.stringify({
           workspaceId,
           form: { ...params.form, certificateConfig: removedConfig },
@@ -198,7 +190,10 @@ export async function fetchFormCertificateOnline(
   if (!ws || !fid) return null;
   try {
     const res = await fetch(
-      `/api/certificates/${encodeURIComponent(ws)}/${encodeURIComponent(fid)}`
+      `/api/certificates/${encodeURIComponent(ws)}/${encodeURIComponent(fid)}`,
+      {
+        headers: buildPortalAuthHeaders(),
+      }
     );
     if (!res.ok) return null;
     const data = (await res.json()) as {

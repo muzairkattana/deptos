@@ -28,6 +28,7 @@ import {
   buildOfflineFallbackReply,
   evaluateLocalCopilotCommand,
 } from '../utils/copilotActions';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 interface CopilotDrawerProps {
   open: boolean;
@@ -171,7 +172,7 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
 
       const res = await fetch('/api/gemini/copilot', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: nextHistory.slice(-12).map((m) => ({ role: m.role, text: m.text })),
           contextSummary: buildContextSummary(),

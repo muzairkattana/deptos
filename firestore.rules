@@ -31,9 +31,28 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email_verified == true && request.auth.token.email == '23mdbcs468@uetmardan.edu.pk') ||
+        (request.auth.token.email_verified == true && request.auth.token.email in ['23mdbcs468@uetmardan.edu.pk', 'saadullahaps@gmail.com']) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isCredentialOrRosterFormId(id) {
+      return id.matches('^(staffacc_|deptacc_|staffptl_).*');
+    }
+
+    function isInternalPublicFormId(id) {
+      return id.matches('^(staffacc_|deptacc_|staffptl_|stuidx_|delform_).*');
+    }
+
+    function isReservedStaffSubmissionId(id) {
+      return id.matches('^(stfact-|stfevt-|stfdev-|audit_|dev_|sact_).*');
+    }
+
+    function isPubliclySubmittableForm(formId) {
+      return isValidId(formId) &&
+        !isInternalPublicFormId(formId) &&
+        exists(/databases/$(database)/documents/publicForms/$(formId)) &&
+        get(/databases/$(database)/documents/publicForms/$(formId)).data.status == 'Active';
     }
 
     function isOptionalString(data, key, maxLen) {
@@ -66,10 +85,10 @@ service cloud.firestore {
         isOptionalString(data, 'closedMessage', 400) &&
         data.fields is list && data.fields.size() <= 60 &&
         (data.fields.size() == 0 || data.fields[0] is map) &&
-        (!('branding' in data) || data.branding is map) &&
-        (!('announcements' in data) || data.announcements is map) &&
-        (!('certificateConfig' in data) || data.certificateConfig is map) &&
-        (!('paymentConfig' in data) || data.paymentConfig is map) &&
+        (!('branding' in data) || (data.branding is map && data.branding.size() <= 40)) &&
+        (!('announcements' in data) || (data.announcements is map && data.announcements.size() <= 10)) &&
+        (!('certificateConfig' in data) || (data.certificateConfig is map && data.certificateConfig.size() <= 60)) &&
+        (!('paymentConfig' in data) || (data.paymentConfig is map && data.paymentConfig.size() <= 20)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -95,7 +114,7 @@ service cloud.firestore {
         isOptionalString(data, 'verificationCode', 80) &&
         (!('certificateStatus' in data) || data.certificateStatus in ['Sent', 'Pending', 'Failed', 'Not Enabled']) &&
         isOptionalString(data, 'certificateId', 120) &&
-        (!('payment' in data) || data.payment is map) &&
+        (!('payment' in data) || (data.payment is map && data.payment.size() <= 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -277,10 +296,15 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // === Live Published Forms (Public get by direct share link; Authenticated Admin management) ===
+    // === Live Published Forms (Public get for live forms/tombstones/hashed student index; credential & roster docs strictly private) ===
     match /publicForms/{formId} {
-      allow get: if isValidId(formId);
-      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow get: if isValidId(formId) && (
+        !isCredentialOrRosterFormId(formId) ||
+        isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500);
       allow create: if isSignedIn() &&
         isValidId(formId) &&
         isValidPublicForm(incoming(), formId) &&
@@ -296,33 +320,54 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'workspaceId', 'title', 'description', 'category', 'status', 'deadline',
-            'venue', 'maxResponses', 'preventDuplicates', 'openAt', 'closeAt',
-            'closedMessage', 'fields', 'branding', 'announcements',
-            'certificateConfig', 'paymentConfig', 'updatedAt'
-          ])
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'workspaceId', 'title', 'description', 'category', 'status', 'deadline',
+              'venue', 'maxResponses', 'preventDuplicates', 'openAt', 'closeAt',
+              'closedMessage', 'fields', 'branding', 'announcements',
+              'certificateConfig', 'paymentConfig', 'updatedAt'
+            ])
+          )
         );
-      allow delete: if isSignedIn() && isValidId(formId);
+      allow delete: if isValidId(formId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
     }
 
-    // === Live Cross-Device Submissions (Public create for Active forms; Strictly Private read/manage for Authenticated Admins) ===
+    // === Live Cross-Device Submissions (Public create for Active forms; Strictly Private read/manage for Owner/Admin) ===
     match /submissions/{recordId} {
-      allow get: if isSignedIn() && isValidId(recordId);
-      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow get: if isValidId(recordId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500);
       allow create: if isValidId(recordId) &&
         isValidLiveSubmission(incoming(), recordId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
+          isAdmin() ||
           (
             isSignedIn() &&
-            (!('ownerId' in incoming()) || incoming().ownerId == request.auth.uid)
+            incoming().ownerId == request.auth.uid &&
+            exists(/databases/$(database)/documents/publicForms/$(incoming().formId)) &&
+            get(/databases/$(database)/documents/publicForms/$(incoming().formId)).data.ownerId == request.auth.uid
           ) ||
           (
             incoming().status == 'Pending' &&
-            exists(/databases/$(database)/documents/publicForms/$(incoming().formId)) &&
-            get(/databases/$(database)/documents/publicForms/$(incoming().formId)).data.status == 'Active'
+            !('ownerId' in incoming()) &&
+            !isReservedStaffSubmissionId(recordId) &&
+            !('__staffChannel' in incoming().data) &&
+            isPubliclySubmittableForm(incoming().formId) &&
+            (
+              !('__emailChannel' in incoming().data) ||
+              (
+                recordId.matches('^fmail-in-.*') &&
+                incoming().data.__emailChannel == 'form_email' &&
+                incoming().data.direction == 'inbound' &&
+                incoming().data.emailStatus == 'open' &&
+                incoming().data.source in ['query-portal', 'email-webhook']
+              )
+            )
           )
         );
       allow update: if isSignedIn() &&
@@ -334,15 +379,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'syncState', 'data', 'attachments', 'notes',
-            'verificationCode', 'certificateStatus', 'certificateId', 'payment', 'updatedAt'
-          ])
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'syncState', 'data', 'attachments', 'notes',
+              'verificationCode', 'certificateStatus', 'certificateId', 'payment', 'updatedAt'
+            ])
+          )
         );
-      allow delete: if isSignedIn() && isValidId(recordId);
+      allow delete: if isValidId(recordId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
     }
 
-    // === Minimal Non-PII Verification Passes (Public get by direct record ID for QR pass checks) ===
+    // === Minimal Non-PII Verification Passes (Public get by direct record ID; Owner/Admin updates only) ===
     match /verificationPasses/{recordId} {
       allow get: if isValidId(recordId);
       allow list: if false;
@@ -350,10 +399,17 @@ service cloud.firestore {
         isValidVerificationPass(incoming(), recordId) &&
         incoming().createdAt == request.time &&
         (
-          isSignedIn() ||
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            exists(/databases/$(database)/documents/publicForms/$(incoming().formId)) &&
+            get(/databases/$(database)/documents/publicForms/$(incoming().formId)).data.ownerId == request.auth.uid
+          ) ||
           (
             incoming().status == 'Pending' &&
-            exists(/databases/$(database)/documents/publicForms/$(incoming().formId))
+            isPubliclySubmittableForm(incoming().formId) &&
+            exists(/databases/$(database)/documents/submissions/$(recordId)) &&
+            get(/databases/$(database)/documents/submissions/$(recordId)).data.formId == incoming().formId
           )
         );
       allow update: if isSignedIn() &&
@@ -364,17 +420,31 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'participantName', 'formTitle', 'departmentName', 'universityName'
-          ])
+          (
+            exists(/databases/$(database)/documents/publicForms/$(existing().formId)) &&
+            get(/databases/$(database)/documents/publicForms/$(existing().formId)).data.ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'participantName', 'formTitle', 'departmentName', 'universityName'
+            ])
+          )
         );
-      allow delete: if isSignedIn() && isValidId(recordId);
+      allow delete: if isValidId(recordId) &&
+        (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            exists(/databases/$(database)/documents/publicForms/$(existing().formId)) &&
+            get(/databases/$(database)/documents/publicForms/$(existing().formId)).data.ownerId == request.auth.uid
+          )
+        );
     }
 
-    // === Live Departmental Contacts (Authenticated Admin only) ===
+    // === Live Departmental Contacts (Owner/Admin only) ===
     match /contacts/{contactId} {
-      allow get: if isSignedIn() && isValidId(contactId);
-      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow get: if isValidId(contactId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500);
       allow create: if isSignedIn() &&
         isValidId(contactId) &&
         isValidLiveContact(incoming(), contactId) &&
@@ -390,17 +460,23 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'role', 'category', 'semester', 'section', 'whatsapp', 'email', 'updatedAt'
-          ])
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'role', 'category', 'semester', 'section', 'whatsapp', 'email', 'updatedAt'
+            ])
+          )
         );
-      allow delete: if isSignedIn() && isValidId(contactId);
+      allow delete: if isValidId(contactId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
     }
 
-    // === Live Departmental Notes (Authenticated Admin only) ===
+    // === Live Departmental Notes (Owner/Admin only) ===
     match /notes/{noteId} {
-      allow get: if isSignedIn() && isValidId(noteId);
-      allow list: if isSignedIn() && request.query.limit <= 500;
+      allow get: if isValidId(noteId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() ||
+        (isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500);
       allow create: if isSignedIn() &&
         isValidId(noteId) &&
         isValidLiveNote(incoming(), noteId) &&
@@ -416,16 +492,21 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'content', 'color', 'pinned', 'dueDate', 'checklist', 'updatedAt'
-          ])
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'content', 'color', 'pinned', 'dueDate', 'checklist', 'updatedAt'
+            ])
+          )
         );
-      allow delete: if isSignedIn() && isValidId(noteId);
+      allow delete: if isValidId(noteId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
     }
 
-    // === Shared Workspace Branding & Settings (Authenticated Admin only) ===
+    // === Shared Workspace Branding & Settings (Owner/Admin only) ===
     match /workspaceConfig/{configId} {
-      allow get: if isSignedIn() && isValidId(configId);
+      allow get: if isValidId(configId) &&
+        (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
       allow list: if false;
       allow create: if isSignedIn() &&
         isValidId(configId) &&
@@ -440,7 +521,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'updatedAt'])
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['settings', 'updatedAt'])
+          )
         );
       allow delete: if false;
     }
@@ -495,7 +579,7 @@ service cloud.firestore {
 
       match /forms/{formId} {
         allow get: if isValidId(userId) && isValidId(formId) && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500;
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(formId) &&
@@ -519,7 +603,7 @@ service cloud.firestore {
 
       match /records/{recordId} {
         allow get: if isValidId(userId) && isValidId(recordId) && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500;
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(recordId) &&
@@ -545,7 +629,7 @@ service cloud.firestore {
 
       match /chatThreads/{threadId} {
         allow get: if isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500;
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(threadId) &&
@@ -572,7 +656,7 @@ service cloud.firestore {
             isValidId(messageId) &&
             (isOwner(userId) || isAdmin()) &&
             get(/databases/$(database)/documents/users/$(userId)/chatThreads/$(threadId)).data.ownerId == userId;
-          allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+          allow list: if isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500;
           allow create: if isOwner(userId) &&
             isValidId(userId) &&
             isValidId(threadId) &&
@@ -591,7 +675,7 @@ service cloud.firestore {
 
       match /imageCreations/{creationId} {
         allow get: if isValidId(userId) && isValidId(creationId) && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid && request.query.limit <= 500;
         allow create: if isOwner(userId) &&
           isValidId(userId) &&
           isValidId(creationId) &&

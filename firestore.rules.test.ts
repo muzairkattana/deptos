@@ -70,7 +70,14 @@ test('Dirty Dozen #1–#12: Rules file enforces Eight Pillars structural invaria
   assert.match(rulesText, /match \/private\/\{docId\}/);
   assert.match(rulesText, /get\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\/chatThreads\/\$\(threadId\)\)/);
   assert.match(rulesText, /exists\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\/forms\/\$\(incoming\(\)\.formId\)\)/);
-  assert.match(rulesText, /allow list: if isSignedIn\(\) && existing\(\)\.ownerId == request\.auth\.uid;/);
+  assert.match(rulesText, /allow list: if isSignedIn\(\) && existing\(\)\.ownerId == request\.auth\.uid && request\.query\.limit <= 500;/);
+  assert.match(rulesText, /function isCredentialOrRosterFormId\(id\)/);
+  assert.match(rulesText, /!isCredentialOrRosterFormId\(formId\)/);
+  assert.match(rulesText, /!isReservedStaffSubmissionId\(recordId\)/);
+  assert.match(rulesText, /!isInternalPublicFormId\(formId\)/);
+  assert.match(rulesText, /exists\(\/databases\/\$\(database\)\/documents\/submissions\/\$\(recordId\)\)/);
+  assert.match(rulesText, /saadullahaps@gmail\.com/);
+  assert.match(rulesText, /23mdbcs468@uetmardan\.edu\.pk/);
   assert.doesNotMatch(rulesText, /allow read: if isSignedIn\(\);/);
   assert.doesNotMatch(rulesText, /allow list: if isSignedIn\(\);/);
 

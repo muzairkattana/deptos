@@ -14,6 +14,7 @@ import {
   normalizeCertificateConfig,
 } from '../utils/certificateEngine';
 import { buildEntryVerificationPng } from './exports';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 export interface BrevoSenderInfo {
   id: number;
@@ -140,6 +141,7 @@ export async function testBrevoConnection(): Promise<MailConnectionTestResponse>
   try {
     const res = await fetch('/api/brevo/test-connection', {
       method: 'GET',
+      headers: buildPortalAuthHeaders(undefined, { excludeStaff: true }),
       cache: 'no-store',
     });
     const data = (await res.json().catch(() => ({}))) as Partial<MailConnectionTestResponse> & {
@@ -230,7 +232,9 @@ export async function fetchBrevoStatus(forceRefresh = false): Promise<BrevoStatu
     return cachedStatus.data;
   }
   try {
-    const res = await fetch(forceRefresh ? '/api/brevo/status?refresh=1' : '/api/brevo/status');
+    const res = await fetch(forceRefresh ? '/api/brevo/status?refresh=1' : '/api/brevo/status', {
+      headers: buildPortalAuthHeaders(undefined, { excludeStaff: true }),
+    });
     const data = (await res.json()) as BrevoStatusResponse;
     const normalized: BrevoStatusResponse = {
       configured: Boolean(data?.configured),
@@ -295,7 +299,7 @@ export async function registerBrevoSender(params: {
   try {
     const res = await fetch('/api/brevo/register-sender', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
       body: JSON.stringify({
         email: params.email.trim().toLowerCase(),
         name: params.name?.trim() || '',
@@ -340,7 +344,9 @@ export async function fetchBrevoDeliveryEvents(params?: {
   if (params?.event?.trim()) qs.set('event', params.event.trim());
 
   try {
-    const res = await fetch(`/api/brevo/delivery-events?${qs.toString()}`);
+    const res = await fetch(`/api/brevo/delivery-events?${qs.toString()}`, {
+      headers: buildPortalAuthHeaders(undefined, { excludeStaff: true }),
+    });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       supported?: boolean;
@@ -412,7 +418,7 @@ export async function sendBrevoSingleEmail(params: {
     try {
       const res = await fetch('/api/brevo/send-single', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
         body: JSON.stringify(bodyParams),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -506,7 +512,7 @@ export async function sendBrevoBatchEmails(params: {
     try {
       const res = await fetch('/api/brevo/send-batch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
         body: JSON.stringify(bodyParams),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -605,7 +611,7 @@ export async function createBrevoCampaign(params: {
   try {
     const res = await fetch('/api/brevo/campaign', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
       body: JSON.stringify(params),
     });
     const data = (await res.json().catch(() => ({}))) as {

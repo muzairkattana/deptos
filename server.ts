@@ -1,8 +1,10 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import {
   GoogleGenAI,
@@ -264,11 +266,84 @@ async function startServer() {
   }
 
   // Baseline security response headers (iframe-compatible: never set X-Frame-Options)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
+    if (req.path.startsWith('/api/')) {
+      // Prevent shared campus proxies/browsers from caching private or auth API payloads
+      res.setHeader('Cache-Control', 'no-store');
+    }
     next();
+  });
+
+  // Security-safe HTTP response compression (Brotli/Gzip) for GET JSON/text payloads >= 1 KB.
+  // Skips auth/login endpoints, SSE/no-transform streams, and binary media to prevent side-channel leaks.
+  const SENSITIVE_NO_COMPRESS_PREFIXES = [
+    '/api/auth/',
+    '/api/staff/login',
+    '/api/university/department-login',
+  ];
+  const COMPRESSIBLE_CONTENT_TYPE_RE =
+    /^(?:application\/json|application\/javascript|text\/javascript|text\/css|text\/html|text\/plain|image\/svg\+xml)/i;
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const reqPath = req.path || '';
+    if (SENSITIVE_NO_COMPRESS_PREFIXES.some((prefix) => reqPath.startsWith(prefix))) {
+      return next();
+    }
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
+      ? 'br'
+      : /\bgzip\b/i.test(acceptEncoding)
+        ? 'gzip'
+        : null;
+    if (!encoding) return next();
+
+    const originalJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return originalJson(body);
+      }
+      const cacheControl = String(res.getHeader('Cache-Control') || '');
+      if (/no-transform/i.test(cacheControl)) {
+        return originalJson(body);
+      }
+      try {
+        const raw = Buffer.from(JSON.stringify(body), 'utf8');
+        if (raw.length < 1024) {
+          return originalJson(body);
+        }
+        res.setHeader('Vary', 'Accept-Encoding');
+        const sendCompressed = (err: Error | null, compressed: Buffer) => {
+          if (err || res.headersSent || compressed.length >= raw.length) {
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Content-Length', String(raw.length));
+              res.end(raw);
+            }
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', encoding);
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        };
+        if (encoding === 'br') {
+          zlib.brotliCompress(
+            raw,
+            { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } },
+            sendCompressed
+          );
+        } else {
+          zlib.gzip(raw, { level: 6 }, sendCompressed);
+        }
+        return res;
+      } catch {
+        return originalJson(body);
+      }
+    };
+    return next();
   });
 
   // Strict payload size limits: 512 KB default, 15 MB only on upload/sync/email routes
@@ -2623,16 +2698,27 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return candidates.find((candidate) => fs.existsSync(candidate)) || null;
   };
 
-  const serveStudentGuidePdf = (req: express.Request, res: express.Response) => {
+  let cachedStudentGuide: { path: string; mtimeMs: number; bytes: Buffer; etag: string } | null = null;
+
+  const serveStudentGuidePdf = async (req: express.Request, res: express.Response) => {
     const pdfPath = resolveStudentGuidePdfPath();
     if (!pdfPath) {
       return res.status(404).json({ error: 'Student Portal Guide PDF is not available.' });
     }
     try {
-      const pdfBytes = fs.readFileSync(pdfPath);
+      const stat = await fs.promises.stat(pdfPath);
+      if (!cachedStudentGuide || cachedStudentGuide.path !== pdfPath || cachedStudentGuide.mtimeMs !== stat.mtimeMs) {
+        const pdfBytes = await fs.promises.readFile(pdfPath);
+        const etag = `"${crypto.createHash('sha256').update(pdfBytes).digest('hex').slice(0, 24)}"`;
+        cachedStudentGuide = { path: pdfPath, mtimeMs: stat.mtimeMs, bytes: pdfBytes, etag };
+      }
+      const { bytes: pdfBytes, etag } = cachedStudentGuide;
       if (String(req.query.format || '').toLowerCase() === 'base64') {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('ETag', etag);
+        if (req.headers['if-none-match'] === etag) {
+          return res.status(304).end();
+        }
         return res.json({
           ok: true,
           filename: 'UETMEvents_Student_Portal_Guide.pdf',
@@ -2642,12 +2728,16 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
       const asAttachment = String(req.query.download || '') === '1';
       res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
       res.setHeader('Content-Length', String(pdfBytes.length));
       res.setHeader(
         'Content-Disposition',
         `${asAttachment ? 'attachment' : 'inline'}; filename="UETMEvents_Student_Portal_Guide.pdf"`
       );
-      res.setHeader('Cache-Control', 'no-store');
       return res.status(200).end(pdfBytes);
     } catch {
       return res.status(500).json({ error: 'Unable to read Student Portal Guide PDF.' });
@@ -2704,13 +2794,91 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    // Stream-compress immutable static text assets (JS/CSS/HTML/SVG/JSON) in production
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      if (!/\.(?:js|mjs|css|html|svg|json|txt)$/i.test(req.path) && req.path !== '/') {
+        return next();
+      }
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
+        ? 'br'
+        : /\bgzip\b/i.test(acceptEncoding)
+          ? 'gzip'
+          : null;
+      if (!encoding) return next();
+      const targetPath = path.resolve(distPath, `.${req.path === '/' ? '/index.html' : req.path}`);
+      if (!targetPath.startsWith(distPath + path.sep)) return next();
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) return next();
+      const ext = path.extname(targetPath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.js': 'application/javascript; charset=utf-8',
+        '.mjs': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.html': 'text/html; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.json': 'application/json; charset=utf-8',
+        '.txt': 'text/plain; charset=utf-8',
+      };
+      const mime = mimeMap[ext];
+      if (!mime || !COMPRESSIBLE_CONTENT_TYPE_RE.test(mime)) return next();
+      const stat = fs.statSync(targetPath);
+      if (stat.size < 1024) return next();
+      const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${encoding}"`;
+      if (req.path.startsWith('/assets/') && !req.path.startsWith('/assets/aistudio/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (ext === '.html' || req.path === '/sw.js' || req.path === '/manifest.json') {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      }
+      res.setHeader('ETag', etag);
+      res.setHeader('Vary', 'Accept-Encoding');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Encoding', encoding);
+      const stream = fs.createReadStream(targetPath);
+      const compressor =
+        encoding === 'br'
+          ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+          : zlib.createGzip({ level: 6 });
+      stream.on('error', () => {
+        if (!res.headersSent) next();
+      });
+      compressor.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      stream.pipe(compressor).pipe(res);
+      return;
+    });
+    app.use(
+      express.static(distPath, {
+        etag: true,
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.endsWith('/index.html') || normalized.endsWith('/sw.js') || normalized.endsWith('/manifest.json')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (normalized.includes('/assets/') && !normalized.includes('/assets/aistudio/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   const server = http.createServer(app);
+  // Tune keep-alive and request timeouts so slow/half-open mobile connections cannot stall or exhaust sockets
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
 
   // Real-time Gemini 3.8 Live Voice WebSocket Bridge (/ws/gemini-live)
   const MAX_LIVE_WS_TOTAL = 20;

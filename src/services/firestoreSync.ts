@@ -23,6 +23,7 @@ import {
 import type { User } from 'firebase/auth';
 import { auth, db, handleFirestoreError, isFirestoreConfigured, OperationType } from '../firebase';
 import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
+import { resilientFetch } from '../utils/networkResilience';
 import type {
   ContactCategory,
   DeptContact,
@@ -4120,11 +4121,15 @@ export async function mirrorStudentEntriesToServer(
 ): Promise<void> {
   if (typeof window === 'undefined' || !entries.length) return;
   try {
-    await fetch('/api/student-portal/sync-index', {
-      method: 'POST',
-      headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
-      body: JSON.stringify({ entries: entries.slice(0, 1000) }),
-    });
+    await resilientFetch(
+      '/api/student-portal/sync-index',
+      {
+        method: 'POST',
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
+        body: JSON.stringify({ entries: entries.slice(0, 1000) }),
+      },
+      { timeoutMs: 12_000, retryUnsafe: true, retries: 1 }
+    );
   } catch {
     // Non-blocking best-effort mirror (ignored on static hosts or offline mode)
   }

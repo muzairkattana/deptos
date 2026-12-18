@@ -49,6 +49,7 @@ import {
   loadPermanentDeletedFormIds,
   recordPermanentDeletedFormIds,
 } from '../utils/formDeletion';
+import { fetchDeletedFormIdsShared, resilientFetch } from '../utils/networkResilience';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
 interface StudentSelfServicePortalProps {
@@ -146,12 +147,11 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
   useEffect(() => {
     if (isOffline) return;
     let active = true;
-    fetch('/api/public-forms/deleted-ids', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((payload: { ok?: boolean; deletedFormIds?: string[] } | null) => {
-        if (!active || !payload?.ok || !Array.isArray(payload.deletedFormIds)) return;
-        if (payload.deletedFormIds.length > 0) {
-          recordPermanentDeletedFormIds(payload.deletedFormIds);
+    fetchDeletedFormIdsShared()
+      .then((deletedIds) => {
+        if (!active || !deletedIds) return;
+        if (deletedIds.length > 0) {
+          recordPermanentDeletedFormIds(deletedIds);
         }
         setDeletedFormIds(loadPermanentDeletedFormIds());
       })
@@ -219,12 +219,11 @@ export const StudentSelfServicePortal: React.FC<StudentSelfServicePortalProps> =
 
     const serverPromise: Promise<StudentPortalRegistrationItem[]> = (async () => {
       try {
-        const timer = abortCtrl ? window.setTimeout(() => abortCtrl.abort(), 5000) : null;
-        const res = await fetch(
+        const res = await resilientFetch(
           `/api/student-portal/lookup?q=${encodeURIComponent(q)}`,
-          abortCtrl ? { signal: abortCtrl.signal } : undefined
+          abortCtrl ? { signal: abortCtrl.signal } : undefined,
+          { timeoutMs: 6_500, retries: 1 }
         );
-        if (timer) window.clearTimeout(timer);
         if (!res.ok) return [];
         const payload = (await res.json()) as {
           ok?: boolean;

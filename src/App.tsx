@@ -277,6 +277,7 @@ import type { BulkEmailInitialScope } from './components/BrevoEmailBroadcastHub'
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate, type LoginPortalSection } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
+import { fetchDeletedFormIdsShared, resilientFetch } from './utils/networkResilience';
 import { NotificationCenter } from './components/NotificationCenter';
 import {
   readPersistedSelectedFormId,
@@ -667,11 +668,15 @@ export default function App() {
       try {
         const idToken = await firebaseUser.getIdToken();
         if (!idToken || cancelled) return;
-        const res = await fetch('/api/auth/admin-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-        });
+        const res = await resilientFetch(
+          '/api/auth/admin-session',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          },
+          { timeoutMs: 8_000, retries: 0 }
+        );
         if (!res.ok || cancelled) return;
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string };
         if (data.ok && data.token && !cancelled) {
@@ -684,6 +689,7 @@ export default function App() {
     };
     void refreshAdminSessionToken();
     const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       void refreshAdminSessionToken();
     }, 45 * 60 * 1000);
     return () => {
@@ -698,10 +704,14 @@ export default function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch('/api/auth/preview-session', {
-          method: 'POST',
-          headers: { 'X-Preview-Autostart': '1' },
-        });
+        const res = await resilientFetch(
+          '/api/auth/preview-session',
+          {
+            method: 'POST',
+            headers: { 'X-Preview-Autostart': '1' },
+          },
+          { timeoutMs: 6_000, retries: 0 }
+        );
         if (!res.ok || cancelled) return;
         const data = (await res.json().catch(() => ({}))) as { ok?: boolean; token?: string };
         if (data.ok && data.token && !cancelled) {
@@ -3735,14 +3745,19 @@ export default function App() {
         !current.token.startsWith('cloud-')
       ) {
         try {
-          const res = await fetch('/api/staff/heartbeat', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${current.token}`,
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          const res = await resilientFetch(
+            '/api/staff/heartbeat',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${current.token}`,
+              },
+              body: JSON.stringify({ deviceInfo: freshTelemetry }),
             },
-            body: JSON.stringify({ deviceInfo: freshTelemetry }),
-          });
+            { timeoutMs: 8_000, retries: 0 }
+          );
           if (res.status === 401 || res.status === 403) {
             handleForcedStaffLogout('revoked');
             return;
@@ -4255,13 +4270,10 @@ export default function App() {
       const cloudDeletedSet = new Set<string>();
 
       try {
-        const res = await fetch('/api/public-forms/deleted-ids', { cache: 'no-store' });
-        if (res.ok) {
-          const payload = (await res.json()) as { ok?: boolean; deletedFormIds?: string[] };
-          if (payload?.ok && Array.isArray(payload.deletedFormIds)) {
-            for (const id of payload.deletedFormIds) {
-              if (typeof id === 'string' && id.trim()) serverDeletedSet.add(id.trim());
-            }
+        const serverIds = await fetchDeletedFormIdsShared();
+        if (serverIds) {
+          for (const id of serverIds) {
+            if (typeof id === 'string' && id.trim()) serverDeletedSet.add(id.trim());
           }
         }
       } catch {

@@ -8,6 +8,7 @@ import {
 } from '../utils/certificatePersistence';
 import { publishPublicFormToFirestore } from './firestoreSync';
 import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
+import { resilientFetch } from '../utils/networkResilience';
 
 export interface OnlineCertificateSaveResult {
   ok: boolean;
@@ -54,13 +55,14 @@ export async function saveFormCertificateOnline(params: {
 
   if (workspaceId && formId && isCertificateOwnedByForm(boundConfig, formId)) {
     try {
-      const res = await fetch(
+      const res = await resilientFetch(
         `/api/certificates/${encodeURIComponent(workspaceId)}/${encodeURIComponent(formId)}`,
         {
           method: 'PUT',
           headers: buildAuthHeaders(params.bearerToken),
           body: JSON.stringify({ certificateConfig: boundConfig }),
-        }
+        },
+        { timeoutMs: 18_000, retryUnsafe: true, retries: 1 }
       );
       if (res.ok) {
         serverSaved = true;
@@ -74,15 +76,19 @@ export async function saveFormCertificateOnline(params: {
 
     // Mirror form entry into shared public form store as well
     try {
-      await fetch(`/api/public-forms/${encodeURIComponent(formId)}`, {
-        method: 'PUT',
-        headers: buildAuthHeaders(params.bearerToken),
-        body: JSON.stringify({
-          workspaceId,
-          form: { ...params.form, certificateConfig: boundConfig },
-          branding: params.branding,
-        }),
-      });
+      await resilientFetch(
+        `/api/public-forms/${encodeURIComponent(formId)}`,
+        {
+          method: 'PUT',
+          headers: buildAuthHeaders(params.bearerToken),
+          body: JSON.stringify({
+            workspaceId,
+            form: { ...params.form, certificateConfig: boundConfig },
+            branding: params.branding,
+          }),
+        },
+        { timeoutMs: 15_000, retryUnsafe: true, retries: 1 }
+      );
     } catch {
       // Non-blocking mirror
     }
@@ -133,12 +139,13 @@ export async function removeFormCertificateOnline(params: {
 
   if (workspaceId && formId) {
     try {
-      const res = await fetch(
+      const res = await resilientFetch(
         `/api/certificates/${encodeURIComponent(workspaceId)}/${encodeURIComponent(formId)}`,
         {
           method: 'DELETE',
           headers: buildAuthHeaders(params.bearerToken),
-        }
+        },
+        { timeoutMs: 12_000, retryUnsafe: true, retries: 1 }
       );
       if (res.ok) ok = true;
     } catch {
@@ -146,15 +153,19 @@ export async function removeFormCertificateOnline(params: {
     }
 
     try {
-      await fetch(`/api/public-forms/${encodeURIComponent(formId)}`, {
-        method: 'PUT',
-        headers: buildAuthHeaders(params.bearerToken),
-        body: JSON.stringify({
-          workspaceId,
-          form: { ...params.form, certificateConfig: removedConfig },
-          branding: params.branding,
-        }),
-      });
+      await resilientFetch(
+        `/api/public-forms/${encodeURIComponent(formId)}`,
+        {
+          method: 'PUT',
+          headers: buildAuthHeaders(params.bearerToken),
+          body: JSON.stringify({
+            workspaceId,
+            form: { ...params.form, certificateConfig: removedConfig },
+            branding: params.branding,
+          }),
+        },
+        { timeoutMs: 12_000, retryUnsafe: true, retries: 1 }
+      );
     } catch {
       // non-blocking
     }
@@ -189,11 +200,12 @@ export async function fetchFormCertificateOnline(
   const fid = String(formId || '').trim();
   if (!ws || !fid) return null;
   try {
-    const res = await fetch(
+    const res = await resilientFetch(
       `/api/certificates/${encodeURIComponent(ws)}/${encodeURIComponent(fid)}`,
       {
         headers: buildPortalAuthHeaders(),
-      }
+      },
+      { timeoutMs: 10_000, retries: 2 }
     );
     if (!res.ok) return null;
     const data = (await res.json()) as {

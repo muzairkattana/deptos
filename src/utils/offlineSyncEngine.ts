@@ -3,6 +3,8 @@ import type { FormEmailThread } from './formEmailInbox';
 
 const OFFLINE_QUERY_QUEUE_KEY = 'deptos_offline_query_queue_v1';
 const PUBLIC_FORM_CACHE_PREFIX = 'deptos_public_form_cache_v1_';
+const PUBLIC_FORM_CACHE_INDEX_KEY = 'deptos_public_form_cache_index_v1';
+const MAX_CACHED_PUBLIC_FORMS = 15;
 const LAST_OFFLINE_BACKUP_KEY = 'deptos_last_offline_backup_v1';
 
 export interface OfflineQueuedQuery {
@@ -125,12 +127,29 @@ export function cachePublicFormSnapshot(
   branding?: Partial<DeptSettings>
 ): void {
   if (!form?.id) return;
+  const key = getPublicFormCacheKey(form.id);
   const snapshot: CachedPublicFormSnapshot = {
     form,
     branding,
     cachedAt: new Date().toISOString(),
   };
-  safeStorageSet(getPublicFormCacheKey(form.id), JSON.stringify(snapshot));
+  safeStorageSet(key, JSON.stringify(snapshot));
+  // Track LRU order and evict oldest entries so phone storage stays healthy
+  try {
+    const rawIdx = safeStorageGet(PUBLIC_FORM_CACHE_INDEX_KEY);
+    const prev = rawIdx ? (JSON.parse(rawIdx) as unknown) : [];
+    const list = Array.isArray(prev)
+      ? prev.filter((k): k is string => typeof k === 'string' && k !== key)
+      : [];
+    list.push(key);
+    while (list.length > MAX_CACHED_PUBLIC_FORMS) {
+      const evicted = list.shift();
+      if (evicted) safeStorageRemove(evicted);
+    }
+    safeStorageSet(PUBLIC_FORM_CACHE_INDEX_KEY, JSON.stringify(list));
+  } catch {
+    // Non-blocking LRU housekeeping
+  }
 }
 
 export function readCachedPublicFormSnapshot(formId: string): CachedPublicFormSnapshot | null {

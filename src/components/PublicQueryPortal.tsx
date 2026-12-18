@@ -13,6 +13,7 @@ import {
 } from '../utils/offlineSyncEngine';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 import type { DeptForm, DeptSettings } from '../types';
+import { resilientFetch } from '../utils/networkResilience';
 import { SystemLoadingScreen } from './SystemLoadingScreen';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
@@ -148,20 +149,24 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
 
       // Notify organizer through server-controlled coordinator email route (non-blocking)
       if (!saveRes.queuedOffline) {
-        void fetch('/api/brevo/student-query', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            formId: form.id,
-            formTitle: form.title,
-            studentName: studentName.trim(),
-            studentEmail: studentEmail.trim().toLowerCase(),
-            studentPhone: studentPhone.trim() || undefined,
-            subject: subject.trim() || `Query regarding ${form.title}`,
-            message: message.trim(),
-            departmentName: branding.departmentName,
-          }),
-        }).catch(() => {
+        void resilientFetch(
+          '/api/brevo/student-query',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              formId: form.id,
+              formTitle: form.title,
+              studentName: studentName.trim(),
+              studentEmail: studentEmail.trim().toLowerCase(),
+              studentPhone: studentPhone.trim() || undefined,
+              subject: subject.trim() || `Query regarding ${form.title}`,
+              message: message.trim(),
+              departmentName: branding.departmentName,
+            }),
+          },
+          { timeoutMs: 8_000, retries: 0 }
+        ).catch(() => {
           // Query already saved to Firestore / local inbox
         });
       }

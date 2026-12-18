@@ -29,6 +29,7 @@ import {
   validateGoogleSheetUrl,
 } from '../utils/googleFormScraper';
 import { mapTitledResponsesToRecords, type TitledExternalResponse } from '../utils/formSync';
+import { resilientFetch } from '../utils/networkResilience';
 import {
   fetchGoogleFormStructureViaApi,
   fetchGoogleSheetResponsesViaApi,
@@ -185,11 +186,15 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
         }
       }
 
-      const res = await fetch('/api/google-forms/scrape-responses', {
-        method: 'POST',
-        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ sheetUrl: candidateUrl }),
-      });
+      const res = await resilientFetch(
+        '/api/google-forms/scrape-responses',
+        {
+          method: 'POST',
+          headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ sheetUrl: candidateUrl }),
+        },
+        { timeoutMs: 15_000, retryUnsafe: true, retries: 1 }
+      );
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         responses?: TitledExternalResponse[];
@@ -246,10 +251,12 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
     }
   };
 
-  // Optional 30s live auto-sync polling
+  // Optional 30s live auto-sync polling (pauses automatically when offline or tab is hidden)
   useEffect(() => {
     if (!autoSyncEnabled) return;
     const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       handlePullAndScrapeAll(true).catch(() => {});
     }, 30000);
     return () => window.clearInterval(timer);
@@ -266,11 +273,15 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
 
     setIsScrapingForm(true);
     try {
-      const res = await fetch('/api/google-forms/scrape', {
-        method: 'POST',
-        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ url: raw }),
-      });
+      const res = await resilientFetch(
+        '/api/google-forms/scrape',
+        {
+          method: 'POST',
+          headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ url: raw }),
+        },
+        { timeoutMs: 15_000, retryUnsafe: true, retries: 1 }
+      );
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         schema?: ScrapedGoogleFormSchema;

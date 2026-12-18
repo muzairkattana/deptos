@@ -1,8 +1,10 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import {
   GoogleGenAI,
@@ -49,6 +51,19 @@ import {
   extractBearerToken,
 } from './src/utils/staffServerStore.ts';
 import { UniversityServerStore } from './src/utils/universityServerStore.ts';
+import {
+  authenticatePortalRequest,
+  assertPublicRoutableHostDns,
+  extractBearerFromHeader,
+  getTrustedClientIp,
+  isLoopbackSocketIp,
+  issueSignedPortalToken,
+  SlidingWindowRateLimiter,
+  validateExternalOriginFromReq,
+  verifyFirebaseIdToken,
+  type AuthenticatedPortalActor,
+  type PortalStoreResolvers,
+} from './src/utils/serverAuth.ts';
 import brevoActionHandler from './api/brevo/[action].ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -241,7 +256,120 @@ function formatAiError(err: unknown, context: 'gemini' | 'groq' = 'groq'): { sta
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.disable('x-powered-by');
+  if (
+    process.env.TRUST_PROXY === 'true' ||
+    process.env.TRUST_PROXY === '1' ||
+    process.env.VERCEL === '1'
+  ) {
+    app.set('trust proxy', 1);
+  }
+
+  // Baseline security response headers (iframe-compatible: never set X-Frame-Options)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self)');
+    if (req.path.startsWith('/api/')) {
+      // Prevent shared campus proxies/browsers from caching private or auth API payloads
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  // Security-safe HTTP response compression (Brotli/Gzip) for GET JSON/text payloads >= 1 KB.
+  // Skips auth/login endpoints, SSE/no-transform streams, and binary media to prevent side-channel leaks.
+  const SENSITIVE_NO_COMPRESS_PREFIXES = [
+    '/api/auth/',
+    '/api/staff/login',
+    '/api/university/department-login',
+  ];
+  const COMPRESSIBLE_CONTENT_TYPE_RE =
+    /^(?:application\/json|application\/javascript|text\/javascript|text\/css|text\/html|text\/plain|image\/svg\+xml)/i;
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const reqPath = req.path || '';
+    if (SENSITIVE_NO_COMPRESS_PREFIXES.some((prefix) => reqPath.startsWith(prefix))) {
+      return next();
+    }
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
+      ? 'br'
+      : /\bgzip\b/i.test(acceptEncoding)
+        ? 'gzip'
+        : null;
+    if (!encoding) return next();
+
+    const originalJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return originalJson(body);
+      }
+      const cacheControl = String(res.getHeader('Cache-Control') || '');
+      if (/no-transform/i.test(cacheControl)) {
+        return originalJson(body);
+      }
+      try {
+        const raw = Buffer.from(JSON.stringify(body), 'utf8');
+        if (raw.length < 1024) {
+          return originalJson(body);
+        }
+        res.setHeader('Vary', 'Accept-Encoding');
+        const sendCompressed = (err: Error | null, compressed: Buffer) => {
+          if (err || res.headersSent || compressed.length >= raw.length) {
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Content-Length', String(raw.length));
+              res.end(raw);
+            }
+            return;
+          }
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', encoding);
+          res.setHeader('Content-Length', String(compressed.length));
+          res.end(compressed);
+        };
+        if (encoding === 'br') {
+          zlib.brotliCompress(
+            raw,
+            { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } },
+            sendCompressed
+          );
+        } else {
+          zlib.gzip(raw, { level: 6 }, sendCompressed);
+        }
+        return res;
+      } catch {
+        return originalJson(body);
+      }
+    };
+    return next();
+  });
+
+  // Strict payload size limits: 512 KB default, 15 MB only on upload/sync/email routes
+  const standardJsonParser = express.json({ limit: '512kb' });
+  const largeJsonParser = express.json({ limit: '15mb' });
+  const LARGE_BODY_PREFIXES = [
+    '/api/gemini/scan-image',
+    '/api/extract/document-table',
+    '/api/gemini/image',
+    '/api/groq/transcribe',
+    '/api/university/sync-registry',
+    '/api/university/workspaces/',
+    '/api/public-forms/',
+    '/api/certificates/',
+    '/api/student-portal/sync-index',
+    '/api/staff/sync-workspace',
+    '/api/brevo/',
+  ];
+  app.use((req, res, next) => {
+    const reqPath = req.path || '';
+    if (LARGE_BODY_PREFIXES.some((prefix) => reqPath.startsWith(prefix))) {
+      return largeJsonParser(req, res, next);
+    }
+    return standardJsonParser(req, res, next);
+  });
+
   const sharedFormStore = new SharedFormStore();
   const certificateStore = new CertificateDiskStore();
   const dataDir = path.resolve(process.cwd(), 'data');
@@ -272,63 +400,138 @@ async function startServer() {
   const universityStore = new UniversityServerStore(universityStorePath);
   const shortLinkCache = new Map<string, { shortUrl: string; provider: ShortLinkProvider }>();
 
-  // Delegated Staff Access & Activity Audit Log API
-  const staffLoginFailures = new Map<string, { count: number; resetAt: number }>();
-  const deptLoginFailures = new Map<string, { count: number; resetAt: number }>();
+  const portalStoreResolvers: PortalStoreResolvers = {
+    verifyDepartmentSession: (token) => universityStore.verifyDepartmentSession(token),
+    verifyStaffSession: (token) => staffStore.verifySession(token),
+  };
 
-  const requireAdminStaffControl: express.RequestHandler = (req, res, next) => {
-    const bearer = extractBearerToken(req.headers.authorization);
-    if (bearer && staffStore.verifySession(bearer)) {
-      return res.status(403).json({ ok: false, error: 'Staff sessions cannot access admin controls.' });
-    }
-    if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
-      return res.status(403).json({ ok: false, error: 'Missing required admin request header.' });
-    }
-    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const allowedHosts = new Set<string>();
-    const addHosts = (raw: unknown) => {
-      if (typeof raw !== 'string') return;
-      for (const part of raw.split(',')) {
-        const clean = part.trim().toLowerCase();
-        if (clean) allowedHosts.add(clean);
-      }
-    };
-    addHosts(req.headers.host);
-    addHosts(req.headers['x-forwarded-host']);
-    addHosts(req.headers['x-original-host']);
+  type AuthedExpressRequest = express.Request & { portalActor?: AuthenticatedPortalActor };
 
-    let originAllowed = !originHeader;
-    if (originHeader) {
-      try {
-        const parsedOrigin = new URL(originHeader);
-        const originHost = parsedOrigin.host.toLowerCase();
-        const originHostname = parsedOrigin.hostname.toLowerCase();
-        const isCloudRunPreview =
-          originHostname.endsWith('.run.app') ||
-          originHostname === 'localhost' ||
-          originHostname === '127.0.0.1';
-        originAllowed =
-          allowedHosts.size === 0 || allowedHosts.has(originHost) || isCloudRunPreview;
-        if (!originAllowed) {
-          return res.status(403).json({ ok: false, error: 'Cross-origin admin request rejected.' });
-        }
-      } catch {
-        return res.status(403).json({ ok: false, error: 'Invalid origin header.' });
-      }
+  const requireUniversityAdmin: express.RequestHandler = async (req, res, next) => {
+    const actor = await authenticatePortalRequest(req, portalStoreResolvers);
+    if (!actor) {
+      return res.status(401).json({ ok: false, error: 'University administrator authentication required.' });
     }
-
-    // Note: Inside embedded iframes (e.g. AI Studio preview), Chromium sends
-    // Sec-Fetch-Site: cross-site even on same-origin fetches. Only reject when
-    // Origin is absent/unverified AND Sec-Fetch-Site is explicitly cross-site
-    // on a non-preview host.
-    const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'] : '';
-    if (secFetchSite === 'cross-site' && !originAllowed) {
-      return res.status(403).json({ ok: false, error: 'Cross-site admin request rejected.' });
+    if (actor.role !== 'admin') {
+      return res.status(403).json({
+        ok: false,
+        error: 'Only the University Administrator can manage university-level portal settings.',
+      });
     }
+    (req as AuthedExpressRequest).portalActor = actor;
     return next();
   };
 
-  app.post('/api/staff/sync-accounts', requireAdminStaffControl, (req, res) => {
+  const requireAdminOrDepartment: express.RequestHandler = async (req, res, next) => {
+    const actor = await authenticatePortalRequest(req, portalStoreResolvers);
+    if (!actor) {
+      return res.status(401).json({ ok: false, error: 'Authorized administrator or department session required.' });
+    }
+    if (actor.role !== 'admin' && actor.role !== 'department') {
+      return res.status(403).json({ ok: false, error: 'Staff sessions cannot access administrative controls.' });
+    }
+    (req as AuthedExpressRequest).portalActor = actor;
+    return next();
+  };
+
+  const requireAnyPortalUser: express.RequestHandler = async (req, res, next) => {
+    const actor = await authenticatePortalRequest(req, portalStoreResolvers);
+    if (!actor) {
+      return res.status(401).json({ ok: false, error: 'Valid signed-in portal session required.' });
+    }
+    (req as AuthedExpressRequest).portalActor = actor;
+    return next();
+  };
+
+  // Bounded sliding-window rate limiters
+  const authSessionLimiter = new SlidingWindowRateLimiter({ maxAttempts: 20, windowMs: 10 * 60_000 });
+  const staffLoginLimiter = new SlidingWindowRateLimiter({ maxAttempts: 10, windowMs: 10 * 60_000 });
+  const deptLoginLimiter = new SlidingWindowRateLimiter({ maxAttempts: 10, windowMs: 10 * 60_000 });
+  const studentLookupLimiter = new SlidingWindowRateLimiter({ maxAttempts: 45, windowMs: 60_000 });
+  const publicSubmitLimiter = new SlidingWindowRateLimiter({ maxAttempts: 30, windowMs: 5 * 60_000 });
+  const aiRequestLimiter = new SlidingWindowRateLimiter({ maxAttempts: 60, windowMs: 60_000 });
+
+  // Cryptographic session token exchange for verified Firebase Admins
+  app.post('/api/auth/admin-session', async (req, res) => {
+    const clientIp = getTrustedClientIp(req);
+    if (!authSessionLimiter.consume(`fb:${clientIp}`).allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many authentication attempts. Please wait and retry.' });
+    }
+    const bodyToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const headerToken = extractBearerFromHeader(req.headers.authorization);
+    const idToken = bodyToken || headerToken;
+    if (!idToken) {
+      return res.status(400).json({ ok: false, error: 'Firebase ID token is required.' });
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified || !verified.isAdmin) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Verified university administrator Firebase credentials are required.',
+      });
+    }
+    const issued = issueSignedPortalToken({
+      typ: 'admin',
+      sub: verified.uid,
+      email: verified.email,
+      mode: 'firebase',
+    });
+    return res.json({
+      ok: true,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      email: verified.email,
+      mode: 'firebase',
+    });
+  });
+
+  // Development-only localhost preview session (?autostart=1 on 127.0.0.1 / localhost)
+  app.post('/api/auth/preview-session', (req, res) => {
+    if (process.env.NODE_ENV === 'production') {
+      return res.status(403).json({ ok: false, error: 'Preview session is disabled in production.' });
+    }
+    if (!isLoopbackSocketIp(req)) {
+      return res.status(403).json({ ok: false, error: 'Preview session is restricted to loopback localhost.' });
+    }
+    if (req.headers['x-preview-autostart'] !== '1') {
+      return res.status(403).json({ ok: false, error: 'Missing preview autostart confirmation header.' });
+    }
+    const clientIp = getTrustedClientIp(req);
+    if (!authSessionLimiter.consume(`preview:${clientIp}`).allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many preview session requests.' });
+    }
+    const originOrReferer = String(req.headers.origin || req.headers.referer || '');
+    let isLocalOrigin = false;
+    if (originOrReferer) {
+      try {
+        const parsed = new URL(originOrReferer);
+        isLocalOrigin =
+          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      } catch {
+        isLocalOrigin = false;
+      }
+    }
+    if (!isLocalOrigin) {
+      return res.status(403).json({ ok: false, error: 'Preview session requires a local browser origin.' });
+    }
+    const issued = issueSignedPortalToken(
+      {
+        typ: 'admin',
+        sub: 'local-preview-admin',
+        email: 'preview-admin@localhost',
+        mode: 'preview',
+      },
+      6 * 60 * 60 * 1000
+    );
+    return res.json({
+      ok: true,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      mode: 'preview',
+    });
+  });
+
+  app.post('/api/staff/sync-accounts', requireAdminOrDepartment, (req, res) => {
     const rawAccounts = Array.isArray(req.body?.accounts) ? req.body.accounts : null;
     if (!rawAccounts) {
       return res.status(400).json({ ok: false, error: 'accounts array is required.' });
@@ -337,7 +540,7 @@ async function startServer() {
     return res.json({ ok: true, count: syncedCount });
   });
 
-  app.post('/api/staff/sync-workspace', requireAdminStaffControl, (req, res) => {
+  app.post('/api/staff/sync-workspace', requireAdminOrDepartment, (req, res) => {
     const result = staffStore.syncWorkspaceSnapshot({
       forms: Array.isArray(req.body?.forms) ? req.body.forms : undefined,
       minimalRecords: Array.isArray(req.body?.minimalRecords)
@@ -393,43 +596,32 @@ async function startServer() {
     return res.json({ ok: true, form: saved });
   });
 
-  app.get('/api/staff/pending-updates', requireAdminStaffControl, (_req, res) => {
+  app.get('/api/staff/pending-updates', requireAdminOrDepartment, (_req, res) => {
     const updates = staffStore.consumePendingUpdates();
     return res.json({ ok: true, ...updates });
   });
 
-  const resolveClientIp = (req: express.Request): string => {
-    const xff = req.headers['x-forwarded-for'];
-    const raw =
-      typeof xff === 'string' && xff.trim()
-        ? xff.split(',')[0].trim()
-        : Array.isArray(xff) && xff[0]
-          ? xff[0].trim()
-          : req.ip || req.socket.remoteAddress || 'Unknown';
-    if (raw.startsWith('::ffff:')) return raw.slice(7);
-    if (raw === '::1') return '127.0.0.1';
-    return raw.slice(0, 80);
-  };
-
   app.get('/api/client-device-info', (req, res) => {
     return res.json({
       ok: true,
-      ipAddress: resolveClientIp(req),
+      ipAddress: getTrustedClientIp(req),
     });
   });
 
   app.post('/api/staff/login', (req, res) => {
-    const clientIp = resolveClientIp(req);
-    const now = Date.now();
-    const record = staffLoginFailures.get(clientIp);
-    if (record && record.resetAt > now && record.count >= 15) {
+    const clientIp = getTrustedClientIp(req);
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const normUser = username.trim().toLowerCase() || 'unknown';
+    const ipKey = `ip:${clientIp}`;
+    const acctKey = `acct:${normUser}`;
+
+    if (staffLoginLimiter.isBlocked(ipKey) || staffLoginLimiter.isBlocked(acctKey)) {
       return res.status(429).json({
         ok: false,
         error: 'Too many failed staff login attempts. Please wait a few minutes and try again.',
       });
     }
 
-    const username = typeof req.body?.username === 'string' ? req.body.username : '';
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
     const requestedSessionId =
       typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
@@ -440,11 +632,12 @@ async function startServer() {
       sessionId: requestedSessionId,
     });
     if (!result.ok) {
-      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
-      staffLoginFailures.set(clientIp, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
+      staffLoginLimiter.recordFailure(ipKey);
+      staffLoginLimiter.recordFailure(acctKey);
       return res.status(result.status).json({ ok: false, error: result.error });
     }
-    staffLoginFailures.delete(clientIp);
+    staffLoginLimiter.reset(ipKey);
+    staffLoginLimiter.reset(acctKey);
     return res.json({
       ok: true,
       session: result.session,
@@ -465,7 +658,7 @@ async function startServer() {
     const hb = staffStore.heartbeat(
       token,
       req.body?.deviceInfo,
-      resolveClientIp(req),
+      getTrustedClientIp(req),
       typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : ''
     );
     if (!hb.ok) {
@@ -478,7 +671,7 @@ async function startServer() {
     return res.json({ ok: true, active: true, device: hb.device });
   });
 
-  app.get('/api/staff/devices', requireAdminStaffControl, (req, res) => {
+  app.get('/api/staff/devices', requireAdminOrDepartment, (req, res) => {
     const staffId =
       typeof req.query.staffId === 'string' && req.query.staffId.trim()
         ? req.query.staffId.trim().slice(0, 120)
@@ -489,7 +682,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/staff/devices/:sessionId/revoke', requireAdminStaffControl, (req, res) => {
+  app.post('/api/staff/devices/:sessionId/revoke', requireAdminOrDepartment, (req, res) => {
     const sessionId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim() : '';
     if (!/^[a-zA-Z0-9_-]{6,80}$/.test(sessionId)) {
       return res.status(400).json({ ok: false, error: 'Invalid device session ID.' });
@@ -500,7 +693,7 @@ async function startServer() {
     return res.json({ ok: true, ...result });
   });
 
-  app.post('/api/staff/accounts/:staffId/revoke-all', requireAdminStaffControl, (req, res) => {
+  app.post('/api/staff/accounts/:staffId/revoke-all', requireAdminOrDepartment, (req, res) => {
     const staffId = typeof req.params.staffId === 'string' ? req.params.staffId.trim() : '';
     if (!/^[a-zA-Z0-9._@-]{2,120}$/.test(staffId)) {
       return res.status(400).json({ ok: false, error: 'Invalid staff account ID.' });
@@ -521,22 +714,11 @@ async function startServer() {
   });
 
   // === University-Level Administration & Department Portal Access API ===
-  const requireUniversityAdminControl: express.RequestHandler = (req, res, next) => {
-    const bearer = extractBearerToken(req.headers.authorization);
-    if (bearer && (staffStore.verifySession(bearer) || universityStore.isActiveDepartmentToken(bearer))) {
-      return res.status(403).json({
-        ok: false,
-        error: 'Only the University Administrator can manage university-level portal settings.',
-      });
-    }
-    return requireAdminStaffControl(req, res, next);
-  };
-
-  app.get('/api/university/registry', requireUniversityAdminControl, (_req, res) => {
+  app.get('/api/university/registry', requireUniversityAdmin, (_req, res) => {
     return res.json({ ok: true, registry: universityStore.getRegistrySnapshot() });
   });
 
-  app.post('/api/university/sync-registry', requireUniversityAdminControl, (req, res) => {
+  app.post('/api/university/sync-registry', requireUniversityAdmin, (req, res) => {
     const source =
       req.body?.registry && typeof req.body.registry === 'object' ? req.body.registry : req.body;
     const result = universityStore.syncRegistry({
@@ -550,17 +732,19 @@ async function startServer() {
   });
 
   app.post('/api/university/department-login', (req, res) => {
-    const clientIp = resolveClientIp(req);
-    const now = Date.now();
-    const record = deptLoginFailures.get(clientIp);
-    if (record && record.resetAt > now && record.count >= 15) {
+    const clientIp = getTrustedClientIp(req);
+    const email = typeof req.body?.email === 'string' ? req.body.email : '';
+    const normEmail = email.trim().toLowerCase() || 'unknown';
+    const ipKey = `ip:${clientIp}`;
+    const acctKey = `acct:${normEmail}`;
+
+    if (deptLoginLimiter.isBlocked(ipKey) || deptLoginLimiter.isBlocked(acctKey)) {
       return res.status(429).json({
         ok: false,
         error: 'Too many failed department login attempts. Please wait a few minutes and try again.',
       });
     }
 
-    const email = typeof req.body?.email === 'string' ? req.body.email : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
     const deviceInfo =
@@ -573,11 +757,12 @@ async function startServer() {
       ipAddress: clientIp,
     });
     if (!result.ok) {
-      const nextCount = record && record.resetAt > now ? record.count + 1 : 1;
-      deptLoginFailures.set(clientIp, { count: nextCount, resetAt: now + 5 * 60 * 1000 });
+      deptLoginLimiter.recordFailure(ipKey);
+      deptLoginLimiter.recordFailure(acctKey);
       return res.status(result.status).json({ ok: false, error: result.error });
     }
-    deptLoginFailures.delete(clientIp);
+    deptLoginLimiter.reset(ipKey);
+    deptLoginLimiter.reset(acctKey);
     return res.json({
       ok: true,
       session: result.session,
@@ -614,15 +799,16 @@ async function startServer() {
     });
   });
 
-  app.post('/api/university/device-heartbeat', (req, res) => {
-    const clientIp = resolveClientIp(req);
+  app.post('/api/university/device-heartbeat', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
+    const clientIp = getTrustedClientIp(req);
     const bearer = extractBearerToken(req.headers.authorization);
     const deviceInfo =
       req.body?.deviceInfo && typeof req.body.deviceInfo === 'object'
         ? req.body.deviceInfo
         : undefined;
 
-    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
+    if (actor.role === 'department') {
       const updated = universityStore.heartbeatDepartmentDevice(bearer, deviceInfo, clientIp);
       if (!updated) {
         return res.status(401).json({ ok: false, error: 'Department session is no longer active.' });
@@ -630,11 +816,6 @@ async function startServer() {
       return res.json({ ok: true, device: updated });
     }
 
-    // University Super Admin device heartbeat (requires admin control header)
-    const portalRole = String(req.headers['x-deptos-admin'] || '').trim();
-    if (portalRole !== '1') {
-      return res.status(401).json({ ok: false, error: 'Authorized portal session required.' });
-    }
     const sessionId =
       typeof req.body?.sessionId === 'string' && req.body.sessionId.trim()
         ? req.body.sessionId.trim()
@@ -644,9 +825,9 @@ async function startServer() {
     }
     const device = universityStore.heartbeatUniversityDevice({
       sessionId,
-      actorId: typeof req.body?.actorId === 'string' ? req.body.actorId : 'university-admin',
+      actorId: actor.sub || 'university-admin',
       actorName: typeof req.body?.actorName === 'string' ? req.body.actorName : 'University Administrator',
-      actorEmail: typeof req.body?.actorEmail === 'string' ? req.body.actorEmail : 'admin@university.edu',
+      actorEmail: actor.email || (typeof req.body?.actorEmail === 'string' ? req.body.actorEmail : 'admin@university.edu'),
       portalName: typeof req.body?.portalName === 'string' ? req.body.portalName : undefined,
       workspaceId: typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : undefined,
       departmentName: typeof req.body?.departmentName === 'string' ? req.body.departmentName : undefined,
@@ -657,7 +838,7 @@ async function startServer() {
     return res.json({ ok: true, device });
   });
 
-  app.post('/api/university/device-logout', (req, res) => {
+  app.post('/api/university/device-logout', requireAdminOrDepartment, (req, res) => {
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
     if (sessionId) {
       universityStore.removeUniversityDevice(sessionId);
@@ -665,30 +846,20 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  app.get('/api/university/active-devices', (req, res) => {
-    const bearer = extractBearerToken(req.headers.authorization);
-    // Department Portal callers may inspect ONLY their own department's active devices & logs
-    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
-      const verified = universityStore.verifyDepartmentSession(bearer);
-      if (!verified.ok) {
-        return res.status(401).json({ ok: false, error: 'Department session expired.' });
-      }
+  app.get('/api/university/active-devices', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
+    if (actor.role === 'department') {
       const devices = universityStore.listActiveDevices({
-        departmentId: verified.session.departmentId,
+        departmentId: actor.departmentId,
         includeUniversity: false,
       });
       const logs = universityStore.getAuditLogs(200, {
-        workspaceId: verified.session.workspaceId,
-        departmentName: verified.session.departmentName,
+        workspaceId: actor.workspaceId,
+        departmentName: actor.departmentName,
       });
       return res.json({ ok: true, devices, logs });
     }
 
-    // Otherwise require University Super Admin
-    const portalRole = String(req.headers['x-deptos-admin'] || '').trim();
-    if (portalRole !== '1' || (bearer && staffStore.verifySession(bearer))) {
-      return res.status(403).json({ ok: false, error: 'University administrator access required.' });
-    }
     const workspaceId =
       typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
         ? req.query.workspaceId.trim()
@@ -705,7 +876,7 @@ async function startServer() {
     return res.json({ ok: true, devices, logs });
   });
 
-  app.post('/api/university/devices/:sessionId/revoke', requireUniversityAdminControl, (req, res) => {
+  app.post('/api/university/devices/:sessionId/revoke', requireUniversityAdmin, (req, res) => {
     const sessionId = typeof req.params.sessionId === 'string' ? req.params.sessionId.trim() : '';
     if (!/^[a-zA-Z0-9_-]{6,80}$/.test(sessionId)) {
       return res.status(400).json({ ok: false, error: 'Invalid device session ID.' });
@@ -717,14 +888,16 @@ async function startServer() {
   });
 
   app.post('/api/university/department-logout', (req, res) => {
-    const token = extractBearerToken(req.headers.authorization) || (typeof req.body?.token === 'string' ? req.body.token : '');
+    const token =
+      extractBearerToken(req.headers.authorization) ||
+      (typeof req.body?.token === 'string' ? req.body.token : '');
     if (token) {
       universityStore.logoutDepartment(token);
     }
     return res.json({ ok: true });
   });
 
-  app.post('/api/university/departments/:deptId/revoke-sessions', requireUniversityAdminControl, (req, res) => {
+  app.post('/api/university/departments/:deptId/revoke-sessions', requireUniversityAdmin, (req, res) => {
     const deptId = typeof req.params.deptId === 'string' ? req.params.deptId.trim() : '';
     if (!/^[a-zA-Z0-9_-]{2,80}$/.test(deptId)) {
       return res.status(400).json({ ok: false, error: 'Invalid department ID.' });
@@ -735,69 +908,46 @@ async function startServer() {
     return res.json({ ok: true, revokedCount });
   });
 
-  app.get('/api/university/workspaces/:workspaceId', (req, res) => {
+  app.get('/api/university/workspaces/:workspaceId', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
     const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
     if (!/^[a-zA-Z0-9_-]{2,120}$/.test(workspaceId)) {
       return res.status(400).json({ ok: false, error: 'Invalid workspace ID.' });
     }
-    const bearer = extractBearerToken(req.headers.authorization);
-    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
-      const verified = universityStore.verifyDepartmentSession(bearer);
-      if (!verified.ok) {
-        return res.status(401).json({ ok: false, error: 'Department session expired.' });
-      }
-      if (verified.session.workspaceId !== workspaceId) {
-        return res.status(403).json({
-          ok: false,
-          error: 'Department portals can only access their own isolated workspace.',
-        });
-      }
-      const data = universityStore.getWorkspaceSnapshot(workspaceId);
-      return res.json({ ok: true, data });
+    if (actor.role === 'department' && actor.workspaceId !== workspaceId) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Department portals can only access their own isolated workspace.',
+      });
     }
-    return requireUniversityAdminControl(req, res, () => {
-      const data = universityStore.getWorkspaceSnapshot(workspaceId);
-      return res.json({ ok: true, data });
-    });
+    const data = universityStore.getWorkspaceSnapshot(workspaceId);
+    return res.json({ ok: true, data });
   });
 
-  app.put('/api/university/workspaces/:workspaceId', (req, res) => {
+  app.put('/api/university/workspaces/:workspaceId', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
     const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
     if (!/^[a-zA-Z0-9_-]{2,120}$/.test(workspaceId)) {
       return res.status(400).json({ ok: false, error: 'Invalid workspace ID.' });
+    }
+    if (actor.role === 'department' && actor.workspaceId !== workspaceId) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Department portals can only update their own isolated workspace.',
+      });
     }
     const rawData = req.body?.data && typeof req.body.data === 'object' ? req.body.data : req.body;
     if (!rawData || typeof rawData !== 'object') {
       return res.status(400).json({ ok: false, error: 'Workspace payload is required.' });
     }
-    const bearer = extractBearerToken(req.headers.authorization);
-    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
-      const verified = universityStore.verifyDepartmentSession(bearer);
-      if (!verified.ok) {
-        return res.status(401).json({ ok: false, error: 'Department session expired.' });
-      }
-      if (verified.session.workspaceId !== workspaceId) {
-        return res.status(403).json({
-          ok: false,
-          error: 'Department portals can only update their own isolated workspace.',
-        });
-      }
-      const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
-      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData, {
-        allowEmptyOverwrite,
-      });
-      return res.json({ ok: true, updatedAt: saved.updatedAt });
-    }
-    return requireUniversityAdminControl(req, res, () => {
-      const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
-      const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData, {
-        allowEmptyOverwrite,
-      });
-      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    const allowEmptyOverwrite = Boolean(req.body?.allowEmptyOverwrite);
+    const saved = universityStore.saveWorkspaceSnapshot(workspaceId, rawData, {
+      allowEmptyOverwrite,
     });
+    return res.json({ ok: true, updatedAt: saved.updatedAt });
   });
 
-  app.get('/api/staff/audit-logs', requireAdminStaffControl, (req, res) => {
+  app.get('/api/staff/audit-logs', requireAdminOrDepartment, (req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 250, 1), 500);
     return res.json({
       ok: true,
@@ -824,13 +974,13 @@ async function startServer() {
     return res.json({ ok: true, entry });
   });
 
-  app.delete('/api/staff/audit-logs', requireAdminStaffControl, (_req, res) => {
+  app.delete('/api/staff/audit-logs', requireAdminOrDepartment, (_req, res) => {
     staffStore.clearAuditLogs();
     return res.json({ ok: true });
   });
 
-  // Auto Link Shortener for participant form links (TinyURL -> is.gd -> built-in /f/:formId)
-  app.post('/api/shorten-link', async (req, res) => {
+  // Auto Link Shortener for participant form links (requires authenticated portal user)
+  app.post('/api/shorten-link', requireAnyPortalUser, async (req, res) => {
     try {
       const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
       const rawFormId = typeof req.body?.formId === 'string' ? req.body.formId.trim() : '';
@@ -970,7 +1120,10 @@ async function startServer() {
   });
 
   // 1. AI Conversational Form Generator (English & Roman Urdu)
-  app.post('/api/gemini/generate-form', async (req, res) => {
+  app.post('/api/gemini/generate-form', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { prompt, deptName, universityName, language } = req.body ?? {};
       if (!prompt || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 8000) {
@@ -1087,7 +1240,10 @@ Return ONLY valid JSON matching this schema:
   });
 
   // 2. High-Thinking Record & Sheet Data Insights
-  app.post('/api/gemini/analyze-records', async (req, res) => {
+  app.post('/api/gemini/analyze-records', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { formTitle, fields, records } = req.body ?? {};
       if (!formTitle || typeof formTitle !== 'string' || !Array.isArray(records)) {
@@ -1167,7 +1323,10 @@ Return ONLY valid JSON:
   });
 
   // 3. Natural Language AI Filter for Records
-  app.post('/api/gemini/filter-records', async (req, res) => {
+  app.post('/api/gemini/filter-records', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { query, fields, records } = req.body ?? {};
       if (!query || typeof query !== 'string' || !Array.isArray(records)) {
@@ -1235,7 +1394,10 @@ Return ONLY valid JSON with matching record IDs and a 1-sentence plain-English e
   });
 
   // 4. Image-to-Sheet Scanner (Multimodal Vision)
-  app.post('/api/gemini/scan-image', async (req, res) => {
+  app.post('/api/gemini/scan-image', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { imageBase64, mimeType, targetFields } = req.body ?? {};
       if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -1327,7 +1489,10 @@ Return ONLY valid JSON:
   });
 
   // 4b. Universal Enterprise Document & Live Page Data Extractor (PDF, Image, Camera Page, Unstructured Word/Text)
-  app.post('/api/extract/document-table', async (req, res) => {
+  app.post('/api/extract/document-table', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { mode, fileName, mimeType, base64Data, rawText } = req.body ?? {};
       const safeMode = mode === 'camera-page' ? 'camera-page' : mode === 'text' ? 'text' : 'file';
@@ -1487,7 +1652,10 @@ CRITICAL ACCURACY & COLUMN ALIGNMENT RULES:
   });
 
   // 5. Multi-turn Actionable Admin Copilot (with High Thinking Toggle, Google Search Grounding & Workspace Actions)
-  app.post('/api/gemini/copilot', async (req, res) => {
+  app.post('/api/gemini/copilot', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const {
         messages,
@@ -1656,7 +1824,10 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // 5b. Multi-Turn Gemini Chatbot (SSE Streaming with model, role & live Google Search grounding)
-  app.post('/api/gemini/chat', async (req, res) => {
+  app.post('/api/gemini/chat', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     const {
       model: requestedModel,
       systemInstruction,
@@ -1772,7 +1943,10 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // 5b-2. Dedicated Live Google Search Grounding Endpoint (gemini-4-hydrogen + googleSearch)
-  app.post('/api/gemini/search', async (req, res) => {
+  app.post('/api/gemini/search', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { query, systemInstruction } = req.body ?? {};
       if (!query || typeof query !== 'string' || !query.trim() || query.length > 4000) {
@@ -1809,7 +1983,10 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // 5c. Create & Edit Images Studio (gemini-nano-banana-2.1)
-  app.post('/api/gemini/image', async (req, res) => {
+  app.post('/api/gemini/image', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const { prompt, aspectRatio, imageSize, sourceImageBase64, sourceImageMimeType } = req.body ?? {};
       if (!prompt || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2000) {
@@ -1885,7 +2062,10 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // 6. Groq Whisper Voice Transcription (uses server-side GROQ_API_KEY only)
-  app.post('/api/groq/transcribe', async (req, res) => {
+  app.post('/api/groq/transcribe', requireAnyPortalUser, async (req, res) => {
+    if (!aiRequestLimiter.consume(getTrustedClientIp(req)).allowed) {
+      return res.status(429).json({ error: 'Too many AI requests. Please wait a minute and retry.' });
+    }
     try {
       const apiKey = process.env.GROQ_API_KEY?.trim();
       if (!apiKey) {
@@ -1949,8 +2129,8 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     }
   });
 
-  // 7. Google Apps Script Webhook Proxy (strictly validates HTTPS script.google.com/macros/ URL)
-  app.post('/api/apps-script-proxy', async (req, res) => {
+  // 7. Google Apps Script Webhook Proxy (Admin/Dept only, strict DNS/redirect check + timeout)
+  app.post('/api/apps-script-proxy', requireAdminOrDepartment, async (req, res) => {
     try {
       const { webhookUrl, scriptUrl, action, payload } = req.body ?? {};
       const targetUrl = webhookUrl || scriptUrl;
@@ -1959,17 +2139,49 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           error: 'Invalid Apps Script URL. It must be an HTTPS URL on script.google.com/macros/.',
         });
       }
+      await assertPublicRoutableHostDns(String(targetUrl).trim());
       const outboundBody =
         action && payload && typeof payload === 'object' && !('action' in (payload as Record<string, unknown>))
           ? { action, ...(payload as Record<string, unknown>) }
           : (payload ?? {});
-      const upstream = await fetch(targetUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(outboundBody),
-        redirect: 'follow',
-      });
-      const text = await upstream.text();
+      const serialized = JSON.stringify(outboundBody);
+      let currentUrl = String(targetUrl).trim();
+      let upstream: Response | null = null;
+      for (let hop = 0; hop < 3; hop += 1) {
+        const hopParsed = new URL(currentUrl);
+        if (
+          hopParsed.protocol !== 'https:' ||
+          (hopParsed.hostname !== 'script.google.com' &&
+            !hopParsed.hostname.endsWith('.googleusercontent.com'))
+        ) {
+          return res.status(400).json({ error: 'Blocked redirect to non-Google script host.' });
+        }
+        await assertPublicRoutableHostDns(currentUrl);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          upstream = await fetch(currentUrl, {
+            method: hop === 0 ? 'POST' : 'GET',
+            headers: hop === 0 ? { 'Content-Type': 'application/json' } : undefined,
+            body: hop === 0 ? serialized : undefined,
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location) break;
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        break;
+      }
+      if (!upstream) {
+        return res.status(502).json({ error: 'Google Apps Script webhook did not respond.' });
+      }
+      const text = (await upstream.text()).slice(0, 128_000);
       let data: unknown = text;
       try {
         data = JSON.parse(text);
@@ -1978,15 +2190,14 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
       res.status(upstream.ok ? 200 : sanitizeProxySafeHttpStatus(upstream.status)).json({ ok: upstream.ok, data });
     } catch (err) {
-      res.status(500).json({
+      res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to reach Google Apps Script webhook.',
       });
     }
   });
 
-  // 8. Universal External Backend Connector Proxy (Webhook / Firebase REST / Supabase REST)
-  // Enforces strict HTTPS-only public host validation to block loopback, private, and metadata IPs.
-  app.post('/api/connector-proxy', async (req, res) => {
+  // 8. Universal External Backend Connector Proxy (Admin/Dept only, strict DNS rebinding SSRF block + timeout)
+  app.post('/api/connector-proxy', requireAdminOrDepartment, async (req, res) => {
     try {
       const { endpointUrl, payload, authHeader, method } = req.body ?? {};
       if (!isSafeExternalConnectorUrl(endpointUrl)) {
@@ -1994,18 +2205,27 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
           error: 'Invalid connector URL. Must be a public HTTPS URL (no localhost or private IPs).',
         });
       }
+      await assertPublicRoutableHostDns(String(endpointUrl).trim());
       const safeMethod = method === 'PUT' ? 'PUT' : 'POST';
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (typeof authHeader === 'string' && authHeader.trim() && authHeader.length < 512) {
         headers.Authorization = authHeader.trim();
       }
-      const upstream = await fetch(endpointUrl.trim(), {
-        method: safeMethod,
-        headers,
-        body: JSON.stringify(payload ?? {}),
-        redirect: 'manual',
-      });
-      const text = await upstream.text();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      let upstream: Response;
+      try {
+        upstream = await fetch(endpointUrl.trim(), {
+          method: safeMethod,
+          headers,
+          body: JSON.stringify(payload ?? {}),
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      const text = (await upstream.text()).slice(0, 64_000);
       let data: unknown = text.slice(0, 8000);
       try {
         data = JSON.parse(text);
@@ -2014,33 +2234,44 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
       res.status(upstream.ok ? 200 : sanitizeProxySafeHttpStatus(upstream.status)).json({ ok: upstream.ok, data });
     } catch (err) {
-      res.status(500).json({
+      res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to reach external connector endpoint.',
       });
     }
   });
 
-  // 8B. Unified Dual-Engine Mail Delivery (SMTP Relay + Transactional/Campaign API + Inbound Webhook)
-  // Shared identically with Vercel serverless (/api/brevo/[action].ts)
+  // 8B. Unified Dual-Engine Mail Delivery (SMTP Relay + Transactional/Campaign API + Inbound/Student Query)
   app.all('/api/brevo/:action', (req, res) => {
     const queryWithAction = {
       ...(req.query as Record<string, string | string[] | undefined>),
       action: req.params.action,
     };
-    const proxyReq = Object.assign(req, { query: queryWithAction });
+    const proxyReq = Object.assign(req, {
+      query: queryWithAction,
+      _deptosStores: portalStoreResolvers,
+      _deptosVerifyPublishedForm: (formId: string) => Boolean(sharedFormStore.getPublicForm(formId)),
+    });
     void brevoActionHandler(proxyReq as never, res as never);
   });
 
   // 9. Cross-Account Public Forms & Submissions Persistence API
-  app.put('/api/public-forms/:formId', (req, res) => {
+  app.put('/api/public-forms/:formId', requireAdminOrDepartment, (req, res) => {
     try {
+      const actor = (req as AuthedExpressRequest).portalActor!;
       const formId = req.params.formId;
       const { workspaceId, form, branding } = req.body ?? {};
+      const targetWsId = String(workspaceId || '');
+      if (actor.role === 'department' && (!actor.workspaceId || targetWsId !== actor.workspaceId)) {
+        return res.status(403).json({ error: 'Department portals can only publish forms in their own workspace.' });
+      }
+      if (/^(staffacc_|deptacc_|staffptl_|stuidx_|delform_)/.test(formId)) {
+        return res.status(400).json({ error: 'Reserved internal form ID is not allowed.' });
+      }
       if (!form || typeof form !== 'object' || form.id !== formId) {
         return res.status(400).json({ error: 'Form payload id must match route formId.' });
       }
       const saved = sharedFormStore.upsertPublicForm({
-        workspaceId: String(workspaceId || ''),
+        workspaceId: targetWsId,
         form,
         branding,
       });
@@ -2052,8 +2283,18 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     }
   });
 
-  app.delete('/api/public-forms/:formId', (req, res) => {
-    const workspaceId = typeof req.query.orgId === 'string' ? req.query.orgId : '';
+  app.delete('/api/public-forms/:formId', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
+    const requestedOrgId = typeof req.query.orgId === 'string' ? req.query.orgId.trim() : '';
+    const workspaceId =
+      actor.role === 'department' && actor.workspaceId
+        ? requestedOrgId && requestedOrgId !== actor.workspaceId
+          ? ''
+          : actor.workspaceId
+        : requestedOrgId;
+    if (actor.role === 'department' && !workspaceId) {
+      return res.status(403).json({ ok: false, error: 'Cannot delete a form belonging to another department.' });
+    }
     const deleted = sharedFormStore.deleteForm(workspaceId, req.params.formId);
     universityStore.deleteFormFromWorkspace(workspaceId, req.params.formId);
     if (workspaceId) {
@@ -2063,9 +2304,19 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // 9b. Strictly Form-Scoped Online Certificate Persistence (never shared across forms)
-  app.get('/api/certificates/:workspaceId/:formId', (req, res) => {
+  app.get('/api/certificates/:workspaceId/:formId', requireAnyPortalUser, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
     const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
     const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
+    if (actor.role === 'department' && actor.workspaceId !== workspaceId) {
+      return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate access.' });
+    }
+    if (
+      actor.role === 'staff' &&
+      !(Array.isArray(actor.assignedFormIds) && actor.assignedFormIds.includes(formId))
+    ) {
+      return res.status(403).json({ ok: false, error: 'Not assigned to this form certificate.' });
+    }
     const record = certificateStore.getCertificate(workspaceId, formId);
     if (!record) {
       return res.json({ ok: true, found: false });
@@ -2080,20 +2331,13 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     });
   });
 
-  app.put('/api/certificates/:workspaceId/:formId', (req, res) => {
+  app.put('/api/certificates/:workspaceId/:formId', requireAdminOrDepartment, (req, res) => {
     try {
+      const actor = (req as AuthedExpressRequest).portalActor!;
       const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
       const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
-      const bearer = extractBearerToken(req.headers.authorization);
-      if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
-        const verified = universityStore.verifyDepartmentSession(bearer);
-        if (!verified.ok || verified.session.workspaceId !== workspaceId) {
-          return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate write.' });
-        }
-      } else if (bearer && staffStore.verifySession(bearer)) {
-        // Authorized staff session
-      } else if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
-        return res.status(403).json({ ok: false, error: 'Unauthorized certificate save request.' });
+      if (actor.role === 'department' && actor.workspaceId !== workspaceId) {
+        return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate write.' });
       }
       const cfg = req.body?.certificateConfig;
       const saved = certificateStore.saveCertificate({
@@ -2110,19 +2354,12 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     }
   });
 
-  app.delete('/api/certificates/:workspaceId/:formId', (req, res) => {
+  app.delete('/api/certificates/:workspaceId/:formId', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
     const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId.trim() : '';
     const formId = typeof req.params.formId === 'string' ? req.params.formId.trim() : '';
-    const bearer = extractBearerToken(req.headers.authorization);
-    if (bearer && universityStore.isActiveDepartmentToken(bearer)) {
-      const verified = universityStore.verifyDepartmentSession(bearer);
-      if (!verified.ok || verified.session.workspaceId !== workspaceId) {
-        return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate delete.' });
-      }
-    } else if (bearer && staffStore.verifySession(bearer)) {
-      // Authorized staff session
-    } else if (req.headers['x-requested-with'] !== 'DeptOS-Admin') {
-      return res.status(403).json({ ok: false, error: 'Unauthorized certificate delete request.' });
+    if (actor.role === 'department' && actor.workspaceId !== workspaceId) {
+      return res.status(403).json({ ok: false, error: 'Unauthorized workspace certificate delete.' });
     }
     const deleted = certificateStore.deleteCertificate(workspaceId, formId);
     return res.json({ ok: true, deleted });
@@ -2139,13 +2376,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     res.json({ ok: true, deletedFormIds });
   });
 
-  app.post('/api/public-forms/deleted-ids', (req, res) => {
-    const bearer = extractBearerToken(req.headers.authorization);
-    const hasDeptSession = Boolean(bearer && universityStore.isActiveDepartmentToken(bearer));
-    const hasStaffSession = Boolean(bearer && staffStore.verifySession(bearer));
-    if (!hasDeptSession && !hasStaffSession && req.headers['x-requested-with'] !== 'DeptOS-Admin') {
-      return res.status(403).json({ ok: false, error: 'Unauthorized deleted-ids sync request.' });
-    }
+  app.post('/api/public-forms/deleted-ids', requireAdminOrDepartment, (req, res) => {
     const rawIds = Array.isArray(req.body?.deletedFormIds) ? req.body.deletedFormIds : [];
     const cleanIds = rawIds
       .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
@@ -2165,6 +2396,9 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   app.get('/api/public-forms/:formId', (req, res) => {
+    if (/^(staffacc_|deptacc_|staffptl_|stuidx_|delform_)/.test(req.params.formId)) {
+      return res.status(404).json({ error: 'Form not found or not published.' });
+    }
     const orgId = typeof req.query.orgId === 'string' ? req.query.orgId : undefined;
     const found = sharedFormStore.getPublicForm(req.params.formId, orgId);
     if (!found) {
@@ -2177,6 +2411,15 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   app.post('/api/public-forms/:formId/submissions', (req, res) => {
+    if (/^(staffacc_|deptacc_|staffptl_|stuidx_|delform_)/.test(req.params.formId)) {
+      return res.status(404).json({ error: 'Form not found or not published.' });
+    }
+    const clientIp = getTrustedClientIp(req);
+    if (!publicSubmitLimiter.consume(clientIp).allowed) {
+      return res.status(429).json({
+        error: 'Too many form submissions from this device. Please wait a few minutes and try again.',
+      });
+    }
     const orgId =
       typeof req.body?.orgId === 'string'
         ? req.body.orgId
@@ -2199,11 +2442,18 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     res.status(201).json(result);
   });
 
-  app.get('/api/public-submissions', (req, res) => {
+  app.get('/api/public-submissions', requireAdminOrDepartment, (req, res) => {
+    const actor = (req as AuthedExpressRequest).portalActor!;
     const orgId = typeof req.query.orgId === 'string' ? req.query.orgId : '';
     const formId = typeof req.query.formId === 'string' ? req.query.formId : undefined;
     if (!orgId) {
       return res.status(400).json({ error: 'orgId query parameter is required.' });
+    }
+    if (actor.role === 'department' && actor.workspaceId !== orgId) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Department portals can only read submissions from their own workspace.',
+      });
     }
     const records = sharedFormStore.listWorkspaceSubmissions(orgId, formId);
     res.json({ ok: true, records });
@@ -2219,7 +2469,6 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   });
 
   // Privacy-safe exact-match student registration lookup for One-Tap Student Hub
-  const studentLookupHits = new Map<string, { count: number; resetAt: number }>();
   app.get('/api/student-portal/lookup', (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (!q || q.length > 160) {
@@ -2237,24 +2486,12 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         results: [],
       });
     }
-    const clientIp =
-      String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
-        .split(',')[0]
-        .trim() || 'unknown';
-    const now = Date.now();
-    const bucket = studentLookupHits.get(clientIp);
-    if (bucket && now < bucket.resetAt) {
-      if (bucket.count >= 60) {
-        return res.status(429).json({ ok: false, error: 'Too many lookups. Please wait a minute and try again.' });
-      }
-      bucket.count += 1;
-    } else {
-      studentLookupHits.set(clientIp, { count: 1, resetAt: now + 60_000 });
+    const clientIp = getTrustedClientIp(req);
+    if (!studentLookupLimiter.consume(clientIp).allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many lookups. Please wait a minute and try again.' });
     }
 
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000').split(',')[0].trim();
-    const origin = `${proto}://${host}`;
+    const origin = validateExternalOriginFromReq(req);
     const results = sharedFormStore.lookupStudentRegistrations(q, origin);
     return res.json({ ok: true, results });
   });
@@ -2269,22 +2506,12 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
         error: 'Enter your exact Registration Number, University Email, or Verification Pass ID.',
       });
     }
-    const clientIp =
-      String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
-        .split(',')[0]
-        .trim() || 'unknown';
-    const now = Date.now();
-    const bucket = studentLookupHits.get(clientIp);
-    if (bucket && now < bucket.resetAt) {
-      if (bucket.count >= 60) {
-        return res.status(429).json({
-          ok: false,
-          error: 'Too many certificate lookups from this device. Please wait a minute and try again.',
-        });
-      }
-      bucket.count += 1;
-    } else {
-      studentLookupHits.set(clientIp, { count: 1, resetAt: now + 60_000 });
+    const clientIp = getTrustedClientIp(req);
+    if (!studentLookupLimiter.consume(clientIp).allowed) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many certificate lookups from this device. Please wait a minute and try again.',
+      });
     }
 
     const result = sharedFormStore.lookupRegisteredCertificateClaim(req.params.formId, q, orgId);
@@ -2294,11 +2521,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return res.json(result);
   });
 
-  app.post('/api/student-portal/sync-index', (req, res) => {
-    const requestedWith = String(req.headers['x-requested-with'] || '');
-    if (requestedWith !== 'DeptOS-Admin') {
-      return res.status(403).json({ ok: false, error: 'Unauthorized student index sync request.' });
-    }
+  app.post('/api/student-portal/sync-index', requireAdminOrDepartment, (req, res) => {
     const body = req.body as { entries?: unknown };
     if (!body || !Array.isArray(body.entries)) {
       return res.status(400).json({ ok: false, error: 'entries array is required.' });
@@ -2334,6 +2557,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       if (!isAllowedGoogleScrapeRedirect(currentUrl, allowGoogleUserContent)) {
         throw new Error('Blocked redirect to non-Google host.');
       }
+      await assertPublicRoutableHostDns(currentUrl);
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 10000);
       try {
@@ -2371,7 +2595,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     throw new Error('Too many redirects while contacting Google.');
   };
 
-  app.post('/api/google-forms/scrape', async (req, res) => {
+  app.post('/api/google-forms/scrape', requireAnyPortalUser, async (req, res) => {
     try {
       const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
       const validated = validateGoogleFormUrl(rawUrl);
@@ -2412,7 +2636,7 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     }
   });
 
-  app.post('/api/google-forms/scrape-responses', async (req, res) => {
+  app.post('/api/google-forms/scrape-responses', requireAnyPortalUser, async (req, res) => {
     try {
       const rawSheetUrl = typeof req.body?.sheetUrl === 'string' ? req.body.sheetUrl.trim() : '';
       const rawCsvText = typeof req.body?.csvText === 'string' ? req.body.csvText : '';
@@ -2474,16 +2698,27 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     return candidates.find((candidate) => fs.existsSync(candidate)) || null;
   };
 
-  const serveStudentGuidePdf = (req: express.Request, res: express.Response) => {
+  let cachedStudentGuide: { path: string; mtimeMs: number; bytes: Buffer; etag: string } | null = null;
+
+  const serveStudentGuidePdf = async (req: express.Request, res: express.Response) => {
     const pdfPath = resolveStudentGuidePdfPath();
     if (!pdfPath) {
       return res.status(404).json({ error: 'Student Portal Guide PDF is not available.' });
     }
     try {
-      const pdfBytes = fs.readFileSync(pdfPath);
+      const stat = await fs.promises.stat(pdfPath);
+      if (!cachedStudentGuide || cachedStudentGuide.path !== pdfPath || cachedStudentGuide.mtimeMs !== stat.mtimeMs) {
+        const pdfBytes = await fs.promises.readFile(pdfPath);
+        const etag = `"${crypto.createHash('sha256').update(pdfBytes).digest('hex').slice(0, 24)}"`;
+        cachedStudentGuide = { path: pdfPath, mtimeMs: stat.mtimeMs, bytes: pdfBytes, etag };
+      }
+      const { bytes: pdfBytes, etag } = cachedStudentGuide;
       if (String(req.query.format || '').toLowerCase() === 'base64') {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('ETag', etag);
+        if (req.headers['if-none-match'] === etag) {
+          return res.status(304).end();
+        }
         return res.json({
           ok: true,
           filename: 'UETMEvents_Student_Portal_Guide.pdf',
@@ -2493,12 +2728,16 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
       const asAttachment = String(req.query.download || '') === '1';
       res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
       res.setHeader('Content-Length', String(pdfBytes.length));
       res.setHeader(
         'Content-Disposition',
         `${asAttachment ? 'attachment' : 'inline'}; filename="UETMEvents_Student_Portal_Guide.pdf"`
       );
-      res.setHeader('Cache-Control', 'no-store');
       return res.status(200).end(pdfBytes);
     } catch {
       return res.status(500).json({ error: 'Unable to read Student Portal Guide PDF.' });
@@ -2506,6 +2745,22 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   };
 
   app.get('/api/student-guide-pdf', serveStudentGuidePdf);
+
+  // Sanitized JSON body / syntax error handler so Express never returns HTML stack traces
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!err) return next();
+    const errObj = err as { type?: string; status?: number; message?: string };
+    if (req.path.startsWith('/api/')) {
+      if (errObj.type === 'entity.too.large' || errObj.status === 413) {
+        return res.status(413).json({ error: 'Request payload exceeds the maximum allowed size.' });
+      }
+      if (errObj.status === 400 || err instanceof SyntaxError) {
+        return res.status(400).json({ error: 'Invalid JSON request body.' });
+      }
+      return res.status(500).json({ error: 'Unexpected request processing error.' });
+    }
+    return next(err);
+  });
 
   // Prevent any unmatched /api/* route from falling through to HTML SPA index.html
   app.all('/api/*', (_req, res) => {
@@ -2539,25 +2794,132 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    // Stream-compress immutable static text assets (JS/CSS/HTML/SVG/JSON) in production
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      if (!/\.(?:js|mjs|css|html|svg|json|txt)$/i.test(req.path) && req.path !== '/') {
+        return next();
+      }
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      const encoding: 'br' | 'gzip' | null = /\bbr\b/i.test(acceptEncoding)
+        ? 'br'
+        : /\bgzip\b/i.test(acceptEncoding)
+          ? 'gzip'
+          : null;
+      if (!encoding) return next();
+      const targetPath = path.resolve(distPath, `.${req.path === '/' ? '/index.html' : req.path}`);
+      if (!targetPath.startsWith(distPath + path.sep)) return next();
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) return next();
+      const ext = path.extname(targetPath).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        '.js': 'application/javascript; charset=utf-8',
+        '.mjs': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.html': 'text/html; charset=utf-8',
+        '.svg': 'image/svg+xml',
+        '.json': 'application/json; charset=utf-8',
+        '.txt': 'text/plain; charset=utf-8',
+      };
+      const mime = mimeMap[ext];
+      if (!mime || !COMPRESSIBLE_CONTENT_TYPE_RE.test(mime)) return next();
+      const stat = fs.statSync(targetPath);
+      if (stat.size < 1024) return next();
+      const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${encoding}"`;
+      if (req.path.startsWith('/assets/') && !req.path.startsWith('/assets/aistudio/')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (ext === '.html' || req.path === '/sw.js' || req.path === '/manifest.json') {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      }
+      res.setHeader('ETag', etag);
+      res.setHeader('Vary', 'Accept-Encoding');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Encoding', encoding);
+      const stream = fs.createReadStream(targetPath);
+      const compressor =
+        encoding === 'br'
+          ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+          : zlib.createGzip({ level: 6 });
+      stream.on('error', () => {
+        if (!res.headersSent) next();
+      });
+      compressor.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      stream.pipe(compressor).pipe(res);
+      return;
+    });
+    app.use(
+      express.static(distPath, {
+        etag: true,
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.endsWith('/index.html') || normalized.endsWith('/sw.js') || normalized.endsWith('/manifest.json')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (normalized.includes('/assets/') && !normalized.includes('/assets/aistudio/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   const server = http.createServer(app);
+  // Tune keep-alive and request timeouts so slow/half-open mobile connections cannot stall or exhaust sockets
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
 
   // Real-time Gemini 3.8 Live Voice WebSocket Bridge (/ws/gemini-live)
-  const liveWss = new WebSocketServer({ noServer: true });
+  const MAX_LIVE_WS_TOTAL = 20;
+  const MAX_LIVE_WS_PER_IP = 3;
+  const liveWsPerIpCount = new Map<string, number>();
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 
-  server.on('upgrade', (request, socket, head) => {
+  server.on('upgrade', async (request, socket, head) => {
     try {
       const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-      if (url.pathname === '/ws/gemini-live') {
-        liveWss.handleUpgrade(request, socket, head, (ws) => {
-          liveWss.emit('connection', ws, request);
-        });
+      if (url.pathname !== '/ws/gemini-live') {
+        return;
       }
+      const queryToken = (url.searchParams.get('token') || '').trim();
+      const authHeader =
+        typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
+          ? request.headers.authorization
+          : queryToken
+            ? `Bearer ${queryToken}`
+            : undefined;
+      const actor = await authenticatePortalRequest(
+        { headers: { authorization: authHeader } },
+        portalStoreResolvers
+      );
+      if (!actor) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const clientIp = getTrustedClientIp(request);
+      const ipCount = liveWsPerIpCount.get(clientIp) || 0;
+      if (liveWss.clients.size >= MAX_LIVE_WS_TOTAL || ipCount >= MAX_LIVE_WS_PER_IP) {
+        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      liveWsPerIpCount.set(clientIp, ipCount + 1);
+      liveWss.handleUpgrade(request, socket, head, (ws) => {
+        (ws as WebSocket & { _clientIp?: string })._clientIp = clientIp;
+        liveWss.emit('connection', ws, request);
+      });
     } catch {
       socket.destroy();
     }
@@ -2566,6 +2928,15 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
   liveWss.on('connection', (clientWs: WebSocket) => {
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let closed = false;
+    const clientIp = (clientWs as WebSocket & { _clientIp?: string })._clientIp || 'Unknown';
+    let ipReleased = false;
+    const releaseIpSlot = () => {
+      if (ipReleased) return;
+      ipReleased = true;
+      const cur = liveWsPerIpCount.get(clientIp) || 0;
+      if (cur <= 1) liveWsPerIpCount.delete(clientIp);
+      else liveWsPerIpCount.set(clientIp, cur - 1);
+    };
 
     const safeSend = (payload: Record<string, unknown>) => {
       if (!closed && clientWs.readyState === 1) {
@@ -2584,7 +2955,19 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
       }
     };
 
+    let idleTimer: NodeJS.Timeout | null = null;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        safeSend({ type: 'error', error: 'Live voice session closed due to inactivity.' });
+        closeLiveSession();
+        clientWs.close(1000, 'Idle timeout');
+      }, 5 * 60_000);
+    };
+    resetIdleTimer();
+
     clientWs.on('message', async (rawData) => {
+      resetIdleTimer();
       try {
         const msg = JSON.parse(rawData.toString()) as {
           type?: string;
@@ -2680,11 +3063,15 @@ ${typeof contextSummary === 'string' ? contextSummary.slice(0, 14000) : 'No reco
 
     clientWs.on('close', () => {
       closed = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      releaseIpSlot();
       closeLiveSession();
     });
 
     clientWs.on('error', () => {
       closed = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      releaseIpSlot();
       closeLiveSession();
     });
   });

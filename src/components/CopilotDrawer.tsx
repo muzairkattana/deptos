@@ -28,6 +28,8 @@ import {
   buildOfflineFallbackReply,
   evaluateLocalCopilotCommand,
 } from '../utils/copilotActions';
+import { resilientFetch } from '../utils/networkResilience';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 interface CopilotDrawerProps {
   open: boolean;
@@ -169,18 +171,22 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
         return;
       }
 
-      const res = await fetch('/api/gemini/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: nextHistory.slice(-12).map((m) => ({ role: m.role, text: m.text })),
-          contextSummary: buildContextSummary(),
-          highThinking,
-          conciseness: settings.aiConciseness,
-          deptName: settings.departmentName,
-          universityName: settings.universityName,
-        }),
-      });
+      const res = await resilientFetch(
+        '/api/gemini/copilot',
+        {
+          method: 'POST',
+          headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            messages: nextHistory.slice(-12).map((m) => ({ role: m.role, text: m.text })),
+            contextSummary: buildContextSummary(),
+            highThinking,
+            conciseness: settings.aiConciseness,
+            deptName: settings.departmentName,
+            universityName: settings.universityName,
+          }),
+        },
+        { timeoutMs: 25_000, retries: 0 }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Copilot request failed.');
 

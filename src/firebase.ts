@@ -24,17 +24,33 @@ import {
   tripFirestoreQuotaGuard,
 } from './utils/firestoreQuotaGuard';
 
+import firebaseAppletConfig from '../firebase-applet-config.json';
+
+type FirebaseAppletConfig = {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  storageBucket: string;
+  messagingSenderId: string;
+  appId: string;
+  measurementId?: string;
+  firestoreDatabaseId?: string;
+};
+
+const rawAppletConfig = firebaseAppletConfig as FirebaseAppletConfig;
+
 export const FIREBASE_CONFIG = {
-  apiKey: 'AIzaSyD-ORtu_3qnXt02zQfwjhdGLPfy1RvY-ss',
-  authDomain: 'deptos-uetm.firebaseapp.com',
-  projectId: 'deptos-uetm',
-  storageBucket: 'deptos-uetm.firebasestorage.app',
-  messagingSenderId: '926190679630',
-  appId: '1:926190679630:web:d6879dfa98b1c30849f51f',
-  measurementId: 'G-1PTFZLWLB4',
+  apiKey: rawAppletConfig.apiKey,
+  authDomain: rawAppletConfig.authDomain,
+  projectId: rawAppletConfig.projectId,
+  storageBucket: rawAppletConfig.storageBucket,
+  messagingSenderId: rawAppletConfig.messagingSenderId,
+  appId: rawAppletConfig.appId,
+  ...(rawAppletConfig.measurementId ? { measurementId: rawAppletConfig.measurementId } : {}),
 } as const;
 
 export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
+const FIRESTORE_DATABASE_ID = rawAppletConfig.firestoreDatabaseId?.trim() || undefined;
 
 const isNewApp = getApps().length === 0;
 const app = isNewApp ? initializeApp(FIREBASE_CONFIG) : getApps()[0];
@@ -42,18 +58,20 @@ const app = isNewApp ? initializeApp(FIREBASE_CONFIG) : getApps()[0];
 function createResilientFirestore(): Firestore {
   if (isNewApp && typeof window !== 'undefined') {
     try {
-      return initializeFirestore(app, {
-        experimentalAutoDetectLongPolling: true,
-      });
+      return initializeFirestore(
+        app,
+        { experimentalAutoDetectLongPolling: true },
+        FIRESTORE_DATABASE_ID
+      );
     } catch {
-      return getFirestore(app);
+      return FIRESTORE_DATABASE_ID ? getFirestore(app, FIRESTORE_DATABASE_ID) : getFirestore(app);
     }
   }
-  return getFirestore(app);
+  return FIRESTORE_DATABASE_ID ? getFirestore(app, FIRESTORE_DATABASE_ID) : getFirestore(app);
 }
 
-export const isFirestoreConfigured = true;
-export const db: Firestore | null = createResilientFirestore();
+export const isFirestoreConfigured = Boolean(FIREBASE_CONFIG.projectId && FIREBASE_CONFIG.apiKey);
+export const db: Firestore | null = isFirestoreConfigured ? createResilientFirestore() : null;
 export const auth = getAuth(app);
 export const firebaseApp = app;
 

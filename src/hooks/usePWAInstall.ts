@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  getNetworkProfile,
+  subscribeNetworkProfile,
+  type NetworkProfile,
+} from '../utils/networkResilience';
 
 export interface BeforeInstallPromptEvent extends Event {
   readonly platforms?: string[];
@@ -102,21 +107,16 @@ export function usePWAInstall() {
   };
 }
 
-export function useOnlineStatus(): boolean {
-  const [isOnline, setIsOnline] = useState<boolean>(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+export function useNetworkStatus(): NetworkProfile {
+  const [profile, setProfile] = useState<NetworkProfile>(() => getNetworkProfile());
 
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
-    const onOffline = () => setIsOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
+    return subscribeNetworkProfile(setProfile);
   }, []);
 
-  return isOnline;
+  return profile;
+}
+
+export function useOnlineStatus(): boolean {
+  return useNetworkStatus().isOnline;
 }

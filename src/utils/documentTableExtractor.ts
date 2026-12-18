@@ -23,6 +23,7 @@ import {
   extractExactSpreadsheetCellString,
   isPhoneColumnHeader,
 } from './phoneFormat';
+import { buildPortalAuthHeaders } from './clientAuthHeaders';
 
 export type { ExtractionProgressCallback };
 
@@ -185,13 +186,19 @@ async function extractSpreadsheetFile(file: File): Promise<ExtractedTableDataset
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array', cellNF: true, cellDates: false });
   const sheetName = workbook.SheetNames[0];
-  if (!sheetName) {
+  if (
+    !sheetName ||
+    sheetName === '__proto__' ||
+    sheetName === 'constructor' ||
+    sheetName === 'prototype' ||
+    !Object.prototype.hasOwnProperty.call(workbook.Sheets, sheetName)
+  ) {
     throw new Error('The uploaded spreadsheet has no readable sheets.');
   }
   const sheet = workbook.Sheets[sheetName];
   const grid: string[][] = [];
 
-  if (sheet['!ref']) {
+  if (sheet && sheet['!ref']) {
     const range = XLSX.utils.decode_range(sheet['!ref']);
     const maxRow = Math.min(range.e.r, range.s.r + 550);
     const maxCol = Math.min(range.e.c, range.s.c + 50);
@@ -205,7 +212,7 @@ async function extractSpreadsheetFile(file: File): Promise<ExtractedTableDataset
       let hasAnyValue = false;
       for (let c = range.s.c; c <= maxCol; c += 1) {
         const addr = XLSX.utils.encode_cell({ r, c });
-        const cell = sheet[addr];
+        const cell = Object.prototype.hasOwnProperty.call(sheet, addr) ? sheet[addr] : undefined;
         if (!cell || (cell.v === undefined && !cell.w) || (cell.v === null && !cell.w)) {
           rowCells.push('');
           continue;
@@ -468,7 +475,7 @@ export async function extractViaServerApi(payload: {
 }): Promise<ExtractedTableDataset> {
   const response = await fetch('/api/extract/document-table', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       mode: payload.mode,
       fileName: payload.fileName,

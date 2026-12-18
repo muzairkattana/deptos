@@ -3,6 +3,16 @@ import type { AttendanceMethod, AttendanceStatus } from './attendanceEngine';
 import { applyRecordSessionAttendance, normalizeAttendanceConfig } from './attendanceSessions';
 
 export const OFFLINE_CHECKIN_QUEUE_KEY = 'deptos_offline_checkin_queue_v1';
+export const MAX_CHECKIN_QUEUE_ITEMS = 2_000;
+
+function randomQueueIdSuffix(): string {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return Date.now().toString(36);
+}
 
 export interface QueuedCheckInItem {
   id: string;
@@ -36,7 +46,7 @@ export function enqueueOfflineCheckIn(
     (q) => q.recordId === item.recordId && (q.sessionId || null) === normalizedSession
   );
   const nextEntry: QueuedCheckInItem = {
-    id: item.id || `qci_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    id: item.id || `qci_${Date.now().toString(36)}_${randomQueueIdSuffix()}`,
     recordId: item.recordId,
     formId: item.formId,
     sessionId: normalizedSession,
@@ -113,17 +123,35 @@ export async function flushOfflineCheckInQueue(
 }> {
   const synced: QueuedCheckInItem[] = [];
   const remaining: QueuedCheckInItem[] = [];
+  let consecutiveNetworkFailures = 0;
 
-  for (const item of queue) {
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      remaining.push(...queue.slice(i));
+      break;
+    }
     try {
       await syncItem(item);
       synced.push(item);
+      consecutiveNetworkFailures = 0;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network unavailable';
       remaining.push({
         ...item,
         attempts: item.attempts + 1,
-        lastError: err instanceof Error ? err.message : 'Network unavailable',
+        lastError: msg,
       });
+      if (/offline|network|timed?\s*out|unavailable|failed to fetch|econnreset/i.test(msg)) {
+        consecutiveNetworkFailures += 1;
+        // Fail fast after 2 consecutive outage errors so we don't stall UI or drain phone battery
+        if (consecutiveNetworkFailures >= 2) {
+          remaining.push(...queue.slice(i + 1));
+          break;
+        }
+      } else {
+        consecutiveNetworkFailures = 0;
+      }
     }
   }
 
@@ -157,7 +185,7 @@ export function saveOfflineCheckInQueue(
     if (queue.length === 0) {
       window.localStorage.removeItem(storageKey);
     } else {
-      window.localStorage.setItem(storageKey, JSON.stringify(queue));
+      window.localStorage.setItem(storageKey, JSON.stringify(queue.slice(-MAX_CHECKIN_QUEUE_ITEMS)));
     }
   } catch {
     // Ignore storage quota errors

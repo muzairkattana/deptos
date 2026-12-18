@@ -629,8 +629,17 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
       return;
     }
     const esc = (v: unknown) => {
-      const s = String(v ?? '').replace(/"/g, '""');
-      return /[",\n]/.test(s) ? `"${s}"` : s;
+      let raw = String(v ?? '');
+      const isIntlPhone =
+        raw.startsWith('+') &&
+        /^[+\d()\s.-]{7,24}$/.test(raw) &&
+        raw.replace(/\D/g, '').length >= 7 &&
+        raw.replace(/\D/g, '').length <= 15;
+      if (!isIntlPhone && /^[=+\-@\t\r]/.test(raw)) {
+        raw = `'${raw}`;
+      }
+      const s = raw.replace(/"/g, '""');
+      return /[",\r\n]/.test(raw) ? `"${s}"` : s;
     };
     const headers = [
       'Participant Name',

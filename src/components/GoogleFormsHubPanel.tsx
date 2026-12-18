@@ -29,6 +29,7 @@ import {
   validateGoogleSheetUrl,
 } from '../utils/googleFormScraper';
 import { mapTitledResponsesToRecords, type TitledExternalResponse } from '../utils/formSync';
+import { resilientFetch } from '../utils/networkResilience';
 import {
   fetchGoogleFormStructureViaApi,
   fetchGoogleSheetResponsesViaApi,
@@ -40,6 +41,7 @@ import {
 } from '../services/workspaceAuth';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ParticipantFieldValue } from './ParticipantFieldValue';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 interface GoogleFormsHubPanelProps {
   activeForm: DeptForm;
@@ -184,11 +186,15 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
         }
       }
 
-      const res = await fetch('/api/google-forms/scrape-responses', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetUrl: candidateUrl }),
-      });
+      const res = await resilientFetch(
+        '/api/google-forms/scrape-responses',
+        {
+          method: 'POST',
+          headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ sheetUrl: candidateUrl }),
+        },
+        { timeoutMs: 15_000, retryUnsafe: true, retries: 1 }
+      );
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         responses?: TitledExternalResponse[];
@@ -245,10 +251,12 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
     }
   };
 
-  // Optional 30s live auto-sync polling
+  // Optional 30s live auto-sync polling (pauses automatically when offline or tab is hidden)
   useEffect(() => {
     if (!autoSyncEnabled) return;
     const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       handlePullAndScrapeAll(true).catch(() => {});
     }, 30000);
     return () => window.clearInterval(timer);
@@ -265,11 +273,15 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
 
     setIsScrapingForm(true);
     try {
-      const res = await fetch('/api/google-forms/scrape', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: raw }),
-      });
+      const res = await resilientFetch(
+        '/api/google-forms/scrape',
+        {
+          method: 'POST',
+          headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ url: raw }),
+        },
+        { timeoutMs: 15_000, retryUnsafe: true, retries: 1 }
+      );
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         schema?: ScrapedGoogleFormSchema;
@@ -649,15 +661,17 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <a
-                        href={file.webViewLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1"
-                      >
-                        Open
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                      {/^https?:\/\//i.test(String(file.webViewLink || '').trim()) && (
+                        <a
+                          href={String(file.webViewLink).trim()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1"
+                        >
+                          Open
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         disabled={importingFormId === file.id}
@@ -695,15 +709,17 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
                       {showLiveEmbed ? 'Hide Form Preview' : 'View Live Form'}
                     </button>
                   )}
-                  <a
-                    href={activeForm.googleFormUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-blue-600 hover:underline inline-flex items-center gap-0.5"
-                  >
-                    Open
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {/^https?:\/\//i.test(String(activeForm.googleFormUrl || '').trim()) && (
+                    <a
+                      href={String(activeForm.googleFormUrl).trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-semibold text-blue-600 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      Open
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
               )}
             </div>
@@ -746,9 +762,9 @@ export const GoogleFormsHubPanel: React.FC<GoogleFormsHubPanelProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                 Linked Google Sheet (Responses Scraper)
               </span>
-              {activeForm.googleSheetUrl && (
+              {/^https?:\/\//i.test(String(activeForm.googleSheetUrl || '').trim()) && (
                 <a
-                  href={activeForm.googleSheetUrl}
+                  href={String(activeForm.googleSheetUrl).trim()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-[11px] font-semibold text-emerald-700 hover:underline inline-flex items-center gap-0.5"

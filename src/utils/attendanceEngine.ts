@@ -330,7 +330,10 @@ export function evaluateAttendanceQrScan(params: {
 }
 
 function escapeCsvCell(value: string): string {
-  const str = String(value ?? '');
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

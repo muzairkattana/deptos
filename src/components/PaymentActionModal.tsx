@@ -151,16 +151,21 @@ export const PaymentActionModal: React.FC<PaymentActionModalProps> = ({
   const participantPhone = extractRecordPhone(record, form);
   const regNo = record.data.regNo || record.id;
 
+  const isSafeReceiptImageUrl = (raw?: string): boolean => {
+    const val = String(raw || '').trim();
+    return (
+      /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[a-z0-9+/=\s]+$/i.test(val) ||
+      /^https?:\/\//i.test(val)
+    );
+  };
   const proofAttachments = (record.attachments || []).filter(
     (att) =>
+      isSafeReceiptImageUrl(att.dataUrl) ||
       att.kind === 'screenshot' ||
       att.kind === 'photo' ||
-      att.dataUrl?.startsWith('data:image/') ||
       /receipt|slip|proof|payment|fee|challan|screenshot/i.test(att.name || '')
   );
-  const primaryImageProof = proofAttachments.find(
-    (att) => Boolean(att.dataUrl) && (att.dataUrl.startsWith('data:image/') || att.kind === 'screenshot' || att.kind === 'photo')
-  );
+  const primaryImageProof = proofAttachments.find((att) => isSafeReceiptImageUrl(att.dataUrl));
 
   const quickPresets = Array.from(
     new Set(

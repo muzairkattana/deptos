@@ -2,20 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Mail, MessageSquare, Phone, Send, ArrowLeft, Loader2, WifiOff } from 'lucide-react';
 import { fetchPublicFormFromFirestore } from '../services/firestoreSync';
 import { submitPublicStudentQuery } from '../services/formEmailSync';
-import { sendBrevoSingleEmail } from '../services/brevoClient';
 import { OrgDB } from '../services/orgDb';
 import {
-  buildBrandedEmailHtml,
   DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH,
   isValidEmailAddress,
 } from '../utils/brevoEmailEngine';
-import { appendFormReferenceToSubject } from '../utils/formEmailInbox';
 import {
   cachePublicFormSnapshot,
   readCachedPublicFormSnapshot,
 } from '../utils/offlineSyncEngine';
 import { DEFAULT_SETTINGS } from '../data/seedData';
 import type { DeptForm, DeptSettings } from '../types';
+import { resilientFetch } from '../utils/networkResilience';
 import { SystemLoadingScreen } from './SystemLoadingScreen';
 import { StudioCreditBadge } from './StudioCreditBadge';
 
@@ -131,21 +129,6 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
 
     setSubmitting(true);
     try {
-      let coordinatorEmail = '';
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        try {
-          const stRes = await fetch('/api/brevo/status');
-          if (stRes.ok) {
-            const stData = (await stRes.json()) as {
-              defaultSenderEmail?: string;
-              suggestedReplyTo?: string;
-            };
-            coordinatorEmail = (stData.suggestedReplyTo || stData.defaultSenderEmail || '').trim();
-          }
-        } catch {
-          // Non-blocking fallback
-        }
-      }
       const saveRes = await submitPublicStudentQuery({
         formId: form.id,
         formTitle: form.title,
@@ -153,7 +136,7 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         studentName: studentName.trim(),
         studentEmail: studentEmail.trim().toLowerCase(),
         studentPhone: studentPhone.trim() || undefined,
-        coordinatorEmail: coordinatorEmail || 'uzairkattana@gmail.com',
+        coordinatorEmail: '',
         subject: subject.trim() || `Query regarding ${form.title}`,
         message: message.trim(),
       });
@@ -164,58 +147,27 @@ export const PublicQueryPortal: React.FC<PublicQueryPortalProps> = ({
         return;
       }
 
-      // Also notify the coordinator by email when online & a valid coordinator address is configured (non-blocking)
-      if (!saveRes.queuedOffline && isValidEmailAddress(coordinatorEmail)) {
-        const notifySubject = appendFormReferenceToSubject(
-          `New Student Query: ${subject.trim() || form.title}`,
-          form.id
-        );
-        const notifyHtml = buildBrandedEmailHtml({
-          subject: notifySubject,
-          bodyText: [
-            `A student submitted a query for **${form.title}**.`,
-            '',
-            `Student: ${studentName.trim()}`,
-            `Email: ${studentEmail.trim().toLowerCase()}`,
-            ...(studentPhone.trim() ? [`Phone/WhatsApp: ${studentPhone.trim()}`] : []),
-            '',
-            'Message:',
-            message.trim(),
-            '',
-            'You can reply directly to this email or answer inside your Portal Queries Inbox.',
-          ].join('\n'),
-          settings: branding,
-          recipient: {
-            id: saveRes.thread.id,
-            sourceType: 'contact',
-            email: coordinatorEmail,
-            name: branding.departmentName,
-            regNo: '',
-            formId: form.id,
-            formTitle: form.title,
-            formCategory: form.category || 'General',
-            certificateId: '',
-            verificationCode: '',
-            verificationUrl: '',
-            formUrl: `${window.location.origin}/?form=${encodeURIComponent(form.id)}`,
+      // Notify organizer through server-controlled coordinator email route (non-blocking)
+      if (!saveRes.queuedOffline) {
+        void resilientFetch(
+          '/api/brevo/student-query',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              formId: form.id,
+              formTitle: form.title,
+              studentName: studentName.trim(),
+              studentEmail: studentEmail.trim().toLowerCase(),
+              studentPhone: studentPhone.trim() || undefined,
+              subject: subject.trim() || `Query regarding ${form.title}`,
+              message: message.trim(),
+              departmentName: branding.departmentName,
+            }),
           },
-          includeSummaryCard: false,
-          includeVerificationBox: false,
-          categoryLabel: 'Student Query Alert',
-          replyToEmail: studentEmail.trim().toLowerCase(),
-          formReferenceId: form.id,
-          origin: window.location.origin,
-          forDelivery: true,
-        });
-
-        void sendBrevoSingleEmail({
-          to: { email: coordinatorEmail, name: branding.departmentName },
-          replyTo: { email: studentEmail.trim().toLowerCase(), name: studentName.trim() },
-          subject: notifySubject,
-          htmlContent: notifyHtml,
-          textContent: message.trim(),
-          formReferenceId: form.id,
-          tags: ['student-query', form.id],
+          { timeoutMs: 8_000, retries: 0 }
+        ).catch(() => {
+          // Query already saved to Firestore / local inbox
         });
       }
 

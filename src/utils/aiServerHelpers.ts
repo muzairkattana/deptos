@@ -72,6 +72,7 @@ export function isSafeExternalConnectorUrl(rawUrl: unknown): boolean {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return false;
     if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
 
     const host = parsed.hostname.toLowerCase();
     if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
@@ -81,7 +82,7 @@ export function isSafeExternalConnectorUrl(rawUrl: unknown): boolean {
     if (host.includes(':') || host.startsWith('[')) {
       return false;
     }
-    // Block IPv4 loopback, private, link-local, metadata, and 0.0.0.0
+    // Block IPv4 loopback, private, CGNAT, link-local, metadata, and reserved ranges
     const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
     if (ipv4Match) {
       const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
@@ -89,9 +90,12 @@ export function isSafeExternalConnectorUrl(rawUrl: unknown): boolean {
         a === 0 ||
         a === 10 ||
         a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
         (a === 169 && b === 254) ||
         (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 0) ||
         (a === 192 && b === 168) ||
+        (a === 198 && (b === 18 || b === 19)) ||
         a >= 224
       ) {
         return false;

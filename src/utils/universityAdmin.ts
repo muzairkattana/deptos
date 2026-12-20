@@ -312,12 +312,23 @@ export function buildDepartmentRefPrefix(universityShortName: string, shortCode:
   return `${uni || 'UNIV'}-${dept || 'DEPT'}/${year}`;
 }
 
+function generateRandomSuffixHex(byteLength = 3): string {
+  const bytes = new Uint8Array(byteLength);
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+    throw new Error('Secure cryptographic random generator is unavailable in this environment.');
+  }
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export function buildDepartmentWorkspaceId(shortCode: string): string {
   const slug = String(shortCode || 'dept')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '')
     .slice(0, 12);
-  const suffix = Math.random().toString(36).slice(2, 7);
+  const suffix = generateRandomSuffixHex(3);
   return `ws-dept-${slug || 'unit'}-${suffix}`;
 }
 
@@ -356,19 +367,16 @@ export function buildSocietyWorkspaceId(shortCode: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '')
     .slice(0, 12);
-  const suffix = Math.random().toString(36).slice(2, 7);
+  const suffix = generateRandomSuffixHex(3);
   return `ws-soc-${slug || 'club'}-${suffix}`;
 }
 
 export function generateDepartmentPasswordSalt(): string {
   const bytes = new Uint8Array(16);
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+    throw new Error('Secure cryptographic random generator is unavailable in this environment.');
   }
+  globalThis.crypto.getRandomValues(bytes);
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -376,18 +384,13 @@ export function generateDepartmentPasswordSalt(): string {
 
 async function sha256Hex(input: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
-  if (subtle) {
-    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(input));
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+  if (!subtle) {
+    throw new Error('Secure cryptographic hashing is unavailable in this environment.');
   }
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h >>> 0).toString(16).padStart(8, '0');
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 /**

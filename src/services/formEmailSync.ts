@@ -35,6 +35,12 @@ import {
 
 const LOCAL_KEY_PREFIX = 'deptos_form_emails_v1_';
 
+function randomQueryIdSuffix(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function getLocalKey(workspaceId?: string): string {
   const clean = (workspaceId || 'primary').replace(/[^a-zA-Z0-9_-]/g, '_');
   return `${LOCAL_KEY_PREFIX}${clean}`;
@@ -223,7 +229,7 @@ export async function submitPublicStudentQuery(params: {
   message: string;
 }): Promise<{ ok: true; thread: FormEmailThread; queuedOffline?: boolean } | { ok: false; error: string }> {
   const nowIso = new Date().toISOString();
-  const docId = `fmail-in-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const docId = `fmail-in-${Date.now()}-${randomQueryIdSuffix()}`;
   const thread: FormEmailThread = {
     id: docId,
     formId: params.formId.trim(),
@@ -235,7 +241,7 @@ export async function submitPublicStudentQuery(params: {
     senderName: params.studentName.trim().slice(0, 140),
     senderEmail: params.studentEmail.trim().toLowerCase().slice(0, 254),
     senderPhone: params.studentPhone?.trim().slice(0, 40) || undefined,
-    recipientEmail: params.coordinatorEmail.trim().toLowerCase().slice(0, 254) || 'uzairkattana@gmail.com',
+    recipientEmail: params.coordinatorEmail.trim().toLowerCase().slice(0, 254),
     subject: params.subject.trim().slice(0, 240),
     bodyText: sanitizeInboundEmailText(params.message, 6000),
     replies: [],

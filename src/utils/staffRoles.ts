@@ -247,13 +247,10 @@ function bytesToHex(bytes: Uint8Array): string {
 
 export function generateSaltHex(byteLength = 16): string {
   const bytes = new Uint8Array(byteLength);
-  if (typeof globalThis.crypto?.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < byteLength; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+    throw new Error('Secure cryptographic random generator is unavailable in this environment.');
   }
+  globalThis.crypto.getRandomValues(bytes);
   return bytesToHex(bytes);
 }
 
@@ -288,8 +285,52 @@ export async function computeStaffAccessDocId(usernameInput: string): Promise<st
   return `${STAFF_ACCESS_DOC_PREFIX}${bytesToHex(new Uint8Array(digest)).slice(0, 40)}`;
 }
 
+const STAFF_PBKDF2_PREFIX = 'pbkdf2_v2:';
+const STAFF_PBKDF2_ITERATIONS = 120_000;
+
+async function computeLegacyStaffHash(cleanPasscode: string, salt: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Secure cryptographic hashing is unavailable in this environment.');
+  }
+  const payload = encoder.encode(`deptos-staff-v1:${salt}:${cleanPasscode}`);
+  const digest = await subtle.digest('SHA-256', payload);
+  const round2 = await subtle.digest(
+    'SHA-256',
+    encoder.encode(`${salt}:${bytesToHex(new Uint8Array(digest))}`)
+  );
+  return bytesToHex(new Uint8Array(round2));
+}
+
+async function computePbkdf2StaffHash(cleanPasscode: string, salt: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Secure cryptographic hashing is unavailable in this environment.');
+  }
+  const keyMaterial = await subtle.importKey(
+    'raw',
+    encoder.encode(cleanPasscode),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(`deptos-staff-v2:${salt}`),
+      iterations: STAFF_PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return `${STAFF_PBKDF2_PREFIX}${bytesToHex(new Uint8Array(bits))}`;
+}
+
 /**
- * Deterministic salted SHA-256 hash using WebCrypto (works in browsers & Node 20+).
+ * PBKDF2-SHA256 passcode hashing (120,000 iterations) using WebCrypto (works in browsers & Node 20+).
  * Used for offline/client verification and syncing hashed credentials (never plaintext!).
  */
 export async function hashStaffPasscode(
@@ -298,20 +339,9 @@ export async function hashStaffPasscode(
 ): Promise<{ passcodeHash: string; passcodeSalt: string }> {
   const cleanPasscode = passcode.trim();
   const useSalt = salt || generateSaltHex(16);
-  const encoder = new TextEncoder();
-  const payload = encoder.encode(`deptos-staff-v1:${useSalt}:${cleanPasscode}`);
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new Error('Secure cryptographic hashing is unavailable in this environment.');
-  }
-  const digest = await subtle.digest('SHA-256', payload);
-  // Second round with salt for basic key stretching
-  const round2 = await subtle.digest(
-    'SHA-256',
-    encoder.encode(`${useSalt}:${bytesToHex(new Uint8Array(digest))}`)
-  );
+  const passcodeHash = await computePbkdf2StaffHash(cleanPasscode, useSalt);
   return {
-    passcodeHash: bytesToHex(new Uint8Array(round2)),
+    passcodeHash,
     passcodeSalt: useSalt,
   };
 }
@@ -331,8 +361,13 @@ export async function verifyStaffPasscode(
   expectedHash: string
 ): Promise<boolean> {
   if (!passcode || !salt || !expectedHash) return false;
-  const { passcodeHash } = await hashStaffPasscode(passcode, salt);
-  return constantTimeHexEqual(passcodeHash, expectedHash);
+  const cleanPasscode = passcode.trim();
+  if (expectedHash.startsWith(STAFF_PBKDF2_PREFIX)) {
+    const derived = await computePbkdf2StaffHash(cleanPasscode, salt);
+    return constantTimeHexEqual(derived, expectedHash);
+  }
+  const legacy = await computeLegacyStaffHash(cleanPasscode, salt);
+  return constantTimeHexEqual(legacy, expectedHash);
 }
 
 export async function authenticateStaffLocally(
@@ -386,7 +421,7 @@ export function createStaffAuditLogEntry(params: {
   timestamp?: string;
 }): StaffAuditLogEntry {
   return {
-    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: `audit-${Date.now()}-${generateSaltHex(4)}`,
     timestamp: params.timestamp || new Date().toISOString(),
     actorId: params.actorId,
     actorName: params.actorName,

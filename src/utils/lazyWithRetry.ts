@@ -82,27 +82,32 @@ export function lazyWithRetry<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>
 ): LazyExoticComponent<T> {
   return lazy(async () => {
-    try {
-      return await importer();
-    } catch (firstErr) {
-      if (!isDynamicImportChunkError(firstErr)) {
-        throw firstErr;
-      }
-      // Retry once after a short delay in case of transient network hiccup
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    const retryDelays = [350, 1000];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       try {
         return await importer();
-      } catch (secondErr) {
-        if (isDynamicImportChunkError(secondErr)) {
-          const reloaded = attemptSafeChunkReload();
-          if (reloaded) {
-            // Keep Suspense fallback mounted while browser reloads fresh index.html
-            return await new Promise<{ default: T }>(() => {});
-          }
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportChunkError(err)) {
+          throw err;
         }
-        throw secondErr;
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (isOffline || attempt === retryDelays.length) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
       }
     }
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (!isOffline && isDynamicImportChunkError(lastError)) {
+      const reloaded = attemptSafeChunkReload();
+      if (reloaded) {
+        // Keep Suspense fallback mounted while browser reloads fresh index.html
+        return await new Promise<{ default: T }>(() => {});
+      }
+    }
+    throw lastError;
   });
 }
 

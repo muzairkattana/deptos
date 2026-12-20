@@ -3,10 +3,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
+import {
+  authenticatePortalRequest,
+  getTrustedClientIp,
+  SlidingWindowRateLimiter,
+  validateExternalOriginFromReq,
+  type PortalStoreResolvers,
+} from '../../src/utils/serverAuth.ts';
 
 interface VercelRequest extends IncomingMessage {
   query?: Record<string, string | string[] | undefined>;
   body?: unknown;
+  _deptosStores?: PortalStoreResolvers;
+  _deptosVerifyPublishedForm?: (formId: string) => boolean;
 }
 
 interface VercelResponse extends ServerResponse {
@@ -17,13 +26,43 @@ interface VercelResponse extends ServerResponse {
 const BREVO_API_BASE = 'https://api.brevo.com/v3';
 const DEFAULT_BREVO_SMTP_HOST = 'smtp-relay.brevo.com';
 const DEFAULT_BREVO_SMTP_PORT = 587;
-const DEFAULT_UNIVERSITY_SENDER_EMAIL = 'uzairkattana@gmail.com';
+const DEFAULT_UNIVERSITY_SENDER_EMAIL = '';
 const DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH = '/assets/aistudio/small_logo_3a03b7a5.png';
 const LEGACY_UETM_SITE_LOGO_URL =
   'https://www.uetmardan.edu.pk/uetm/assets/site_img/site/small_logo.png';
 const DEFAULT_PUBLIC_EMAIL_UNIVERSITY_LOGO_URL =
   'https://deptos-uetm.vercel.app/assets/aistudio/small_logo_3a03b7a5.png';
-const FIRESTORE_PROJECT_ID = 'gen-lang-client-0683712399';
+const INTERNAL_PUBLIC_FORM_PREFIX_RE = /^(staffacc_|deptacc_|staffptl_|stuidx_|delform_)/;
+
+function loadAttachedFirebaseConfig(): { projectId: string; databaseId: string } {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      return {
+        projectId: typeof cfg.projectId === 'string' ? cfg.projectId.trim() : '',
+        databaseId: typeof cfg.firestoreDatabaseId === 'string' ? cfg.firestoreDatabaseId.trim() : '',
+      };
+    }
+  } catch {
+    // Fallback to environment variables below
+  }
+  return { projectId: '', databaseId: '' };
+}
+
+const ATTACHED_FIREBASE = loadAttachedFirebaseConfig();
+const FIRESTORE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID?.trim() ||
+  process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+  ATTACHED_FIREBASE.projectId ||
+  'gen-lang-client-0683712399';
+const FIRESTORE_DATABASE_ID =
+  process.env.FIRESTORE_DATABASE_ID?.trim() ||
+  ATTACHED_FIREBASE.databaseId ||
+  '(default)';
 const STRICT_EMAIL_RE = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
 const SAFE_RASTER_DATA_URI_RE =
   /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i;
@@ -103,6 +142,15 @@ let cachedDefaultLogoBase64: string | null = null;
 let defaultLogoLoadAttemptedAt = 0;
 let smtpBlockedCooldownUntil = 0;
 let restBlockedCooldownUntil = 0;
+
+const brevoSendLimiter = new SlidingWindowRateLimiter({
+  maxAttempts: 45,
+  windowMs: 60_000,
+});
+const studentQueryLimiter = new SlidingWindowRateLimiter({
+  maxAttempts: 10,
+  windowMs: 5 * 60_000,
+});
 
 function isSmtpAccountUnactivatedError(errMessage?: string): boolean {
   const msg = String(errMessage || '').toLowerCase();
@@ -362,7 +410,7 @@ function resolveMailConfig(): ResolvedMailConfig {
 
   const smtpUserFallbackWarning =
     Boolean(smtpKey) && !smtpUserIsExplicit
-      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your uzairkattana@gmail.com Brevo account.'
+      ? 'BREVO_SMTP_USER is missing. Set BREVO_SMTP_USER to the SMTP Login (example: xxxxx@smtp-brevo.com) from your configured Brevo account.'
       : undefined;
 
   return {
@@ -915,16 +963,9 @@ async function getVerifiedCatalog(apiKey: string, forceRefresh = false): Promise
 }
 
 function resolvePublicVercelLogoUrlFromReq(req?: VercelRequest): string {
-  const rawHost = String(
-    req?.headers?.['x-forwarded-host'] || req?.headers?.host || ''
-  )
-    .split(',')[0]
-    .trim();
-  const proto = String(req?.headers?.['x-forwarded-proto'] || 'https')
-    .split(',')[0]
-    .trim();
-  if (rawHost) {
-    const candidate = `${proto === 'http' ? 'http' : 'https'}://${rawHost}${DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH}`;
+  if (req) {
+    const safeOrigin = validateExternalOriginFromReq(req);
+    const candidate = `${safeOrigin}${DEFAULT_EMAIL_UNIVERSITY_LOGO_PATH}`;
     if (!isPrivateOrAuthGatedOrigin(candidate)) {
       return candidate;
     }
@@ -1097,6 +1138,8 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
+const MAX_BREVO_RAW_BODY_BYTES = 12 * 1024 * 1024;
+
 async function parseJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object') {
     return req.body as Record<string, unknown>;
@@ -1109,8 +1152,14 @@ async function parseJsonBody(req: VercelRequest): Promise<Record<string, unknown
     }
   }
   const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BREVO_RAW_BODY_BYTES) {
+      throw new Error('Request payload exceeds maximum allowed size (12 MB).');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
@@ -1170,14 +1219,14 @@ async function writeInboundQueryToFirestore(params: {
 }): Promise<{ ok: boolean; docId?: string; error?: string }> {
   const docId = `fmail-in-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const cleanFormId = params.formId.trim();
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanFormId)) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanFormId) || INTERNAL_PUBLIC_FORM_PREFIX_RE.test(cleanFormId)) {
     return { ok: false, error: 'Could not identify a valid target Form ID.' };
   }
 
   let formTitle = 'Form Query';
   let workspaceId = '';
   try {
-    const formUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/publicForms/${encodeURIComponent(cleanFormId)}`;
+    const formUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/publicForms/${encodeURIComponent(cleanFormId)}`;
     const formRes = await fetch(formUrl);
     if (!formRes.ok) {
       return { ok: false, error: `Target form "${cleanFormId}" was not found.` };
@@ -1220,8 +1269,8 @@ async function writeInboundQueryToFirestore(params: {
     data: { mapValue: { fields: dataFields } },
   };
 
-  const docPath = `projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/submissions/${docId}`;
-  const commitUrl = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents:commit`;
+  const docPath = `projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/submissions/${docId}`;
+  const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents:commit`;
   const commitRes = await fetch(commitUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1251,6 +1300,23 @@ async function writeInboundQueryToFirestore(params: {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const action = resolveActionFromReq(req);
   const cfg = resolveMailConfig();
+  const isPublicAction = action === 'inbound' || action === 'student-query';
+
+  if (!isPublicAction) {
+    const actor = await authenticatePortalRequest(req, req._deptosStores);
+    if (!actor) {
+      return sendJson(res, 401, {
+        ok: false,
+        error: 'Authentication required to access email services.',
+      });
+    }
+    if (actor.role !== 'admin' && actor.role !== 'department') {
+      return sendJson(res, 403, {
+        ok: false,
+        error: 'Administrator or Department access required for email operations.',
+      });
+    }
+  }
 
   try {
     // 1. GET /api/brevo/status
@@ -1341,7 +1407,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             smtpBlockedCooldownUntil = 0;
             const defaultEmail = isValidEmailAddress(cfg.senderEmail)
               ? cfg.senderEmail
-              : DEFAULT_UNIVERSITY_SENDER_EMAIL;
+              : '';
             const defaultName = cfg.senderName || 'Department of Computer Science — UET Mardan';
             return sendJson(res, 200, {
               configured: true,
@@ -1750,7 +1816,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         const recipientEmail = isValidEmailAddress(String(item.to || ''))
           ? String(item.to).trim().toLowerCase()
-          : cfg.senderEmail || 'uzairkattana@gmail.com';
+          : cfg.senderEmail || '';
 
         const saved = await writeInboundQueryToFirestore({
           formId: targetFormId,
@@ -1775,10 +1841,180 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
+    // 5b. POST /api/brevo/student-query (Public rate-limited coordinator notification for active form queries)
+    if (action === 'student-query') {
+      const clientIp = getTrustedClientIp(req);
+      const rateCheck = studentQueryLimiter.consume(clientIp);
+      if (!rateCheck.allowed) {
+        return sendJson(res, 429, {
+          ok: false,
+          error: 'Too many query notifications from this device. Please wait a few minutes before retrying.',
+        });
+      }
+
+      const formId = String(body.formId || '').trim();
+      const studentName = sanitizeEmailHeaderText(String(body.studentName || ''), 140);
+      const studentEmail = String(body.studentEmail || '').trim().toLowerCase();
+      const studentPhone = sanitizeEmailHeaderText(String(body.studentPhone || ''), 40);
+      const rawSubject = sanitizeEmailHeaderText(String(body.subject || ''), 200);
+      const message = sanitizePlainText(String(body.message || ''), 4000);
+      const departmentName = sanitizeEmailHeaderText(
+        String(body.departmentName || 'Department Operations'),
+        140
+      );
+
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(formId) || INTERNAL_PUBLIC_FORM_PREFIX_RE.test(formId)) {
+        return sendJson(res, 400, { ok: false, error: 'A valid Form ID is required.' });
+      }
+      if (!studentName || !isValidEmailAddress(studentEmail) || message.length < 5) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'Valid student name, email, and message (5+ chars) are required.',
+        });
+      }
+
+      let verifiedFormTitle = sanitizeEmailHeaderText(String(body.formTitle || ''), 180) || 'Form Query';
+      if (typeof req._deptosVerifyPublishedForm === 'function') {
+        if (!req._deptosVerifyPublishedForm(formId)) {
+          return sendJson(res, 404, { ok: false, error: 'Target form is not published or active.' });
+        }
+      } else {
+        try {
+          const formUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/publicForms/${encodeURIComponent(formId)}`;
+          const formRes = await fetch(formUrl);
+          if (!formRes.ok) {
+            return sendJson(res, 404, { ok: false, error: 'Target form could not be verified.' });
+          }
+          const formDoc = (await formRes.json()) as {
+            fields?: { title?: { stringValue?: string } };
+          };
+          if (formDoc.fields?.title?.stringValue) {
+            verifiedFormTitle = sanitizeEmailHeaderText(formDoc.fields.title.stringValue, 180);
+          }
+        } catch {
+          return sendJson(res, 502, { ok: false, error: 'Unable to verify target form right now.' });
+        }
+      }
+
+      if (cfg.mode === 'none') {
+        return sendJson(res, 200, { ok: true, emailSent: false, reason: 'mail_not_configured' });
+      }
+
+      const catalog = cfg.hasRestApiKey
+        ? await getVerifiedCatalog(cfg.restApiKey, false).catch(() => ({
+            senders: [],
+            authenticatedDomains: [],
+            accountEmail: '',
+            accountName: '',
+            fetchedAt: 0,
+          }))
+        : { senders: [], authenticatedDomains: [], accountEmail: '', accountName: '', fetchedAt: 0 };
+
+      const coordinatorEmail = isValidEmailAddress(cfg.senderEmail)
+        ? cfg.senderEmail
+        : catalog.accountEmail && isValidEmailAddress(catalog.accountEmail)
+          ? catalog.accountEmail
+          : catalog.senders.find((s) => s.active)?.email || '';
+
+      if (!coordinatorEmail) {
+        return sendJson(res, 200, { ok: true, emailSent: false, reason: 'no_coordinator_email' });
+      }
+
+      const senderResolution = resolveVerifiedSender({
+        envSenderEmail: cfg.senderEmail,
+        envSenderName: cfg.senderName || departmentName,
+        verifiedSenders: catalog.senders,
+        authenticatedDomains: catalog.authenticatedDomains,
+        accountEmail: catalog.accountEmail,
+        accountName: catalog.accountName,
+      });
+
+      const senderObj = senderResolution.sender || {
+        name: departmentName || 'Department Portal',
+        email: coordinatorEmail,
+      };
+      const mailSubject = sanitizeEmailHeaderText(
+        `[REF:${formId}] New Student Query: ${rawSubject || verifiedFormTitle}`,
+        220
+      );
+      const safeHtml = `
+        <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#0f172a;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 12px 0;font-size:18px;color:#1e3a8a;">New Student Query — ${escapeEmailHtml(verifiedFormTitle)}</h2>
+          <p style="margin:0 0 12px 0;font-size:14px;"><strong>Department:</strong> ${escapeEmailHtml(departmentName)}</p>
+          <p style="margin:0 0 6px 0;font-size:14px;"><strong>Student:</strong> ${escapeEmailHtml(studentName)}</p>
+          <p style="margin:0 0 6px 0;font-size:14px;"><strong>Email:</strong> ${escapeEmailHtml(studentEmail)}</p>
+          ${studentPhone ? `<p style="margin:0 0 12px 0;font-size:14px;"><strong>Phone:</strong> ${escapeEmailHtml(studentPhone)}</p>` : ''}
+          <div style="margin-top:16px;padding:14px;background:#f8fafc;border-left:4px solid #1e3a8a;border-radius:6px;white-space:pre-wrap;font-size:14px;line-height:1.5;">${escapeEmailHtml(message)}</div>
+        </div>
+      `;
+      const safeText = [
+        `New Student Query for ${verifiedFormTitle} (${departmentName})`,
+        `Student: ${studentName} <${studentEmail}>`,
+        ...(studentPhone ? [`Phone: ${studentPhone}`] : []),
+        '',
+        message,
+      ].join('\n');
+
+      for (const route of getOrderedTransports(cfg)) {
+        if (route === 'smtp' && cfg.hasSmtpConfig) {
+          const smtpRes = await sendViaSmtp(cfg, {
+            sender: senderObj,
+            to: { email: coordinatorEmail, name: departmentName },
+            replyTo: { email: studentEmail, name: studentName },
+            subject: mailSubject,
+            htmlContent: safeHtml,
+            textContent: safeText,
+            tags: ['student-query', formId.slice(0, 32)],
+            formReferenceId: formId,
+          });
+          if (smtpRes.ok) {
+            return sendJson(res, 200, { ok: true, emailSent: true, messageId: smtpRes.messageId });
+          }
+        }
+        if (route === 'api' && cfg.hasRestApiKey) {
+          const upstream = await callBrevoApiWithRetry<{ messageId?: string }>(
+            cfg.restApiKey,
+            '/smtp/email',
+            {
+              method: 'POST',
+              body: {
+                sender: senderObj,
+                to: [{ email: coordinatorEmail, name: departmentName }],
+                replyTo: { email: studentEmail, name: studentName },
+                subject: mailSubject,
+                htmlContent: safeHtml,
+                textContent: safeText,
+                tags: sanitizeBrevoTags(['student-query', formId]),
+              },
+            },
+            1
+          );
+          if (upstream.ok) {
+            return sendJson(res, 200, {
+              ok: true,
+              emailSent: true,
+              messageId: upstream.data?.messageId || '',
+            });
+          }
+        }
+      }
+
+      return sendJson(res, 200, { ok: true, emailSent: false, reason: 'delivery_deferred' });
+    }
+
     if (cfg.mode === 'none') {
       return sendJson(res, 400, {
         error:
           cfg.misplacedSmtpKeyWarning || 'Email service is not configured on the server.',
+      });
+    }
+
+    // Enforce per-IP/origin rate limiting on outbound administrative email actions
+    const adminRateCheck = brevoSendLimiter.consume(getTrustedClientIp(req));
+    if (!adminRateCheck.allowed) {
+      return sendJson(res, 429, {
+        ok: false,
+        error: 'Email service rate limit exceeded. Please wait a minute and retry.',
       });
     }
 
@@ -1791,7 +2027,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             'Sender registration requires BREVO_API_KEY on the server. Verify your sender directly in Brevo → Senders & IP → Senders.',
         });
       }
-      const rawEmail = String(body.email || cfg.senderEmail || DEFAULT_UNIVERSITY_SENDER_EMAIL)
+      const rawEmail = String(body.email || cfg.senderEmail || '')
         .trim()
         .toLowerCase();
       const rawName =
@@ -1845,14 +2081,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ? String(requested?.email).trim().toLowerCase()
         : isValidEmailAddress(cfg.senderEmail)
           ? cfg.senderEmail
-          : DEFAULT_UNIVERSITY_SENDER_EMAIL;
+          : '';
       const smtpName =
         sanitizeEmailHeaderText(
           requested?.name || cfg.senderName || 'Department of Computer Science — UET Mardan',
           100
         ) || 'Department Portal';
       return {
-        sender: { name: smtpName, email: smtpEmail },
+        sender: smtpEmail ? { name: smtpName, email: smtpEmail } : null,
         fallbackApplied: false,
       } as ResolvedVerifiedSenderResult;
     };
@@ -2753,8 +2989,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     return sendJson(res, 404, { error: 'Unknown email action.' });
   } catch (err) {
+    console.error('[brevo-handler] Request error:', err instanceof Error ? err.message : err);
     return sendJson(res, 500, {
-      error: err instanceof Error ? err.message : 'Email service request failed.',
+      error: 'Email service request failed.',
     });
   }
 }

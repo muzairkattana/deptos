@@ -21,6 +21,7 @@ import {
   sanitizeBrevoTags,
   type BrevoAttachmentInput,
 } from '../utils/brevoEmailEngine';
+import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 
 function sanitizeHeader(v: string): string {
   return String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -329,7 +330,7 @@ export async function dispatchParticipantCertificate(params: {
     try {
       const res = await fetch('/api/apps-script-proxy', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
         body: JSON.stringify({
           webhookUrl: settings.appsScriptUrl.trim(),
           payload: {
@@ -372,7 +373,7 @@ export async function dispatchParticipantCertificate(params: {
     try {
       const res = await fetch('/api/connector-proxy', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }, { excludeStaff: true }),
         body: JSON.stringify({
           endpointUrl: settings.externalEndpointUrl.trim(),
           authHeader: settings.externalAuthHeader || undefined,

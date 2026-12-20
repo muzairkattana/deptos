@@ -304,15 +304,22 @@ export const GoogleDriveBrowserPanel: React.FC<GoogleDriveBrowserPanelProps> = (
                     </p>
                   </div>
                 </div>
-                <a
-                  href={file.webViewLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[34px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
-                >
-                  Open
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {(() => {
+                  const safeHref = /^https?:\/\//i.test(String(file.webViewLink || '').trim())
+                    ? String(file.webViewLink).trim()
+                    : '';
+                  return safeHref ? (
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[34px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    >
+                      Open
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : null;
+                })()}
               </div>
             );
           })}

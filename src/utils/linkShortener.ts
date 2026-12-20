@@ -1,4 +1,5 @@
 export type ShortLinkProvider = 'tinyurl' | 'isgd' | 'builtin';
+import { buildPortalAuthHeaders } from './clientAuthHeaders';
 
 export interface ShortenLinkResult {
   shortUrl: string;
@@ -196,7 +197,7 @@ export async function shortenFormShareUrl(params: {
     try {
       const response = await fetch('/api/shorten-link', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildPortalAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           url: longUrl,
           formId,

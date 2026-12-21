@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import QRCode from 'qrcode';
 import {
   Check,
   CheckCircle2,
@@ -205,7 +204,8 @@ export const MobileInstallModal: React.FC<MobileInstallModalProps> = ({
   useEffect(() => {
     if (!open || !appUrl) return;
     let active = true;
-    QRCode.toDataURL(appUrl, { width: 220, margin: 1 })
+    void import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL(appUrl, { width: 220, margin: 1 }))
       .then((url) => {
         if (active) setQrDataUrl(url);
       })

@@ -55,6 +55,9 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
+            if (id.includes('preload-helper') || id.includes('rolldown-runtime')) {
+              return 'rolldown-runtime';
+            }
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
               return 'vendor-react';
@@ -65,8 +68,11 @@ export default defineConfig(() => {
             if (id.includes('/xlsx/')) {
               return 'vendor-xlsx';
             }
-            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('pdfjs-dist')) {
-              return 'vendor-pdf';
+            if (id.includes('pdfjs-dist')) {
+              return 'vendor-pdfjs';
+            }
+            if (id.includes('jspdf') || id.includes('html2canvas')) {
+              return 'vendor-jspdf';
             }
             if (id.includes('html5-qrcode') || id.includes('/qrcode/') || id.includes('jszip')) {
               return 'vendor-qr-zip';

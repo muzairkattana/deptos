@@ -2,6 +2,7 @@ import React, { Suspense, startTransition, useCallback, useEffect, useMemo, useR
 import {
   Activity,
   AlertCircle,
+  ArrowLeft,
   Award,
   Building2,
   Check,
@@ -76,7 +77,6 @@ import { OrgDB } from './services/orgDb';
 import { BrandingProvider } from './context/BrandingContext';
 import { useFirebase } from './context/FirebaseContext';
 import { FIREBASE_PROJECT_ID, isFirestoreConfigured } from './firebase';
-import firestoreRulesRaw from '../firestore.rules?raw';
 import {
   authenticateDepartmentViaFirestore,
   authenticateStaffViaFirestore,
@@ -238,10 +238,6 @@ import {
   shouldAutoDispatchOnRecordTransition,
   upsertCertificateRetryJob,
 } from './utils/certificateAutomationEngine';
-import {
-  PersonalQrCertificatePanel,
-  RegisteredQrHallLookupView,
-} from './components/RegisteredQrCertificateClaimView';
 import { CertificateRetryQueueBar } from './components/CertificateRetryQueueBar';
 import {
   bindCertificateConfigToForm,
@@ -253,13 +249,7 @@ import {
   removeFormCertificateOnline,
   saveFormCertificateOnline,
 } from './services/certificateCloudSync';
-import { dispatchParticipantCertificate } from './services/certificateDispatch';
 import { readAndCompressImage } from './utils/imageUpload';
-import {
-  buildEntryVerificationPng,
-  downloadEntryVerificationPdf,
-  downloadEntryVerificationPng,
-} from './services/exports';
 import { extractPublicBranding, mergeIncomingRecords } from './utils/formSync';
 import {
   getResponderVisibleFields,
@@ -277,7 +267,17 @@ import type { BulkEmailInitialScope } from './components/BrevoEmailBroadcastHub'
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { SignInGate, type LoginPortalSection } from './components/SignInGate';
 import { OfflineIndicator } from './components/PWAInstallUI';
-import { fetchDeletedFormIdsShared, resilientFetch } from './utils/networkResilience';
+import {
+  fetchDeletedFormIdsShared,
+  getNetworkProfile,
+  resilientFetch,
+} from './utils/networkResilience';
+import {
+  buildHashUrl,
+  parseTabFromHash,
+  pushTabToHistory,
+  resolveBackNavigation,
+} from './utils/appNavigation';
 import { NotificationCenter } from './components/NotificationCenter';
 import {
   readPersistedSelectedFormId,
@@ -335,7 +335,6 @@ import { readOfflineCheckInQueue as loadOfflineCheckInQueue } from './utils/offl
 import { DynamicFormFieldInput } from './components/DynamicFormFieldInput';
 import { StudioCreditBadge } from './components/StudioCreditBadge';
 import { PublicFormClosedNotice } from './components/PublicFormClosedNotice';
-import { StudentSelfServicePortal } from './components/StudentSelfServicePortal';
 import { SectionLoadingCard, SystemLoadingScreen } from './components/SystemLoadingScreen';
 import { resolveBootLoadingMode } from './utils/loadingScreen';
 import { InlineHeaderSearch } from './components/InlineHeaderSearch';
@@ -420,6 +419,29 @@ const loadFormEmailInboxPanel = () =>
   import('./components/FormEmailInboxPanel').then((m) => ({ default: m.FormEmailInboxPanel }));
 const loadBrevoEmailBroadcastHub = () =>
   import('./components/BrevoEmailBroadcastHub').then((m) => ({ default: m.BrevoEmailBroadcastHub }));
+const loadStudentSelfServicePortal = () =>
+  import('./components/StudentSelfServicePortal').then((m) => ({
+    default: m.StudentSelfServicePortal,
+  }));
+
+const TAB_CHUNK_PREFETCHERS: Partial<Record<TabId, () => Promise<unknown>>> = {
+  university: loadUniversityAdminView,
+  forms: loadFormsView,
+  records: loadRecordsView,
+  attendance: loadAttendanceView,
+  queries: loadFormEmailInboxPanel,
+  tools: loadToolsView,
+  logs: loadLogsView,
+  settings: loadSettingsView,
+};
+
+function prefetchTabChunk(tabId: TabId): void {
+  const loader = TAB_CHUNK_PREFETCHERS[tabId];
+  if (!loader) return;
+  const profile = getNetworkProfile();
+  if (!profile.isOnline || profile.saveData) return;
+  void loader().catch(() => {});
+}
 
 const UniversityAdminView = lazyWithRetry(loadUniversityAdminView);
 const FormsView = lazyWithRetry(loadFormsView);
@@ -433,6 +455,17 @@ const FileDataImporterModal = lazyWithRetry(loadFileDataImporterModal);
 const PublicQueryPortal = lazyWithRetry(loadPublicQueryPortal);
 const FormEmailInboxPanel = lazyWithRetry(loadFormEmailInboxPanel);
 const BrevoEmailBroadcastHub = lazyWithRetry(loadBrevoEmailBroadcastHub);
+const StudentSelfServicePortal = lazyWithRetry(loadStudentSelfServicePortal);
+const PersonalQrCertificatePanel = lazyWithRetry(() =>
+  import('./components/RegisteredQrCertificateClaimView').then((m) => ({
+    default: m.PersonalQrCertificatePanel,
+  }))
+);
+const RegisteredQrHallLookupView = lazyWithRetry(() =>
+  import('./components/RegisteredQrCertificateClaimView').then((m) => ({
+    default: m.RegisteredQrHallLookupView,
+  }))
+);
 
 const ViewLoadingFallback: React.FC = () => <SectionLoadingCard />;
 
@@ -522,7 +555,23 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
 
-  const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    if (typeof window === 'undefined') return 'home';
+    const hashTab = parseTabFromHash(window.location.hash);
+    return hashTab || 'home';
+  });
+  const tabHistoryRef = useRef<TabId[]>([]);
+  const [tabHistoryDepth, setTabHistoryDepth] = useState<number>(0);
+  const loginSectionHistoryRef = useRef<LoginPortalSection[]>([]);
+  const [loginSectionOverride, setLoginSectionOverride] = useState<LoginPortalSection | null>(null);
+  const lastExitPromptAtRef = useRef<number>(0);
+  const navPushInitializedRef = useRef<boolean>(false);
+  const prevOverlayStatesRef = useRef<{
+    searchOpen: boolean;
+    exportOpen: boolean;
+    importerOpen: boolean;
+    studentOpen: boolean;
+  } | null>(null);
   const adminSessionStartedAtRef = useRef<string>(new Date().toISOString());
   const universityDeviceSessionIdRef = useRef<string>(generateStaffSessionId());
   const [universityPortalDevices, setUniversityPortalDevices] = useState<PortalActiveDevice[]>([]);
@@ -2286,29 +2335,38 @@ export default function App() {
     };
   }, [session?.workspaceId, forms]);
 
-  // Gently warm up lazy-loaded tab chunks during browser idle time so switching tabs is instantaneous
+  // Gently warm up only the core workspace tabs when signed in on a fast network
   useEffect(() => {
-    if (booting || publicParams || verifyParams) return;
+    if (booting || publicParams || verifyParams || queryParams || studentPortalOpen) return;
+    if (!session && !staffSession && !departmentSession) return;
+    const net = getNetworkProfile();
+    if (!net.isOnline || net.isSlow || net.saveData) return;
+
     const warmUp = () => {
-      void loadUniversityAdminView();
       void loadFormsView();
       void loadRecordsView();
       void loadAttendanceView();
-      void loadToolsView();
-      void loadLogsView();
-      void loadSettingsView();
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(warmUp, { timeout: 1800 });
+      const id = w.requestIdleCallback(warmUp, { timeout: 2200 });
       return () => w.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(warmUp, 700);
+    const timer = window.setTimeout(warmUp, 1200);
     return () => window.clearTimeout(timer);
-  }, [booting, publicParams, verifyParams]);
+  }, [
+    booting,
+    publicParams,
+    verifyParams,
+    queryParams,
+    studentPortalOpen,
+    session,
+    staffSession,
+    departmentSession,
+  ]);
 
   // === Navigation & Swipe Transitions ===
   const visibleNavItems = useMemo(() => {
@@ -2323,7 +2381,7 @@ export default function App() {
   }, [staffSession, departmentSession]);
 
   const navigateTab = useCallback(
-    (nextTab: TabId) => {
+    (nextTab: TabId, options?: { fromHistory?: boolean }) => {
       if (staffSession && !canRoleAccessTab(staffSession.role, nextTab)) {
         return;
       }
@@ -2333,6 +2391,35 @@ export default function App() {
       if (nextTab === activeTab) return;
       const prevIdx = TAB_ORDER.indexOf(activeTab);
       const nextIdx = TAB_ORDER.indexOf(nextTab);
+      lastExitPromptAtRef.current = 0;
+
+      if (!options?.fromHistory) {
+        const nextHistory = pushTabToHistory(tabHistoryRef.current, activeTab, nextTab);
+        tabHistoryRef.current = nextHistory;
+        setTabHistoryDepth(nextHistory.length);
+        try {
+          const url = buildHashUrl({
+            pathname: window.location.pathname,
+            search: window.location.search,
+            hash: `#${nextTab}`,
+          });
+          window.history.pushState({ deptosNav: true, tab: nextTab }, '', url);
+        } catch {
+          // Ignore history restrictions in sandboxed iframes
+        }
+      } else {
+        try {
+          const url = buildHashUrl({
+            pathname: window.location.pathname,
+            search: window.location.search,
+            hash: `#${nextTab}`,
+          });
+          window.history.replaceState({ deptosNav: true, tab: nextTab }, '', url);
+        } catch {
+          // Ignore history restrictions
+        }
+      }
+
       startTransition(() => {
         setSwipeDir(nextIdx > prevIdx ? 1 : -1);
         setActiveTab(nextTab);
@@ -2406,8 +2493,7 @@ export default function App() {
       result.nextTab !== activeTab &&
       (!staffSession || canRoleAccessTab(staffSession.role, result.nextTab))
     ) {
-      setSwipeDir(result.direction);
-      setActiveTab(result.nextTab);
+      navigateTab(result.nextTab);
     }
   };
 
@@ -4490,6 +4576,208 @@ export default function App() {
     }
   }, []);
 
+  // === Enterprise Back Navigation (Overlays -> Student Portal -> Tab Stack -> Home -> Double-Back Exit) ===
+  const activeLandingTab: TabId = staffSession
+    ? STAFF_ROLE_DEFINITIONS[staffSession.role].defaultTab
+    : departmentSession
+      ? settings.defaultLandingTab || 'home'
+      : 'home';
+  const isAuthenticatedWorkspaceForNav =
+    Boolean(staffSession) ||
+    Boolean(departmentSession) ||
+    ((Boolean(firebaseUser) || isLocalAutostart) && loginOverlaySection === null);
+
+  const navContextRef = useRef({
+    searchOpen,
+    exportFormId,
+    fileImporterOpen,
+    studentPortalOpen,
+    activeTab,
+    landingTab: activeLandingTab,
+    isAuthenticatedWorkspace: isAuthenticatedWorkspaceForNav,
+    navigateTab,
+    handleCloseStudentPortal,
+    showToast,
+  });
+  navContextRef.current = {
+    searchOpen,
+    exportFormId,
+    fileImporterOpen,
+    studentPortalOpen,
+    activeTab,
+    landingTab: activeLandingTab,
+    isAuthenticatedWorkspace: isAuthenticatedWorkspaceForNav,
+    navigateTab,
+    handleCloseStudentPortal,
+    showToast,
+  };
+
+  // Seed a single root history guard so the first Back press warns instead of closing the app
+  useEffect(() => {
+    if (publicParams || verifyParams || queryParams || navPushInitializedRef.current) return;
+    navPushInitializedRef.current = true;
+    try {
+      const currentUrl = buildHashUrl({
+        pathname: window.location.pathname,
+        search: window.location.search,
+        hash: window.location.hash || (isAuthenticatedWorkspaceForNav ? `#${activeTab}` : ''),
+      });
+      if (!window.history.state?.deptosNav) {
+        window.history.replaceState({ deptosRoot: true }, '', currentUrl);
+        window.history.pushState({ deptosNav: true, rootGuard: true, tab: activeTab }, '', currentUrl);
+      }
+    } catch {
+      // Ignore history restrictions in sandboxed iframes
+    }
+  }, [publicParams, verifyParams, queryParams, isAuthenticatedWorkspaceForNav, activeTab]);
+
+  // Push history entries when overlays or Student Portal open after initial mount
+  useEffect(() => {
+    const current = {
+      searchOpen,
+      exportOpen: Boolean(exportFormId),
+      importerOpen: fileImporterOpen,
+      studentOpen: studentPortalOpen,
+    };
+    const prev = prevOverlayStatesRef.current;
+    prevOverlayStatesRef.current = current;
+    if (!prev || publicParams || verifyParams || queryParams) return;
+
+    const openedKey =
+      !prev.searchOpen && current.searchOpen
+        ? 'search'
+        : !prev.exportOpen && current.exportOpen
+          ? 'export'
+          : !prev.importerOpen && current.importerOpen
+            ? 'importer'
+            : !prev.studentOpen && current.studentOpen
+              ? 'student-portal'
+              : null;
+
+    if (openedKey) {
+      try {
+        window.history.pushState(
+          { deptosNav: true, overlay: openedKey },
+          '',
+          window.location.href
+        );
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+  }, [
+    searchOpen,
+    exportFormId,
+    fileImporterOpen,
+    studentPortalOpen,
+    publicParams,
+    verifyParams,
+    queryParams,
+  ]);
+
+  const executeBackStep = useCallback((triggeredByPopState: boolean) => {
+    const ctx = navContextRef.current;
+    const openOverlayIds: string[] = [];
+    if (ctx.exportFormId) openOverlayIds.push('export');
+    if (ctx.fileImporterOpen) openOverlayIds.push('importer');
+    if (ctx.searchOpen) openOverlayIds.push('search');
+
+    const resolution = resolveBackNavigation({
+      openOverlayIds,
+      studentPortalOpen: ctx.studentPortalOpen,
+      isAuthenticatedWorkspace: ctx.isAuthenticatedWorkspace,
+      activeTab: ctx.activeTab,
+      landingTab: ctx.landingTab,
+      tabHistory: tabHistoryRef.current,
+      loginSectionHistory: loginSectionHistoryRef.current,
+      lastExitPromptAt: lastExitPromptAtRef.current,
+    });
+
+    if (resolution.action === 'close-overlay') {
+      if (resolution.overlayId === 'search') setSearchOpen(false);
+      else if (resolution.overlayId === 'importer') setFileImporterOpen(false);
+      else if (resolution.overlayId === 'export') {
+        setExportFormId(null);
+        setExportFilteredRecords(undefined);
+      }
+      return true;
+    }
+
+    if (resolution.action === 'close-student-portal') {
+      ctx.handleCloseStudentPortal();
+      return true;
+    }
+
+    if (resolution.action === 'pop-login-section') {
+      loginSectionHistoryRef.current = loginSectionHistoryRef.current.slice(0, -1);
+      setLoginSectionOverride(resolution.nextLoginSection || 'university');
+      return true;
+    }
+
+    if (resolution.action === 'pop-tab' && resolution.nextTab) {
+      const idx = tabHistoryRef.current.lastIndexOf(resolution.nextTab);
+      const nextHistory = idx >= 0 ? tabHistoryRef.current.slice(0, idx) : [];
+      tabHistoryRef.current = nextHistory;
+      setTabHistoryDepth(nextHistory.length);
+      ctx.navigateTab(resolution.nextTab, { fromHistory: true });
+      return true;
+    }
+
+    if (resolution.action === 'return-home' && resolution.nextTab) {
+      tabHistoryRef.current = [];
+      setTabHistoryDepth(0);
+      ctx.navigateTab(resolution.nextTab, { fromHistory: true });
+      return true;
+    }
+
+    if (resolution.action === 'confirm-exit') {
+      lastExitPromptAtRef.current = Date.now();
+      ctx.showToast(resolution.message || 'Press back again to exit', 'info');
+      if (triggeredByPopState) {
+        try {
+          window.history.pushState(
+            { deptosNav: true, exitGuard: true },
+            '',
+            window.location.href
+          );
+        } catch {
+          // Ignore history restrictions
+        }
+      }
+      return true;
+    }
+
+    lastExitPromptAtRef.current = 0;
+    return false;
+  }, []);
+
+  useEffect(() => {
+    if (publicParams || verifyParams || queryParams) return;
+    const onPopState = () => {
+      executeBackStep(true);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [executeBackStep, publicParams, verifyParams, queryParams]);
+
+  const handleLoginSectionChange = useCallback(
+    (next: LoginPortalSection, previous: LoginPortalSection) => {
+      if (next === previous) return;
+      loginSectionHistoryRef.current = [...loginSectionHistoryRef.current.slice(-9), previous];
+      setLoginSectionOverride(null);
+      try {
+        window.history.pushState(
+          { deptosNav: true, loginSection: next },
+          '',
+          window.location.href
+        );
+      } catch {
+        // Ignore history restrictions
+      }
+    },
+    []
+  );
+
   const executiveDigestWorkspaces = useMemo<ExecutiveDigestWorkspaceInput[]>(() => {
     const activeWsId = session?.workspaceId || PRIMARY_WORKSPACE_ID;
     const result: ExecutiveDigestWorkspaceInput[] = [];
@@ -6558,6 +6846,7 @@ export default function App() {
       const participantName = extractParticipantName(record, targetForm) || 'Participant';
 
       try {
+        const { dispatchParticipantCertificate } = await import('./services/certificateDispatch');
         const res = await dispatchParticipantCertificate({
           form: targetForm,
           record,
@@ -8185,18 +8474,22 @@ export default function App() {
     };
     return (
       <BrandingProvider settings={portalBrandSettings} onUpdateSettings={() => {}}>
-        <StudentSelfServicePortal
-          universityName={portalUniName}
-          universityLogoUrl={portalUniLogo}
-          appShortName={portalShortName}
-          sources={studentPortalSources}
-          isLoadingSources={loadingCrossWorkspaces}
-          firebaseAuthReady={firebaseAuthReady}
-          firebaseUserId={firebaseUser?.uid || null}
-          initialQuery={studentPortalInitialQuery}
-          onExitToLogin={handleCloseStudentPortal}
-          onToast={showToast}
-        />
+        <Suspense
+          fallback={<SystemLoadingScreen mode="workspace" settings={portalBrandSettings} />}
+        >
+          <StudentSelfServicePortal
+            universityName={portalUniName}
+            universityLogoUrl={portalUniLogo}
+            appShortName={portalShortName}
+            sources={studentPortalSources}
+            isLoadingSources={loadingCrossWorkspaces}
+            firebaseAuthReady={firebaseAuthReady}
+            firebaseUserId={firebaseUser?.uid || null}
+            initialQuery={studentPortalInitialQuery}
+            onExitToLogin={handleCloseStudentPortal}
+            onToast={showToast}
+          />
+        </Suspense>
       </BrandingProvider>
     );
   }
@@ -8297,13 +8590,15 @@ export default function App() {
 
                       {/* Direct Type 1 Personal QR Certificate Delivery (PDF, PNG, ZIP & Email) */}
                       {showCertificateClaimPanel && (
-                        <PersonalQrCertificatePanel
-                          form={matchedForm}
-                          record={matchedRecord}
-                          settings={verifySettings}
-                          autoDownload={autoDownloadCertOnScan}
-                          queryUrl={verifyQueryUrl}
-                        />
+                        <Suspense fallback={<SectionLoadingCard label="Loading certificate panel" />}>
+                          <PersonalQrCertificatePanel
+                            form={matchedForm}
+                            record={matchedRecord}
+                            settings={verifySettings}
+                            autoDownload={autoDownloadCertOnScan}
+                            queryUrl={verifyQueryUrl}
+                          />
+                        </Suspense>
                       )}
 
                       {matchedRecord.certificateId && !showCertificateClaimPanel && (
@@ -8352,11 +8647,14 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() =>
-                              void downloadEntryVerificationPng(
-                                matchedForm,
-                                matchedRecord,
-                                verifySettings,
-                                window.location.origin
+                              void import('./services/exports').then(
+                                ({ downloadEntryVerificationPng }) =>
+                                  downloadEntryVerificationPng(
+                                    matchedForm,
+                                    matchedRecord,
+                                    verifySettings,
+                                    window.location.origin
+                                  )
                               )
                             }
                             className="w-full min-h-[46px] rounded-2xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
@@ -8367,11 +8665,14 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() =>
-                              void downloadEntryVerificationPdf(
-                                matchedForm,
-                                matchedRecord,
-                                verifySettings,
-                                window.location.origin
+                              void import('./services/exports').then(
+                                ({ downloadEntryVerificationPdf }) =>
+                                  downloadEntryVerificationPdf(
+                                    matchedForm,
+                                    matchedRecord,
+                                    verifySettings,
+                                    window.location.origin
+                                  )
                               )
                             }
                             className="w-full min-h-[46px] rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
@@ -8854,6 +9155,9 @@ export default function App() {
             // Automatically email the personalized seminar certificate using the same rendered bundle
             if (activeClaimBehavior.autoEmailCertificate) {
               setPublicSubmitStage('Emailing Certificate to Participant…');
+              const { dispatchParticipantCertificate } = await import(
+                './services/certificateDispatch'
+              );
               const dispatchRes = await dispatchParticipantCertificate({
                 form: latestFormForCheck,
                 record: createdRecord,
@@ -8913,6 +9217,9 @@ export default function App() {
             latestFormForCheck.id
           )
         ) {
+          const { dispatchParticipantCertificate } = await import(
+            './services/certificateDispatch'
+          );
           const dispatchRes = await dispatchParticipantCertificate({
             form: latestFormForCheck,
             record: createdRecord,
@@ -9068,6 +9375,7 @@ export default function App() {
           const finalRecordForBadge = createdRecord;
           void (async () => {
             try {
+              const { buildEntryVerificationPng } = await import('./services/exports');
               const pngBadge = await buildEntryVerificationPng(
                 latestFormForCheck,
                 finalRecordForBadge,
@@ -9084,14 +9392,18 @@ export default function App() {
               // Non-blocking: manual download buttons remain available
             }
             window.setTimeout(() => {
-              void downloadEntryVerificationPdf(
-                latestFormForCheck,
-                finalRecordForBadge,
-                publicSettings,
-                window.location.origin
-              ).catch(() => {
-                // Non-blocking: manual download buttons remain available
-              });
+              void import('./services/exports')
+                .then(({ downloadEntryVerificationPdf }) =>
+                  downloadEntryVerificationPdf(
+                    latestFormForCheck,
+                    finalRecordForBadge,
+                    publicSettings,
+                    window.location.origin
+                  )
+                )
+                .catch(() => {
+                  // Non-blocking: manual download buttons remain available
+                });
             }, 450);
           })();
         }
@@ -9370,13 +9682,15 @@ export default function App() {
                   </header>
 
                   {resolveCertificateFormMode(publicForm) === 'registered_qr' ? (
-                    <RegisteredQrHallLookupView
-                      form={publicForm}
-                      settings={publicSettings}
-                      localRecords={publicWs?.records || []}
-                      orgId={publicParams?.orgId}
-                      queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
-                    />
+                    <Suspense fallback={<SectionLoadingCard label="Loading certificate lookup" />}>
+                      <RegisteredQrHallLookupView
+                        form={publicForm}
+                        settings={publicSettings}
+                        localRecords={publicWs?.records || []}
+                        orgId={publicParams?.orgId}
+                        queryUrl={`/?query=${encodeURIComponent(publicForm.id)}${publicParams?.orgId ? `&org=${encodeURIComponent(publicParams.orgId)}` : ''}`}
+                      />
+                    </Suspense>
                   ) : publicSubmitOutcome ? (
                     publicSubmitOutcome.instantCertificateClaim ? (
                       <div
@@ -9576,6 +9890,9 @@ export default function App() {
                                   onClick={async () => {
                                     setPublicCertEmailRetrying(true);
                                     try {
+                                      const { dispatchParticipantCertificate } = await import(
+                                        './services/certificateDispatch'
+                                      );
                                       const retryRes = await dispatchParticipantCertificate({
                                         form: publicForm,
                                         record: publicSubmitOutcome.record,
@@ -9694,6 +10011,9 @@ export default function App() {
                             onClick={async () => {
                               setPublicBadgeDownloading('png');
                               try {
+                                const { downloadEntryVerificationPng } = await import(
+                                  './services/exports'
+                                );
                                 const res = await downloadEntryVerificationPng(
                                   publicForm,
                                   publicSubmitOutcome.record,
@@ -9718,6 +10038,9 @@ export default function App() {
                             onClick={async () => {
                               setPublicBadgeDownloading('pdf');
                               try {
+                                const { downloadEntryVerificationPdf } = await import(
+                                  './services/exports'
+                                );
                                 await downloadEntryVerificationPdf(
                                   publicForm,
                                   publicSubmitOutcome.record,
@@ -10229,7 +10552,8 @@ export default function App() {
           universityLogoUrl={universityLogoUrl}
           isSigningIn={isFirebaseSigningIn || isSigningIn}
           authError={firebaseAuthError}
-          initialSection={loginOverlaySection || 'university'}
+          initialSection={loginSectionOverride || loginOverlaySection || 'university'}
+          onSectionChange={handleLoginSectionChange}
           departmentNotice={departmentForcedLogoutNotice}
           onClearDepartmentNotice={() => setDepartmentForcedLogoutNotice(null)}
           staffNotice={staffForcedLogoutNotice}
@@ -10444,6 +10768,9 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigateTab(item.id)}
+                    onMouseEnter={() => prefetchTabChunk(item.id)}
+                    onFocus={() => prefetchTabChunk(item.id)}
+                    onTouchStart={() => prefetchTabChunk(item.id)}
                     aria-current={active ? 'page' : undefined}
                     aria-label={item.label}
                     title={desktopSidebarCollapsed ? item.label : undefined}
@@ -10594,8 +10921,22 @@ export default function App() {
             className={`sticky top-0 ${searchOpen ? 'z-40' : 'z-30'} pt-safe bg-brand-header-banner`}
           >
             <div className="relative desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[60px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
-              {/* Zone 1: Clean Page Title + Department / Staff Role Subtitle */}
-              <div className="flex items-center gap-3 min-w-0">
+              {/* Zone 1: Clean Page Title + Back Navigation + Department / Staff Role Subtitle */}
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                {(tabHistoryDepth > 0 || activeTab !== activeLandingTab) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      executeBackStep(false);
+                    }}
+                    aria-label="Go back"
+                    title="Back"
+                    data-testid="header-back-button"
+                    className="w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 hover:bg-white text-slate-700 hover:text-[var(--brand-primary)] inline-flex items-center justify-center shrink-0 shadow-2xs transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
                 <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
                   <img
                     data-testid="header-university-logo"
@@ -10813,6 +11154,9 @@ export default function App() {
                     type="button"
                     onClick={async () => {
                       try {
+                        const { default: firestoreRulesRaw } = await import(
+                          '../firestore.rules?raw'
+                        );
                         await navigator.clipboard.writeText(firestoreRulesRaw);
                         setRulesCopiedFromBanner(true);
                         showToast(
@@ -11609,6 +11953,9 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigateTab(item.id)}
+                    onMouseEnter={() => prefetchTabChunk(item.id)}
+                    onFocus={() => prefetchTabChunk(item.id)}
+                    onTouchStart={() => prefetchTabChunk(item.id)}
                     aria-label={item.label}
                     title={item.label}
                     aria-current={active ? 'page' : undefined}

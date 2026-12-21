@@ -98,6 +98,8 @@ export const SystemLoadingScreen: React.FC<SystemLoadingScreenProps> = ({
                 <img
                   src={logoSrc}
                   alt={`${universityName} crest`}
+                  decoding="async"
+                  fetchPriority="high"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain select-none"
                 />

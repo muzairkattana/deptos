@@ -38,19 +38,34 @@ type FirebaseAppletConfig = {
 };
 
 const rawAppletConfig = firebaseAppletConfig as FirebaseAppletConfig;
+const viteEnv =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env as Record<string, string | undefined>)
+    : {};
+
+const envOrConfig = (envKey: string, fallback?: string): string => {
+  const envVal = viteEnv[envKey]?.trim();
+  return envVal || fallback?.trim() || '';
+};
 
 export const FIREBASE_CONFIG = {
-  apiKey: rawAppletConfig.apiKey,
-  authDomain: rawAppletConfig.authDomain,
-  projectId: rawAppletConfig.projectId,
-  storageBucket: rawAppletConfig.storageBucket,
-  messagingSenderId: rawAppletConfig.messagingSenderId,
-  appId: rawAppletConfig.appId,
-  ...(rawAppletConfig.measurementId ? { measurementId: rawAppletConfig.measurementId } : {}),
+  apiKey: envOrConfig('VITE_FIREBASE_API_KEY', rawAppletConfig.apiKey),
+  authDomain: envOrConfig('VITE_FIREBASE_AUTH_DOMAIN', rawAppletConfig.authDomain),
+  projectId: envOrConfig('VITE_FIREBASE_PROJECT_ID', rawAppletConfig.projectId),
+  storageBucket: envOrConfig('VITE_FIREBASE_STORAGE_BUCKET', rawAppletConfig.storageBucket),
+  messagingSenderId: envOrConfig(
+    'VITE_FIREBASE_MESSAGING_SENDER_ID',
+    rawAppletConfig.messagingSenderId
+  ),
+  appId: envOrConfig('VITE_FIREBASE_APP_ID', rawAppletConfig.appId),
+  ...(envOrConfig('VITE_FIREBASE_MEASUREMENT_ID', rawAppletConfig.measurementId)
+    ? { measurementId: envOrConfig('VITE_FIREBASE_MEASUREMENT_ID', rawAppletConfig.measurementId) }
+    : {}),
 } as const;
 
 export const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
-const FIRESTORE_DATABASE_ID = rawAppletConfig.firestoreDatabaseId?.trim() || undefined;
+const FIRESTORE_DATABASE_ID =
+  envOrConfig('VITE_FIREBASE_DATABASE_ID', rawAppletConfig.firestoreDatabaseId) || undefined;
 
 const isNewApp = getApps().length === 0;
 const app = isNewApp ? initializeApp(FIREBASE_CONFIG) : getApps()[0];
@@ -236,6 +251,10 @@ export function formatFirebaseAuthError(error: unknown): string {
       ? String((error as { code?: string }).code || '')
       : '';
   switch (code) {
+    case 'auth/api-key-not-valid':
+    case 'auth/api-key-expired':
+    case 'auth/invalid-api-key':
+      return 'Firebase API key is invalid or expired for the connected project. Update your real Firebase web config in firebase-applet-config.json (or set VITE_FIREBASE_* environment variables on your host) and redeploy.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
@@ -250,8 +269,13 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Email/Password sign-in is not enabled yet for this workspace.';
     case 'auth/network-request-failed':
       return 'Network error. Please check your internet connection and try again.';
-    default:
-      return error instanceof Error ? error.message : 'Sign-in failed. Please try again.';
+    default: {
+      const msg = error instanceof Error ? error.message : '';
+      if (/api[-_\s]?key[-_\s]?not[-_\s]?valid|api[-_\s]?key[-_\s]?expired/i.test(msg)) {
+        return 'Firebase API key is invalid or expired for the connected project. Update your real Firebase web config in firebase-applet-config.json (or set VITE_FIREBASE_* environment variables on your host) and redeploy.';
+      }
+      return msg || 'Sign-in failed. Please try again.';
+    }
   }
 }
 

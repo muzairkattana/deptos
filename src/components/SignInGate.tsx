@@ -35,6 +35,7 @@ interface SignInGateProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onStaffLogin?: (username: string, passcode: string) => Promise<{ ok: boolean; error?: string }>;
   initialSection?: LoginPortalSection;
+  onSectionChange?: (next: LoginPortalSection, previous: LoginPortalSection) => void;
   departmentNotice?: string | null;
   onClearDepartmentNotice?: () => void;
   staffNotice?: string | null;
@@ -145,6 +146,7 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   onDepartmentLogin,
   onStaffLogin,
   initialSection = 'university',
+  onSectionChange,
   departmentNotice = null,
   onClearDepartmentNotice,
   staffNotice = null,
@@ -188,6 +190,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
   }, []);
 
   const handleSwitchSection = (next: LoginPortalSection) => {
+    if (next !== loginSection) {
+      onSectionChange?.(next, loginSection);
+    }
     setLoginSection(next);
     setLocalError(null);
     onClearError?.();
@@ -347,6 +352,8 @@ export const SignInGate: React.FC<SignInGateProps> = ({
             src={LOGIN_CAMPUS_IMAGE}
             alt=""
             aria-hidden="true"
+            decoding="async"
+            fetchPriority="low"
             referrerPolicy="no-referrer"
             onError={() => setHeroImageFailed(true)}
             className="absolute inset-0 w-full h-full object-cover object-center opacity-25 blur-2xl scale-110 select-none pointer-events-none"
@@ -483,6 +490,9 @@ export const SignInGate: React.FC<SignInGateProps> = ({
               <img
                 src={LOGIN_CAMPUS_IMAGE}
                 alt={`${settings.universityName || 'University'} campus watercolor illustration`}
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImageFailed(true)}
                 className="w-full h-full object-contain object-center mix-blend-multiply select-none pointer-events-none"

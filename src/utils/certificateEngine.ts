@@ -1,5 +1,5 @@
-import { jsPDF } from 'jspdf';
-import JSZip from 'jszip';
+import type { jsPDF as JsPdfType } from 'jspdf';
+import type JSZipType from 'jszip';
 import type {
   CertificateConfig,
   CertificateCustomLayer,
@@ -1494,7 +1494,7 @@ export interface RenderCertificateInput {
 export interface RenderedCertificateBundle {
   pngDataUrl: string;
   pdfBase64: string;
-  pdfDoc: jsPDF;
+  pdfDoc: JsPdfType;
   certificateId: string;
   verificationUrl: string;
   fileNameBase: string;
@@ -1988,6 +1988,7 @@ export async function generateCertificateBundle(
   // Use crisp JPEG inside the PDF (shrinks typical 4+ MB PNG-in-PDF down to ~280-450 KB so email
   // delivery on Vercel never hits the 4.5 MB HTTP 413 payload limit even alongside QR badges & flyers).
   const qualities = [0.88, 0.78, 0.68];
+  const { jsPDF } = await import('jspdf');
   let pdfDoc = new jsPDF({
     orientation: pageSpec.orientation,
     unit: 'mm',
@@ -2055,6 +2056,7 @@ export async function downloadCertificatePdf(input: RenderCertificateInput): Pro
 export async function buildCertificateZipBlob(
   bundle: RenderedCertificateBundle
 ): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const pdfArrayBuffer = bundle.pdfDoc.output('arraybuffer');
   const pngBlob = dataUrlToBlob(bundle.pngDataUrl);
@@ -2193,7 +2195,7 @@ export async function downloadAllCertificatesPdf(
   }
 
   const canvas = document.createElement('canvas');
-  let pdfDoc: jsPDF | null = null;
+  let pdfDoc: JsPdfType | null = null;
   let pageSpec: { orientation: 'landscape' | 'portrait'; format: [number, number] } | null = null;
 
   for (let i = 0; i < records.length; i += 1) {
@@ -2211,6 +2213,7 @@ export async function downloadAllCertificatesPdf(
     });
 
     if (!pdfDoc || !pageSpec) {
+      const { jsPDF } = await import('jspdf');
       pageSpec = computeCertificatePdfPageSpec(rendered.canvasWidth, rendered.canvasHeight);
       pdfDoc = new jsPDF({
         orientation: pageSpec.orientation,
@@ -2268,6 +2271,7 @@ export async function downloadAllCertificatesZip(
       : normalizeCertificateConfig(effectiveConfig, detected);
   }
 
+  const { default: JSZip } = await import('jszip');
   const canvas = document.createElement('canvas');
   const zip = new JSZip();
   const usedNames = new Set<string>();
@@ -2442,10 +2446,11 @@ export function resolveBatchCertificateExportPlan(params: {
  */
 export async function packageCertificatePdfsToZip(
   items: ReadonlyArray<{ fileName: string; pdfBytes: Uint8Array | ArrayBuffer }>
-): Promise<JSZip> {
+): Promise<JSZipType> {
   if (items.length === 0) {
     throw new Error('No certificate PDFs provided to package into a ZIP archive.');
   }
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   for (const item of items) {
     const safeName = item.fileName.endsWith('.pdf') ? item.fileName : `${item.fileName}.pdf`;
@@ -2525,6 +2530,7 @@ export async function downloadBatchCertificatesPdfZip(
       showBoundingGuides: false,
     });
 
+    const { jsPDF } = await import('jspdf');
     const pageSpec = computeCertificatePdfPageSpec(rendered.canvasWidth, rendered.canvasHeight);
     const pdfDoc = new jsPDF({
       orientation: pageSpec.orientation,

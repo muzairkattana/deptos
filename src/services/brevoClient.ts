@@ -13,7 +13,6 @@ import {
   hasUploadedCertificateTemplate,
   normalizeCertificateConfig,
 } from '../utils/certificateEngine';
-import { buildEntryVerificationPng } from './exports';
 import { buildPortalAuthHeaders } from '../utils/clientAuthHeaders';
 import { createSingleFlight, resilientFetch } from '../utils/networkResilience';
 
@@ -673,6 +672,7 @@ export async function buildVerificationBadgeAttachment(
   settings: DeptSettings,
   origin?: string
 ): Promise<BrevoAttachmentInput> {
+  const { buildEntryVerificationPng } = await import('./exports');
   const rendered = await buildEntryVerificationPng(form, record, settings, origin);
   const content = rendered.dataUrl.replace(/^data:image\/\w+;base64,/, '');
   return {

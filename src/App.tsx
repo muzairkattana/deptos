@@ -7,6 +7,7 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardList,
   Clock,
   Copy,
@@ -24,6 +25,8 @@ import {
   Lock,
   LogOut,
   Mail,
+  PanelLeft,
+  PanelLeftClose,
   QrCode,
   RefreshCw,
   Search,
@@ -617,7 +620,61 @@ export default function App() {
   );
   const [fileImporterOpen, setFileImporterOpen] = useState(false);
   const [desktopSidebarHovered, setDesktopSidebarHovered] = useState<boolean>(false);
-  const desktopSidebarCollapsed = !desktopSidebarHovered;
+  const [desktopSidebarPinned, setDesktopSidebarPinned] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('deptos_sidebar_pinned_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleDesktopSidebarPin = useCallback(() => {
+    setDesktopSidebarPinned((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('deptos_sidebar_pinned_v1', next ? 'true' : 'false');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const desktopSidebarCollapsed = !desktopSidebarPinned && !desktopSidebarHovered;
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const sidebarPointerRafRef = useRef<number | null>(null);
+  const handleSidebarPointerMove = useCallback((e: React.MouseEvent<HTMLElement>) => {
+    const el = sidebarRef.current;
+    if (!el) return;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (sidebarPointerRafRef.current !== null) {
+      cancelAnimationFrame(sidebarPointerRafRef.current);
+    }
+    sidebarPointerRafRef.current = requestAnimationFrame(() => {
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--dock-mx', `${Math.round(clientX - rect.left)}px`);
+      el.style.setProperty('--dock-my', `${Math.round(clientY - rect.top)}px`);
+      el.dataset.pointerActive = 'true';
+      sidebarPointerRafRef.current = null;
+    });
+  }, []);
+  const handleSidebarPointerLeave = useCallback(() => {
+    const el = sidebarRef.current;
+    if (sidebarPointerRafRef.current !== null) {
+      cancelAnimationFrame(sidebarPointerRafRef.current);
+      sidebarPointerRafRef.current = null;
+    }
+    if (el) {
+      el.dataset.pointerActive = 'false';
+    }
+    setDesktopSidebarHovered(false);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (sidebarPointerRafRef.current !== null) {
+        cancelAnimationFrame(sidebarPointerRafRef.current);
+      }
+    };
+  }, []);
   const lastLocalFormEditRef = useRef<Map<string, number>>(new Map());
   const recentlyDeletedFormIdsRef = useRef<Map<string, number>>(new Map());
   const permanentDeletedFormIdsRef = useRef<Set<string>>(loadPermanentDeletedFormIds());
@@ -1739,9 +1796,50 @@ export default function App() {
           }).catch(() => {});
         }
       }
-    }, 1500);
+    }, 650);
     return () => window.clearTimeout(timer);
   }, [session, forms, records, settings, firebaseUser, quotaGuardState.paused, adminSessionBearerToken, departmentSession?.token]);
+
+  // Ensure Department Coordinator accounts (without Firebase Auth) also mirror form edits live to /api/public-forms
+  useEffect(() => {
+    const activeDept = departmentSessionRef.current;
+    if (!activeDept || firebaseUser || !session || staffSessionRef.current) return;
+    if (hydratedWorkspaceIdRef.current !== session.workspaceId || forms.length === 0) return;
+    if (remoteFormsApplyingRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const pubHeaders = buildPortalAuthHeaders(
+        { 'Content-Type': 'application/json' },
+        { explicitToken: activeDept.token, excludeStaff: true }
+      );
+      if (!pubHeaders.Authorization) return;
+      const branding = extractPublicBranding(settings);
+      const now = Date.now();
+      for (const form of forms) {
+        if (!form.title.trim()) continue;
+        if (
+          isFormPermanentlyDeleted(form.id, permanentDeletedFormIdsRef.current) ||
+          isFormRecentlyDeleted(form.id, recentlyDeletedFormIdsRef.current, now)
+        ) {
+          continue;
+        }
+        const payloadForm = hasAnyActiveQuota(form)
+          ? { ...form, liveQuotaCounts: computeQuotaCounts(form, records) }
+          : form;
+        void fetch(`/api/public-forms/${encodeURIComponent(form.id)}`, {
+          method: 'PUT',
+          headers: pubHeaders,
+          body: JSON.stringify({
+            workspaceId: session.workspaceId,
+            form: payloadForm,
+            branding,
+          }),
+        }).catch(() => {});
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [session, forms, records, settings, firebaseUser, departmentSession?.token]);
 
   // Debounced live sync of branding & workspace settings to Firebase Firestore (deduplicated by hash)
   useEffect(() => {
@@ -6065,6 +6163,59 @@ export default function App() {
         } catch {
           // Network hiccup — retry on next tick
         }
+
+        // Pull live workspace forms & updates made by University Admin or other devices for this department
+        if (current.workspaceId && !cancelled) {
+          try {
+            const wsRes = await fetch(
+              `/api/university/workspaces/${encodeURIComponent(current.workspaceId)}`,
+              { headers: { Authorization: `Bearer ${current.token}` } }
+            );
+            if (wsRes.ok && !cancelled && activeWorkspaceIdRef.current === current.workspaceId) {
+              const wsBody = (await wsRes.json().catch(() => ({}))) as {
+                ok?: boolean;
+                data?: Partial<WorkspacePersistedData> | null;
+              };
+              const remoteForms = Array.isArray(wsBody?.data?.forms) ? wsBody.data!.forms! : null;
+              if (remoteForms && remoteForms.length >= 0) {
+                const now = Date.now();
+                pruneExpiredFormTombstones(recentlyDeletedFormIdsRef.current, now);
+                const scopedRemote = filterItemsByWorkspaceId(
+                  remoteForms.filter(
+                    (f) => f?.id && !isLegacySampleId(f.id) && !permanentDeletedFormIdsRef.current.has(f.id)
+                  ),
+                  current.workspaceId,
+                  PRIMARY_WORKSPACE_ID
+                );
+                const reconciled = reconcileRemoteFormsWithDeletions({
+                  localForms: formsRef.current,
+                  remoteForms: scopedRemote,
+                  previouslyKnownRemoteFormIds: knownRemoteFormIdsRef.current,
+                  permanentDeletedFormIds: permanentDeletedFormIdsRef.current,
+                  recentlyDeletedMap: recentlyDeletedFormIdsRef.current,
+                  lastLocalFormEditMap: lastLocalFormEditRef.current,
+                  workspaceId: current.workspaceId,
+                  mergeExisting: (existing, remote, wsId) =>
+                    existing
+                      ? mergeRemoteFormPreservingCertificate(existing, remote, wsId)
+                      : { ...remote, workspaceId: remote.workspaceId || wsId },
+                  now,
+                });
+                knownRemoteFormIdsRef.current = reconciled.nextKnownRemoteFormIds;
+                if (reconciled.changed) {
+                  remoteFormsApplyingRef.current = true;
+                  formsRef.current = reconciled.nextForms;
+                  setForms(reconciled.nextForms);
+                  window.setTimeout(() => {
+                    remoteFormsApplyingRef.current = false;
+                  }, 1000);
+                }
+              }
+            }
+          } catch {
+            // Non-blocking — retry on next tick/focus
+          }
+        }
       } else if (current.accessDocId && isFirestoreConfigured) {
         const status = await checkDepartmentSessionViaFirestore(
           current.accessDocId,
@@ -6094,24 +6245,30 @@ export default function App() {
       }
     };
 
-    // Pull latest university & department logo immediately on session start as well as on focus/interval
+    // Pull latest branding & workspace forms immediately on session start as well as on focus/online/interval
     if (!isFirestoreQuotaPaused()) {
       void verifyDeptSession();
     }
 
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isFirestoreQuotaPaused()) return;
       void verifyDeptSession();
-    }, 60_000);
+    }, 30_000);
     const onFocus = () => {
       if (!isFirestoreQuotaPaused()) void verifyDeptSession();
     };
+    const onOnline = () => {
+      if (!isFirestoreQuotaPaused()) void verifyDeptSession();
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
     };
   }, [departmentSession, handleDepartmentSignOut]);
 
@@ -6434,11 +6591,29 @@ export default function App() {
     );
     setForms(nextFormsList);
 
-    // Immediately propagate title / status / closedMessage / certificate claim config changes to live public endpoints
+    // Immediately propagate lifecycle OR structural schema edits (add/remove/reorder/type/required/option-count)
+    const fieldStructureChanged =
+      !previous ||
+      previous.fields.length !== normalizedUpdated.fields.length ||
+      previous.fields.some((pf, idx) => {
+        const nf = normalizedUpdated.fields[idx];
+        return (
+          !nf ||
+          pf.id !== nf.id ||
+          pf.type !== nf.type ||
+          pf.required !== nf.required ||
+          (pf.options?.length ?? 0) !== (nf.options?.length ?? 0)
+        );
+      });
     const lifecycleChanged =
       !previous ||
+      fieldStructureChanged ||
       previous.title !== normalizedUpdated.title ||
       previous.status !== normalizedUpdated.status ||
+      previous.category !== normalizedUpdated.category ||
+      (previous.venue || '') !== (normalizedUpdated.venue || '') ||
+      (previous.deadline || '') !== (normalizedUpdated.deadline || '') ||
+      Boolean(previous.preventDuplicates) !== Boolean(normalizedUpdated.preventDuplicates) ||
       (previous.closedMessage || '') !== (normalizedUpdated.closedMessage || '') ||
       (previous.closeAt || '') !== (normalizedUpdated.closeAt || '') ||
       (previous.openAt || '') !== (normalizedUpdated.openAt || '') ||
@@ -10599,6 +10774,8 @@ export default function App() {
   const isStaffPortal = Boolean(staffSession);
   const isDepartmentPortal = !isStaffPortal && Boolean(departmentSession);
   const isUniversityAdmin = !isStaffPortal && !isDepartmentPortal;
+  const activePortalLogoUrl =
+    isUniversityAdmin && activeTab === 'university' ? universityLogoUrl : departmentLogoUrl;
   const activePortalRole = resolveActivePortalRole({
     isStaffPortal,
     staffRole: staffSession?.role,
@@ -10702,17 +10879,24 @@ export default function App() {
       <div
         className={`min-h-screen text-[#0F172A] app-shell-layout${
           desktopSidebarCollapsed ? ' desktop-sidebar-collapsed' : ''
-        }`}
+        }${desktopSidebarPinned ? ' desktop-sidebar-pinned' : ''}`}
       >
-        {/* Sleek Full-Height Hover-Expand Desktop Left Sidebar (Auto-opens on cursor enter, auto-closes on leave) */}
+        {/* Floating Sculpted Glass Engineering Dock (Cursor Spotlight + Fluid Staggered Reveal) */}
         <aside
+          ref={sidebarRef}
           data-testid="desktop-sidebar"
           data-collapsed={desktopSidebarCollapsed ? 'true' : 'false'}
-          onMouseEnter={() => setDesktopSidebarHovered(true)}
-          onMouseMove={() => {
-            if (!desktopSidebarHovered) setDesktopSidebarHovered(true);
+          data-pinned={desktopSidebarPinned ? 'true' : 'false'}
+          data-pointer-active="false"
+          onMouseEnter={(e) => {
+            setDesktopSidebarHovered(true);
+            handleSidebarPointerMove(e);
           }}
-          onMouseLeave={() => setDesktopSidebarHovered(false)}
+          onMouseMove={(e) => {
+            if (!desktopSidebarHovered) setDesktopSidebarHovered(true);
+            handleSidebarPointerMove(e);
+          }}
+          onMouseLeave={handleSidebarPointerLeave}
           onFocus={() => setDesktopSidebarHovered(true)}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -10722,206 +10906,389 @@ export default function App() {
           className="desktop-left-nav"
         >
           <div className="desktop-left-nav-inner">
-            {/* Sidebar Brand Header — Locked Icon Position Across Collapsed & Expanded States */}
-            <div className="desktop-sidebar-header min-h-[60px] border-b border-slate-100 flex items-center px-4 py-2.5 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span aria-hidden="true" className="dock-top-accent" />
+            <span aria-hidden="true" className="dock-cursor-spotlight" />
+
+            {/* Crest Header — Locked 40px Left Rail Axis, Zero Jump on Expand */}
+            <div className="desktop-sidebar-header min-h-[58px] border-b border-slate-200/65 flex items-center px-[13px] py-2 shrink-0 overflow-hidden">
+              <div className="flex items-center gap-3 w-full min-w-0">
                 <button
                   type="button"
                   onClick={() => navigateTab(visibleNavItems[0]?.id || 'home')}
-                  title={appShortName}
-                  className="w-8 h-8 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/70 p-1 flex items-center justify-center shrink-0 hover:border-[var(--brand-primary)]/40 transition-colors"
+                  title={settings.departmentName || appShortName}
+                  className="w-10 h-10 rounded-xl border border-[var(--brand-border)] bg-white p-1.5 flex items-center justify-center shrink-0 shadow-[0_6px_16px_-8px_rgba(var(--brand-primary-rgb),0.36),0_0_0_3px_rgba(var(--brand-primary-rgb),0.06)] hover:border-[var(--brand-primary)] hover:scale-[1.04] active:scale-[0.96] transition-all"
                 >
                   <img
                     data-testid="sidebar-university-logo"
-                    src={universityLogoUrl}
-                    alt={`${settings.universityName} logo`}
+                    src={activePortalLogoUrl}
+                    alt={`${settings.departmentName || settings.universityName} logo`}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
                 </button>
-                {!desktopSidebarCollapsed && (
+                <div className="dock-reveal flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
                   <div className="min-w-0 flex-1">
                     <span
                       data-testid="sidebar-app-name"
-                      className="font-display text-[14px] font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
+                      className="font-display text-[14.5px] font-extrabold tracking-tight text-slate-900 block leading-tight truncate"
                     >
                       {appShortName}
                     </span>
-                    <span className="text-[11px] font-medium text-slate-500 block truncate mt-0.5 leading-tight">
-                      {activeStaffRoleDef ? activeStaffRoleDef.label : settings.departmentName}
+                    <span className="font-mono-tabular text-[10px] font-semibold tracking-[0.05em] text-[var(--brand-primary)] block truncate mt-0.5 leading-tight uppercase">
+                      {activeStaffRoleDef
+                        ? activeStaffRoleDef.label
+                        : settings.refPrefix || 'PORTAL'}
                     </span>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    data-testid="sidebar-pin-toggle-btn"
+                    onClick={toggleDesktopSidebarPin}
+                    aria-label={desktopSidebarPinned ? 'Unpin sidebar' : 'Pin sidebar open'}
+                    title={desktopSidebarPinned ? 'Collapse to rail on leave' : 'Keep sidebar open'}
+                    aria-pressed={desktopSidebarPinned}
+                    className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 transition-all border ${
+                      desktopSidebarPinned
+                        ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-border)] text-[var(--brand-primary)] shadow-2xs'
+                        : 'bg-white/90 border-slate-200/80 text-slate-500 hover:text-[var(--brand-primary)] hover:border-[var(--brand-border)]'
+                    }`}
+                  >
+                    {desktopSidebarPinned ? (
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                    ) : (
+                      <PanelLeft className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
 
-            {/* Scrollable Primary Navigation — Zero Vertical/Horizontal Shift on Hover */}
+            {/* Command Search Launcher — Single Smoothly Expanding Bar */}
+            {!isStaffPortal && (
+              <div className="px-[13px] pt-2 pb-1 shrink-0 overflow-hidden">
+                <button
+                  type="button"
+                  data-testid="sidebar-quick-search-btn"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="Search workspace"
+                  title={desktopSidebarCollapsed ? `Search (${searchShortcutLabel})` : undefined}
+                  className="group w-full h-9 rounded-xl border border-slate-200/85 bg-white/90 hover:bg-[var(--brand-soft-bg)]/65 hover:border-[var(--brand-border)] text-slate-500 hover:text-[var(--brand-text-on-soft)] flex items-center px-[11px] gap-2.5 transition-colors shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden"
+                >
+                  <Search
+                    className="w-[15px] h-[15px] shrink-0"
+                    strokeWidth={2.2}
+                  />
+                  <span className="dock-reveal flex items-center justify-between gap-2 flex-1 min-w-0 overflow-hidden">
+                    <span className="text-[12px] font-medium truncate">
+                      Search workspace…
+                    </span>
+                    <kbd className="font-mono-tabular text-[9.5px] font-semibold text-slate-500 px-1.5 py-0.5 rounded-md bg-slate-50 border border-slate-200 border-b-2 shrink-0 leading-none">
+                      {searchShortcutLabel}
+                    </kbd>
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Schematic Grouped Primary Navigation — Ultra-Snappy Compact Layout */}
             <nav
               aria-label="Primary desktop navigation"
-              className="desktop-left-nav-scroll desktop-sidebar-nav flex flex-col gap-1 px-2.5 py-3"
+              className="desktop-left-nav-scroll desktop-sidebar-nav flex flex-col px-[13px] py-1.5"
             >
-              {visibleNavItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateTab(item.id)}
-                    onMouseEnter={() => prefetchTabChunk(item.id)}
-                    onFocus={() => prefetchTabChunk(item.id)}
-                    onTouchStart={() => prefetchTabChunk(item.id)}
-                    aria-current={active ? 'page' : undefined}
-                    aria-label={item.label}
-                    title={desktopSidebarCollapsed ? item.label : undefined}
-                    className={`desktop-sidebar-nav-btn group w-full h-[38px] px-[13px] rounded-xl text-[13px] flex items-center gap-3 justify-start transition-colors duration-150 whitespace-nowrap shrink-0 overflow-hidden ${
-                      active
-                        ? 'bg-[var(--brand-primary)] text-white font-semibold shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100/90 hover:text-slate-900 font-medium'
-                    }`}
-                  >
-                    <span className="relative inline-flex shrink-0">
-                      <Icon
-                        className={`w-[17px] h-[17px] shrink-0 transition-colors ${
-                          active
-                            ? 'text-white'
-                            : 'text-slate-500 group-hover:text-[var(--brand-primary)]'
-                        }`}
-                      />
-                      {desktopSidebarCollapsed &&
-                        item.id === 'queries' &&
-                        openStudentQueries.length > 0 && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-600 ring-2 ring-white"
-                          />
-                        )}
-                    </span>
-                    {!desktopSidebarCollapsed && (
-                      <span className="truncate flex-1 text-left">{item.label}</span>
-                    )}
-                    {!desktopSidebarCollapsed &&
-                      item.id === 'queries' &&
-                      openStudentQueries.length > 0 && (
-                        <span
-                          data-testid="sidebar-queries-badge"
-                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-bold ${
-                            active
-                              ? 'bg-white/20 text-white'
-                              : 'bg-rose-600 text-white'
-                          }`}
-                        >
-                          {openStudentQueries.length > 99 ? '99+' : openStudentQueries.length}
+              {(() => {
+                const groups: Array<{ id: string; code: string; label: string; ids: TabId[] }> = [
+                  { id: 'overview', code: '01', label: 'Overview', ids: ['university', 'home'] },
+                  { id: 'operations', code: '02', label: 'Operations', ids: ['forms', 'records', 'attendance', 'queries'] },
+                  { id: 'workspace', code: '03', label: 'Workspace', ids: ['tools', 'logs', 'settings'] },
+                ];
+                return groups
+                  .map((group) => ({
+                    ...group,
+                    items: visibleNavItems.filter((item) => group.ids.includes(item.id)),
+                  }))
+                  .filter((group) => group.items.length > 0)
+                  .map((group, groupIndex) => (
+                    <div
+                      key={group.id}
+                      className={groupIndex > 0 ? 'mt-1.5 pt-1.5 border-t border-slate-200/65' : ''}
+                    >
+                      <div className="dock-group-header px-1.5 flex items-center gap-1.5 select-none whitespace-nowrap">
+                        <span className="font-mono-tabular text-[9px] font-bold text-[var(--brand-primary)]/80">
+                          {group.code}
                         </span>
-                      )}
-                    {!desktopSidebarCollapsed &&
-                      item.id === 'logs' &&
-                      activeStaffDevices.length > 0 && (
-                        <span
-                          className={`text-[11px] font-mono-tabular font-semibold ${
-                            active ? 'text-white/90' : 'text-[var(--brand-primary)]'
-                          }`}
-                        >
-                          {activeStaffDevices.length}
-                        </span>
-                      )}
-                  </button>
-                );
-              })}
+                        <span className="w-2.5 h-px bg-[var(--brand-border)]" aria-hidden="true" />
+                        <p className="text-[9.5px] font-bold tracking-[0.1em] uppercase text-slate-400">
+                          {group.label}
+                        </p>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {group.items.map((item) => {
+                          const Icon = item.icon;
+                          const active = activeTab === item.id;
+                          const hasAlertQueries =
+                            item.id === 'queries' && openStudentQueries.length > 0;
+                          const countValue =
+                            item.id === 'forms'
+                              ? forms.length
+                              : item.id === 'records'
+                                ? records.length
+                                : item.id === 'logs'
+                                  ? activeStaffDevices.length
+                                  : 0;
+
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => navigateTab(item.id)}
+                              onMouseEnter={() => prefetchTabChunk(item.id)}
+                              onFocus={() => prefetchTabChunk(item.id)}
+                              onTouchStart={() => prefetchTabChunk(item.id)}
+                              aria-current={active ? 'page' : undefined}
+                              aria-label={item.label}
+                              title={
+                                desktopSidebarCollapsed
+                                  ? hasAlertQueries
+                                    ? `${item.label} (${openStudentQueries.length})`
+                                    : countValue > 0
+                                      ? `${item.label} (${countValue})`
+                                      : item.label
+                                  : undefined
+                              }
+                              className={`desktop-sidebar-nav-btn group w-full h-[36px] rounded-xl text-[12.5px] flex items-center gap-2 whitespace-nowrap shrink-0 overflow-hidden border ${
+                                active
+                                  ? 'sidebar-active-row text-slate-900 font-semibold'
+                                  : 'border-transparent text-slate-600 hover:bg-white/95 hover:border-slate-200/80 hover:text-slate-900 hover:shadow-[0_2px_8px_-6px_rgba(15,23,42,0.16)] font-medium'
+                              }`}
+                            >
+                              {/* Locked 38px Icon Column (1px border × 2 + 38px = exact 40px rail) */}
+                              <span className="relative w-[38px] h-full inline-flex items-center justify-center shrink-0">
+                                <span
+                                  className={`dock-icon-tile rounded-lg inline-flex items-center justify-center ${
+                                    active
+                                      ? 'sidebar-active-tile w-7 h-7'
+                                      : 'w-7 h-7 text-slate-500 group-hover:text-[var(--brand-primary)] group-hover:bg-[var(--brand-soft-bg)]/80'
+                                  }`}
+                                >
+                                  <Icon className="w-[15.5px] h-[15.5px] shrink-0" />
+                                </span>
+                                {hasAlertQueries && (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white transition-opacity duration-100 ${
+                                      desktopSidebarCollapsed ? 'opacity-100' : 'opacity-0'
+                                    }`}
+                                  />
+                                )}
+                              </span>
+
+                              {/* Snappy Label + Live Count + Hover Chevron */}
+                              <span className="dock-reveal flex items-center gap-2 flex-1 min-w-0 pr-2.5 overflow-hidden">
+                                <span className="truncate flex-1 text-left tracking-[0.005em]">
+                                  {item.label}
+                                </span>
+                                {hasAlertQueries && (
+                                  <span
+                                    data-testid="sidebar-queries-badge"
+                                    className="px-1.5 py-0.5 rounded-full text-[10px] font-mono-tabular font-bold bg-rose-600 text-white shrink-0 leading-none shadow-xs"
+                                  >
+                                    {openStudentQueries.length > 99
+                                      ? '99+'
+                                      : openStudentQueries.length}
+                                  </span>
+                                )}
+                                {!hasAlertQueries && countValue > 0 && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular shrink-0 leading-none border ${
+                                      active
+                                        ? 'bg-white border-[var(--brand-border)] text-[var(--brand-primary)] font-bold shadow-2xs'
+                                        : item.id === 'logs'
+                                          ? 'bg-[var(--brand-soft-bg)] border-[var(--brand-border)] text-[var(--brand-primary)] font-semibold'
+                                          : 'bg-slate-100/85 border-transparent text-slate-500 group-hover:bg-white group-hover:border-slate-200/80'
+                                    }`}
+                                  >
+                                    {countValue > 999 ? '999+' : countValue}
+                                  </span>
+                                )}
+                                {!hasAlertQueries && !active && (
+                                  <ChevronRight
+                                    aria-hidden="true"
+                                    className="dock-hover-arrow w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0 -ml-0.5"
+                                  />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ));
+              })()}
             </nav>
 
-            {/* Bottom Anchored Compact Utility Footer */}
-            <div className="desktop-sidebar-footer border-t border-slate-100 shrink-0 p-2.5 space-y-1.5">
-              {isStaffPortal && staffSession ? (
-                desktopSidebarCollapsed ? (
-                  <button
-                    type="button"
-                    data-testid="staff-close-portal-btn"
-                    onClick={() => void handleStaffSignOut()}
-                    aria-label="Close Portal & Sign Out"
-                    title={`Sign out (${staffSession.name})`}
-                    className="w-10 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 text-white inline-flex items-center justify-center transition-colors"
-                  >
-                    <LogOut className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
-                      <p className="text-xs font-semibold text-slate-900 truncate">{staffSession.name}</p>
-                      <p className="text-[11px] font-mono-tabular text-slate-500 truncate">
-                        @{staffSession.username}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="staff-close-portal-btn"
-                      onClick={() => void handleStaffSignOut()}
-                      className="desktop-sidebar-footer-btn w-full min-h-[34px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-                    >
-                      <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">Close Portal</span>
-                    </button>
-                  </div>
-                )
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    data-testid="sidebar-logout-btn"
-                    onClick={() => void handleWorkspaceSignOut()}
-                    aria-label="Log Out"
-                    title={desktopSidebarCollapsed ? 'Log Out' : undefined}
-                    className={`desktop-sidebar-footer-btn rounded-xl border border-slate-200/90 bg-white hover:bg-red-50 hover:border-red-200 text-xs font-semibold text-slate-700 hover:text-red-700 inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                      desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
-                    }`}
-                  >
-                    <LogOut className="w-3.5 h-3.5 shrink-0" />
-                    {!desktopSidebarCollapsed && <span className="truncate">Log Out</span>}
-                  </button>
+            {/* Grounded Glass Operator Console Footer — Smooth Single Layout */}
+            <div className="desktop-sidebar-footer relative z-[2] border-t border-slate-200/70 shrink-0 bg-gradient-to-b from-white/60 to-slate-100/75 px-[13px] py-2 space-y-1.5 overflow-hidden">
+              {(() => {
+                const operatorName =
+                  isStaffPortal && staffSession
+                    ? staffSession.name
+                    : firebaseUser?.displayName ||
+                      departmentSession?.coordinatorName ||
+                      settings.adminName ||
+                      'Admin';
+                const operatorSub =
+                  isStaffPortal && staffSession
+                    ? `@${staffSession.username}`
+                    : firebaseUser?.email ||
+                      departmentSession?.email ||
+                      (isSocietyPortalAccount(settings) ? 'Society Portal' : 'Department Portal');
+                const operatorRole =
+                  isStaffPortal && activeStaffRoleDef
+                    ? activeStaffRoleDef.label
+                    : isUniversityAdmin
+                      ? 'Super Admin'
+                      : isSocietyPortalAccount(settings) ||
+                          departmentSession?.portalType === 'society'
+                        ? 'Society'
+                        : 'Department';
+                const initials = operatorName
+                  .split(/\s+/)
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((p) => p[0]?.toUpperCase() || '')
+                  .join('') || 'A';
 
-                  {appLockEnabled ? (
-                    <button
-                      type="button"
-                      onClick={() => setLocked(true)}
-                      data-testid="sidebar-lock-app-btn"
-                      aria-label="Lock App"
-                      title={desktopSidebarCollapsed ? 'Lock App' : undefined}
-                      className={`desktop-sidebar-footer-btn rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                        desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
+                if (isStaffPortal && staffSession) {
+                  return (
+                    <>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-10 h-10 rounded-xl bg-[var(--brand-soft-bg)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] text-[11px] font-bold font-mono-tabular flex items-center justify-center shrink-0 shadow-[0_3px_10px_-6px_rgba(var(--brand-primary-rgb),0.3)]">
+                          {initials}
+                        </span>
+                        <div className="dock-reveal min-w-0 flex-1 overflow-hidden">
+                          <p className="text-xs font-semibold text-slate-900 truncate leading-tight">
+                            {operatorName}
+                          </p>
+                          <p className="text-[10.5px] font-mono-tabular text-slate-500 truncate leading-tight mt-0.5">
+                            {operatorSub}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="staff-close-portal-btn"
+                        onClick={() => void handleStaffSignOut()}
+                        aria-label="Close Portal & Sign Out"
+                        title={`Sign out (${staffSession.name})`}
+                        className="desktop-sidebar-footer-btn w-full h-9 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-xs font-semibold text-rose-700 inline-flex items-center justify-start px-[11px] gap-2 transition-colors whitespace-nowrap overflow-hidden"
+                      >
+                        <LogOut className="w-4 h-4 shrink-0" />
+                        <span className="dock-reveal truncate">
+                          Close Portal
+                        </span>
+                      </button>
+                    </>
+                  );
+                }
+
+                return (
+                  <>
+                    <div
+                      title={desktopSidebarCollapsed ? `${operatorName} (${operatorRole})` : undefined}
+                      className={`rounded-xl flex items-center gap-2.5 transition-all duration-200 overflow-hidden ${
+                        desktopSidebarCollapsed
+                          ? 'p-0 bg-transparent border border-transparent'
+                          : 'p-2 bg-white/95 border border-slate-200/85 shadow-[0_4px_14px_-10px_rgba(15,23,42,0.18)]'
                       }`}
                     >
-                      <Lock className="w-3.5 h-3.5 shrink-0" />
-                      {!desktopSidebarCollapsed && <span>Lock App</span>}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => navigateTab('settings')}
-                      data-testid="sidebar-set-pin-btn"
-                      aria-label="Set PIN or Fingerprint"
-                      title={desktopSidebarCollapsed ? 'Set PIN / Fingerprint' : undefined}
-                      className={`desktop-sidebar-footer-btn rounded-xl border border-slate-200/90 bg-slate-50/90 hover:bg-[var(--brand-soft-bg)] hover:border-[var(--brand-border)] text-xs font-semibold text-slate-700 hover:text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                        desktopSidebarCollapsed ? 'w-10 h-8 px-0' : 'w-full min-h-[34px] px-3'
+                      <span className="w-[38px] h-[38px] rounded-xl overflow-hidden border border-[var(--brand-border)] bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-[11px] font-bold font-mono-tabular flex items-center justify-center shrink-0 shadow-[0_3px_10px_-6px_rgba(var(--brand-primary-rgb),0.3)] mx-[1px]">
+                        {firebaseUser?.photoURL ? (
+                          <img
+                            src={firebaseUser.photoURL}
+                            alt={operatorName}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          initials
+                        )}
+                      </span>
+                      <div className="dock-reveal min-w-0 flex-1 overflow-hidden">
+                        <p className="text-[12px] font-semibold text-slate-900 truncate leading-tight">
+                          {operatorName}
+                        </p>
+                        <p className="text-[10.5px] text-slate-500 truncate leading-tight mt-0.5">
+                          <span className="font-semibold text-[var(--brand-primary)]">{operatorRole}</span>
+                          <span className="mx-1 text-slate-300">·</span>
+                          <span>{operatorSub}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`dock-footer-actions grid gap-1.5 ${
+                        desktopSidebarCollapsed ? 'grid-cols-1' : 'grid-cols-2'
                       }`}
                     >
-                      <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
-                      {!desktopSidebarCollapsed && <span className="truncate">Set PIN / Lock</span>}
-                    </button>
-                  )}
-                </>
-              )}
+                      {appLockEnabled ? (
+                        <button
+                          type="button"
+                          onClick={() => setLocked(true)}
+                          data-testid="sidebar-lock-app-btn"
+                          aria-label="Lock App"
+                          title={desktopSidebarCollapsed ? 'Lock App' : undefined}
+                          className="desktop-sidebar-footer-btn h-9 rounded-xl sidebar-active-tile text-[11.5px] font-semibold text-white inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap overflow-hidden hover:brightness-105"
+                        >
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span className={desktopSidebarCollapsed ? 'hidden' : 'dock-reveal'}>
+                            Lock
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => navigateTab('settings')}
+                          data-testid="sidebar-set-pin-btn"
+                          aria-label="Set PIN or Fingerprint"
+                          title={desktopSidebarCollapsed ? 'Set PIN / Lock' : undefined}
+                          className="desktop-sidebar-footer-btn h-9 rounded-xl bg-white/95 border border-slate-200/90 hover:bg-[var(--brand-soft-bg)] hover:border-[var(--brand-border)] text-[11.5px] font-semibold text-slate-700 hover:text-[var(--brand-text-on-soft)] inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap overflow-hidden shadow-2xs"
+                        >
+                          <Fingerprint className="w-3.5 h-3.5 text-[var(--brand-primary)] shrink-0" />
+                          <span className={desktopSidebarCollapsed ? 'hidden' : 'dock-reveal truncate'}>
+                            Set PIN
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="sidebar-logout-btn"
+                        onClick={() => void handleWorkspaceSignOut()}
+                        aria-label="Log Out"
+                        title={desktopSidebarCollapsed ? 'Log Out' : undefined}
+                        className="desktop-sidebar-footer-btn h-9 rounded-xl border border-slate-200/90 bg-white/95 hover:bg-rose-50 hover:border-rose-200 text-[11.5px] font-semibold text-slate-700 hover:text-rose-700 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap overflow-hidden shadow-2xs"
+                      >
+                        <LogOut className="w-3.5 h-3.5 shrink-0" />
+                        <span className={desktopSidebarCollapsed ? 'hidden' : 'dock-reveal truncate'}>
+                          Log Out
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </aside>
 
         {/* Main Column */}
         <div className="flex-1 flex flex-col min-w-0 desktop-main-column">
-          {/* Sticky Brand-Tinted Banner Header (3-zone single-row contract) */}
+          {/* Sticky Glass-Architectural Top Header (3-zone single-row contract) */}
           <header
             className={`sticky top-0 ${searchOpen ? 'z-40' : 'z-30'} pt-safe bg-brand-header-banner`}
           >
-            <div className="relative desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[60px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
-              {/* Zone 1: Clean Page Title + Back Navigation + Department / Staff Role Subtitle */}
+            <div className="relative desktop-top-header-inner w-full max-w-[1360px] mx-auto min-h-[58px] sm:min-h-[62px] py-2 px-4 sm:px-7 lg:px-8 flex items-center justify-between gap-4 lg:gap-6">
+              {/* Zone 1: Clean Breadcrumb Title + Back Navigation + Workspace Context */}
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 {(tabHistoryDepth > 0 || activeTab !== activeLandingTab) && (
                   <button
@@ -10932,27 +11299,35 @@ export default function App() {
                     aria-label="Go back"
                     title="Back"
                     data-testid="header-back-button"
-                    className="w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 hover:bg-white text-slate-700 hover:text-[var(--brand-primary)] inline-flex items-center justify-center shrink-0 shadow-2xs transition-colors"
+                    className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 hover:text-[var(--brand-primary)] inline-flex items-center justify-center shrink-0 transition-colors"
                   >
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 )}
-                <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)] bg-white/90 p-1 items-center justify-center shrink-0 shadow-2xs">
+                <div className="header-brand-compact w-9 h-9 rounded-xl border border-[var(--brand-border)]/90 bg-white p-1 items-center justify-center shrink-0 shadow-2xs">
                   <img
                     data-testid="header-university-logo"
-                    src={universityLogoUrl}
-                    alt={`${settings.universityName} logo`}
+                    src={activePortalLogoUrl}
+                    alt={`${settings.departmentName || settings.universityName} logo`}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
                 </div>
                 <div className="min-w-0">
-                  <div className="font-display text-base sm:text-[19px] font-extrabold tracking-tight text-slate-900 leading-tight truncate">
-                    {activeStaffRoleDef ? activeStaffRoleDef.portalName : activeNavLabel}
+                  <div className="font-display text-base sm:text-[18.5px] font-extrabold tracking-tight text-slate-900 leading-tight truncate flex items-center gap-1.5">
+                    <span className="hidden lg:inline text-slate-400 font-semibold text-[15px]">
+                      {appShortName}
+                    </span>
+                    <span aria-hidden="true" className="hidden lg:inline text-slate-300 font-normal text-[15px]">
+                      /
+                    </span>
+                    <span className="truncate">
+                      {activeStaffRoleDef ? activeStaffRoleDef.portalName : activeNavLabel}
+                    </span>
                   </div>
                   <p
                     data-testid="header-app-name"
-                    className="text-[11px] sm:text-xs font-medium text-[var(--brand-text-on-soft)] truncate leading-snug mt-0.5"
+                    className="text-[11px] sm:text-xs font-medium text-slate-500 truncate leading-snug mt-0.5"
                   >
                     {isStaffPortal && staffSession ? (
                       <span>
@@ -10965,9 +11340,15 @@ export default function App() {
                         );
                         return (
                           <span>
-                            University Super Administration · {academicDepts.length}{' '}
+                            University Super Administration ·{' '}
+                            <span className="tabular-nums font-semibold text-slate-700">
+                              {academicDepts.length}
+                            </span>{' '}
                             {academicDepts.length === 1 ? 'Department' : 'Departments'} ·{' '}
-                            {societies.length} {societies.length === 1 ? 'Society' : 'Societies'}
+                            <span className="tabular-nums font-semibold text-slate-700">
+                              {societies.length}
+                            </span>{' '}
+                            {societies.length === 1 ? 'Society' : 'Societies'}
                           </span>
                         );
                       })()
@@ -11046,7 +11427,7 @@ export default function App() {
                     type="button"
                     data-testid="header-staff-signout-btn"
                     onClick={() => void handleStaffSignOut()}
-                    className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
+                    className="min-h-[38px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.98] whitespace-nowrap shrink-0"
                   >
                     <LogOut className="w-4 h-4 shrink-0" />
                     <span>Close Portal</span>
@@ -11058,7 +11439,7 @@ export default function App() {
                       data-testid="header-search-icon-btn"
                       onClick={() => setSearchOpen(true)}
                       aria-label="Open quick search"
-                      className="sm:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/90 hover:bg-white text-slate-700 shadow-2xs transition-colors"
+                      className="sm:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors"
                     >
                       <Search className="w-4 h-4 text-[var(--brand-primary)]" />
                     </button>
@@ -11083,7 +11464,7 @@ export default function App() {
                         navigateTab('tools');
                       }}
                       aria-label="Open QR Verification Scanner"
-                      className="min-h-[40px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-all duration-150 active:scale-[0.98] whitespace-nowrap shrink-0"
+                      className="min-h-[38px] px-3.5 sm:px-4 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors active:scale-[0.98] whitespace-nowrap shrink-0"
                     >
                       <QrCode className="w-4 h-4 shrink-0" />
                       <span className="hidden sm:inline">Scan QR</span>
@@ -11099,7 +11480,7 @@ export default function App() {
             id="main-workspace"
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-4 sm:py-7 lg:py-8 main-workspace-pad touch-pan-y"
+            className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-8 lg:px-10 py-3.5 sm:py-5 lg:py-6 main-workspace-pad touch-pan-y"
           >
             {!isStaffPortal && quotaGuardState.paused && (
               <div
@@ -11190,132 +11571,127 @@ export default function App() {
               </div>
             )}
 
-            {/* University Super Admin Active Portal Context Switcher (University Level OR any Department Portal) */}
-            {isUniversityAdmin && activeTab !== 'university' && (
-              <div
-                data-testid="uni-active-dept-bar"
-                className="mb-5 rounded-xl border border-slate-200 bg-white p-3 sm:px-4 sm:py-2.5 grid grid-cols-[minmax(0,1fr)_auto] sm:flex sm:items-center sm:justify-between gap-x-2.5 gap-y-2 overflow-hidden"
-              >
-                <div className="flex items-center gap-1.5 min-w-0 sm:shrink-0">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] truncate">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">University Admin</span>
-                  </span>
-                  <span className="text-slate-300 hidden sm:inline">·</span>
-                  <label
-                    htmlFor="uni-dept-switcher-select"
-                    className="text-xs font-medium text-slate-600 shrink-0 hidden sm:inline"
-                  >
-                    Active Portal:
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="return-to-university-btn"
-                  onClick={() => navigateTab('university')}
-                  className="sm:order-3 min-h-[32px] sm:min-h-[34px] px-2.5 sm:px-3 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap justify-self-end"
-                >
-                  <Building2 className="w-3.5 h-3.5 shrink-0" />
-                  University Portal
-                </button>
-
-                <div className="col-span-2 sm:order-2 w-full sm:flex-1 sm:max-w-[380px] sm:mr-auto min-w-0">
-                  <select
-                    id="uni-dept-switcher-select"
-                    data-testid="uni-dept-switcher"
-                    aria-label="Active Portal"
-                    value={activeDepartmentId}
-                    onChange={(e) => {
-                      const nextPortalId = e.target.value;
-                      const target = isUniversityLevelPortalId(nextPortalId)
-                        ? createUniversityLevelPortalDescriptor(universityRegistry.universityBranding)
-                        : universityRegistry.departments.find((d) => d.id === nextPortalId);
-                      if (target) {
-                        void loadAndEnterDepartmentWorkspace(
-                          target,
-                          universityRegistry.universityBranding,
-                          { preferredTab: activeTab }
-                        );
-                      }
-                    }}
-                    className="block w-full max-w-full min-w-0 min-h-[38px] sm:min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
-                  >
-                    {(() => {
-                      const { departments: academicDepts, societies } = splitPortalsByType(
-                        universityRegistry.departments
-                      );
-                      return (
-                        <>
-                          <optgroup label="University Portal">
-                            <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
-                              {resolveUniversityPortalName(universityRegistry.universityBranding)}
-                            </option>
-                          </optgroup>
-                          {academicDepts.length > 0 && (
-                            <optgroup label="Department Portals">
-                              {academicDepts.map((d) => (
-                                <option key={d.id} value={d.id}>
-                                  {d.departmentName} ({d.shortCode})
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {societies.length > 0 && (
-                            <optgroup label="Society Portals">
-                              {societies.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                  {s.departmentName} ({s.shortCode})
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </select>
-                </div>
-              </div>
-            )}
-
-            {/* Global Persistent Active Form Bar — synced across Home, Forms, Records, Attendance, Queries & Tools */}
-            {!isStaffPortal &&
-              forms.length > 0 &&
-              ['home', 'forms', 'records', 'attendance', 'queries', 'tools'].includes(activeTab) && (
+            {/* Compact Unified Context Bar: Active Portal Switcher + Active Form Selector */}
+            {(() => {
+              const showPortalBar = isUniversityAdmin && activeTab !== 'university';
+              const showActiveFormBar =
+                !isStaffPortal &&
+                forms.length > 0 &&
+                ['home', 'forms', 'records', 'attendance', 'queries', 'tools'].includes(activeTab);
+              if (!showPortalBar && !showActiveFormBar) return null;
+              return (
                 <div
-                  data-testid="global-active-form-bar"
-                  className="mb-4 rounded-xl border border-[var(--brand-border)]/80 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs"
+                  className={`mb-4 rounded-xl border border-slate-200/90 bg-white overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
+                    showPortalBar && showActiveFormBar
+                      ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80'
+                      : ''
+                  }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0">
-                      <FileText className="w-3.5 h-3.5 shrink-0" />
-                      Active Form
-                    </span>
-                    <span className="text-[11px] text-slate-400 hidden md:inline">
-                      · Auto-synced across all pages
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-1 sm:max-w-[440px] min-w-0">
-                    <select
-                      id="global-active-form-select"
-                      data-testid="global-active-form-select"
-                      aria-label="Global Active Form"
-                      value={selectedFormId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setSelectedFormId(nextId);
-                      }}
-                      className="block w-full min-w-0 min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
+                  {showPortalBar && (
+                    <div
+                      data-testid="uni-active-dept-bar"
+                      className="px-3.5 py-2 flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0"
                     >
-                      {forms.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.title} ({f.status})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0 whitespace-nowrap">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        Portal
+                      </span>
+                      <select
+                        id="uni-dept-switcher-select"
+                        data-testid="uni-dept-switcher"
+                        aria-label="Active Portal"
+                        value={activeDepartmentId}
+                        onChange={(e) => {
+                          const nextPortalId = e.target.value;
+                          const target = isUniversityLevelPortalId(nextPortalId)
+                            ? createUniversityLevelPortalDescriptor(universityRegistry.universityBranding)
+                            : universityRegistry.departments.find((d) => d.id === nextPortalId);
+                          if (target) {
+                            void loadAndEnterDepartmentWorkspace(
+                              target,
+                              universityRegistry.universityBranding,
+                              { preferredTab: activeTab }
+                            );
+                          }
+                        }}
+                        className="block flex-1 min-w-[140px] h-[34px] rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
+                      >
+                        {(() => {
+                          const { departments: academicDepts, societies } = splitPortalsByType(
+                            universityRegistry.departments
+                          );
+                          return (
+                            <>
+                              <optgroup label="University Portal">
+                                <option value={UNIVERSITY_LEVEL_PORTAL_ID}>
+                                  {resolveUniversityPortalName(universityRegistry.universityBranding)}
+                                </option>
+                              </optgroup>
+                              {academicDepts.length > 0 && (
+                                <optgroup label="Department Portals">
+                                  {academicDepts.map((d) => (
+                                    <option key={d.id} value={d.id}>
+                                      {d.departmentName} ({d.shortCode})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {societies.length > 0 && (
+                                <optgroup label="Society Portals">
+                                  {societies.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.departmentName} ({s.shortCode})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="return-to-university-btn"
+                        onClick={() => navigateTab('university')}
+                        className="h-[34px] px-2.5 rounded-lg bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
+                      >
+                        <Building2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>University</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {showActiveFormBar && (
+                    <div
+                      data-testid="global-active-form-bar"
+                      className="px-3.5 py-2 flex items-center gap-2 min-w-0"
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--brand-primary)] shrink-0 whitespace-nowrap">
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                        Active Form
+                      </span>
+                      <select
+                        id="global-active-form-select"
+                        data-testid="global-active-form-select"
+                        aria-label="Global Active Form"
+                        value={selectedFormId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setSelectedFormId(nextId);
+                        }}
+                        className="block flex-1 min-w-0 h-[34px] rounded-lg border border-slate-200 bg-slate-50/90 px-2.5 text-xs font-semibold text-slate-900 truncate focus:outline-none focus:border-[var(--brand-primary)] focus:bg-white transition-colors"
+                      >
+                        {forms.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.title} ({f.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
-              )}
+              );
+            })()}
 
             <div
               key={`${activeWorkspaceId}:${activeTab}`}
@@ -11691,7 +12067,7 @@ export default function App() {
 
               {!isStaffPortal && activeTab === 'queries' && (
                 <div data-testid="queries-inbox-view" className="space-y-5">
-                  <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <section className="rounded-[24px] bg-luminous-banner border border-slate-200/90 p-4 sm:p-6 text-slate-900 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">
                       <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
                         <span>Student Queries &amp; Email Inbox</span>

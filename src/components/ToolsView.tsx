@@ -430,7 +430,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Sub-navigation Hub */}
-      <section className="rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-[0_14px_34px_-24px_rgba(14,116,144,0.28)]">
+      <section className="rounded-[24px] bg-luminous-banner border border-slate-200/90 p-5 sm:p-6 text-slate-900 shadow-[0_12px_32px_-24px_rgba(15,23,42,0.2)]">
         <div className="flex flex-col gap-3.5 sm:gap-4">
           <div className="min-w-0">
             <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">

@@ -127,7 +127,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         }
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-[var(--brand-border)] bg-white/95 hover:bg-white text-slate-700 shadow-2xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
+        className="relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-700 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand-primary)]"
       >
         {urgentUnreadCount > 0 ? (
           <BellRing className="w-4 h-4 text-[var(--brand-primary)]" />

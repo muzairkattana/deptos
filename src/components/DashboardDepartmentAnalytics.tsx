@@ -120,12 +120,12 @@ export const DashboardDepartmentAnalytics: React.FC<DashboardDepartmentAnalytics
     <section
       aria-label="Department strength and attendance analytics"
       data-testid="dashboard-department-analytics"
-      className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden"
+      className="rounded-2xl bg-white border border-slate-200/90 overflow-hidden"
     >
       {/* Top Executive Analytics Header */}
-      <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="px-4 sm:px-6 py-4 border-b border-slate-100 bg-slate-50/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
-          <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.07em] text-[var(--brand-primary)]">
+          <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.04em] text-[var(--brand-primary)]">
             <BarChart3 className="w-3.5 h-3.5 shrink-0" />
             <span>Department Strength &amp; Attendance Analytics</span>
           </div>

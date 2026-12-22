@@ -49,12 +49,49 @@ export const BrandingProvider: React.FC<BrandingProviderProps> = ({
   const universityLogoUrl = settings.universityLogoDataUrl || settings.logoDataUrl;
   const departmentLogoUrl = settings.logoDataUrl || settings.universityLogoDataUrl;
 
+  // Prefer the department/society crest when a specific portal is active; otherwise university emblem
+  const activeThemeLogoUrl = settings.departmentName?.trim()
+    ? departmentLogoUrl || universityLogoUrl
+    : universityLogoUrl;
+
+  const [autoLogoColorMap, setAutoLogoColorMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!settings.autoMatchThemeToLogo || !activeThemeLogoUrl) return;
+    if (autoLogoColorMap[activeThemeLogoUrl]) return;
+    let cancelled = false;
+    void extractLogoBrandColor(activeThemeLogoUrl, settings.accentColor || '#1B3B8C').then(
+      (extracted) => {
+        if (cancelled || !extracted) return;
+        setAutoLogoColorMap((prev) =>
+          prev[activeThemeLogoUrl] === extracted
+            ? prev
+            : { ...prev, [activeThemeLogoUrl]: extracted }
+        );
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThemeLogoUrl, autoLogoColorMap, settings.accentColor, settings.autoMatchThemeToLogo]);
+
   const effectivePrimaryHex = useMemo(() => {
-    if (settings.autoMatchThemeToLogo && settings.extractedLogoColor) {
-      return settings.extractedLogoColor;
+    if (settings.autoMatchThemeToLogo) {
+      if (activeThemeLogoUrl && autoLogoColorMap[activeThemeLogoUrl]) {
+        return autoLogoColorMap[activeThemeLogoUrl];
+      }
+      if (settings.extractedLogoColor) {
+        return settings.extractedLogoColor;
+      }
     }
     return settings.accentColor || '#1B3B8C';
-  }, [settings.autoMatchThemeToLogo, settings.extractedLogoColor, settings.accentColor]);
+  }, [
+    activeThemeLogoUrl,
+    autoLogoColorMap,
+    settings.autoMatchThemeToLogo,
+    settings.extractedLogoColor,
+    settings.accentColor,
+  ]);
 
   const palette = useMemo(
     () => deriveBrandPalette(effectivePrimaryHex),

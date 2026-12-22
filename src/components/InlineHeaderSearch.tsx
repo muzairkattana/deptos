@@ -785,10 +785,10 @@ export const InlineHeaderSearch: React.FC<InlineHeaderSearchProps> = ({
       <div className="hidden sm:block">
         <div
           data-testid="header-search-shell"
-          className={`search-input-shell w-full h-10 px-3 sm:px-3.5 rounded-xl border transition-all duration-150 flex items-center gap-2.5 ${
+          className={`search-input-shell w-full h-[38px] px-3 sm:px-3.5 rounded-xl border transition-all duration-150 flex items-center gap-2.5 ${
             open
               ? 'bg-white border-[var(--brand-primary)] shadow-[0_0_0_3px_rgba(var(--brand-primary-rgb),0.12)]'
-              : 'border-[var(--brand-border)] bg-white/90 hover:bg-white hover:border-[var(--brand-primary)]/50 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              : 'border-slate-200 bg-slate-50/80 hover:bg-white hover:border-slate-300'
           }`}
         >
           <Search

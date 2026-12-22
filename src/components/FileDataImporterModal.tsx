@@ -129,7 +129,7 @@ export const FileDataImporterModal: React.FC<FileDataImporterModalProps> = ({
 
   const addColumn = () => {
     setDataset((prev) => {
-      if (!prev || prev.columns.length >= 40) return prev;
+      if (!prev) return prev;
       return {
         ...prev,
         columns: [...prev.columns, { label: `Column ${prev.columns.length + 1}`, type: 'text' }],

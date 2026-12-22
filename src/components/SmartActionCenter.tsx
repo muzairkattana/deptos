@@ -27,11 +27,11 @@ export const SmartActionCenter: React.FC<SmartActionCenterProps> = ({
     <section
       data-testid="smart-action-center"
       aria-label="Priority operations queue"
-      className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden"
+      className="rounded-2xl bg-white border border-slate-200/90 overflow-hidden"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 sm:px-6 py-4 border-b border-slate-100">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 sm:px-6 py-4 border-b border-slate-100 bg-slate-50/40">
         <div className="min-w-0">
-          <h2 className="text-sm sm:text-base font-bold text-slate-900">
+          <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 tracking-tight">
             Smart Operations Queue
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">

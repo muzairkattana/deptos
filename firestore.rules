@@ -83,7 +83,7 @@ service cloud.firestore {
         isOptionalString(data, 'openAt', 64) &&
         isOptionalString(data, 'closeAt', 64) &&
         isOptionalString(data, 'closedMessage', 400) &&
-        data.fields is list && data.fields.size() <= 60 &&
+        data.fields is list && data.fields.size() <= 1000 &&
         (data.fields.size() == 0 || data.fields[0] is map) &&
         (!('branding' in data) || (data.branding is map && data.branding.size() <= 40)) &&
         (!('announcements' in data) || (data.announcements is map && data.announcements.size() <= 10)) &&
@@ -108,7 +108,7 @@ service cloud.firestore {
         data.status in ['Verified', 'Pending', 'Flagged'] &&
         (!('syncState' in data) || data.syncState in ['Synced', 'Local Only', 'Sync Pending']) &&
         (!('source' in data) || data.source in ['local', 'public-link']) &&
-        data.data is map && data.data.keys().size() <= 60 &&
+        data.data is map && data.data.keys().size() <= 1000 &&
         (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 4)) &&
         isOptionalString(data, 'notes', 2000) &&
         isOptionalString(data, 'verificationCode', 80) &&
@@ -225,7 +225,7 @@ service cloud.firestore {
         data.status in ['Active', 'Paused', 'Closed', 'Draft'] &&
         isOptionalString(data, 'deadline', 40) &&
         isOptionalString(data, 'venue', 200) &&
-        (!('fieldCount' in data) || (data.fieldCount is int && data.fieldCount >= 0 && data.fieldCount <= 200)) &&
+        (!('fieldCount' in data) || (data.fieldCount is int && data.fieldCount >= 0 && data.fieldCount <= 1000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }

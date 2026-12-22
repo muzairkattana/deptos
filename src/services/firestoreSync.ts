@@ -221,20 +221,20 @@ const VALID_FIELD_TYPES: FieldType[] = [
 
 function sanitizeFormFields(fields: FormField[] | undefined): FormField[] {
   if (!Array.isArray(fields)) return [];
-  return fields.slice(0, 60).map((f, idx) => {
+  return fields.slice(0, 1000).map((f, idx) => {
     const clean: FormField = {
       id: sanitizeFirestoreId(f.id || `field_${idx + 1}`, `field_${idx + 1}`),
-      label: typeof f.label === 'string' ? f.label.slice(0, 120) : '',
+      label: typeof f.label === 'string' ? f.label.slice(0, 200) : '',
       type: VALID_FIELD_TYPES.includes(f.type) ? f.type : 'text',
       required: Boolean(f.required),
     };
     if (f.placeholder && typeof f.placeholder === 'string') {
-      clean.placeholder = truncateString(f.placeholder, 160);
+      clean.placeholder = truncateString(f.placeholder, 240);
     }
     if (Array.isArray(f.options) && f.options.length > 0) {
       clean.options = f.options
-        .slice(0, 50)
-        .map((opt) => truncateString(String(opt || ''), 120))
+        .slice(0, 1000)
+        .map((opt) => truncateString(String(opt || ''), 200))
         .filter(Boolean);
     }
     return clean;
@@ -1320,6 +1320,27 @@ export function subscribeToLivePublicForms(
     );
   };
 
+  const attachOwnerScopedListener = () => {
+    const uid = auth?.currentUser?.uid;
+    if (disposed || !db || !uid || isFirestoreQuotaPaused()) return;
+    const ownerQuery = query(
+      collection(db, 'publicForms'),
+      where('ownerId', '==', uid),
+      limit(450)
+    );
+    activeUnsub = onSnapshot(
+      ownerQuery,
+      handleSnap,
+      (ownerErr) => {
+        if (disposed) return;
+        if (isFirestoreQuotaError(ownerErr)) {
+          tripFirestoreQuotaGuard(ownerErr);
+        }
+        onError?.(new Error(ownerErr.message || 'Live forms subscription failed.'));
+      }
+    );
+  };
+
   // Filter out internal high-volume lookup/access docs server-side so Student Portal index writes
   // never echo back into admin dashboards and burn daily real-time update/read quota.
   const primaryQuery = query(
@@ -1345,6 +1366,16 @@ export function subscribeToLivePublicForms(
       const msg = error?.message || '';
       const code = (error as { code?: string })?.code || '';
       if (/permission|insufficient/i.test(msg) || code === 'permission-denied') {
+        // Non-super-admin accounts can only list their own forms under strict rules
+        if (auth?.currentUser?.uid) {
+          try {
+            activeUnsub();
+          } catch {
+            // Ignore cleanup error
+          }
+          attachOwnerScopedListener();
+          return;
+        }
         onError?.(new Error(msg || 'Live forms subscription permission denied.'));
         return;
       }
@@ -1403,9 +1434,14 @@ export async function fetchLiveAdminCloudSnapshot(): Promise<{
     }
     const msg = err instanceof Error ? err.message : String(err || '');
     if (/permission|insufficient/i.test(msg)) {
-      throw err;
+      const uid = auth?.currentUser?.uid;
+      if (!uid) throw err;
+      formsSnap = await getDocs(
+        query(collection(db, 'publicForms'), where('ownerId', '==', uid), limit(450))
+      );
+    } else {
+      formsSnap = await getDocs(query(collection(db, 'publicForms'), limit(450)));
     }
-    formsSnap = await getDocs(query(collection(db, 'publicForms'), limit(450)));
   }
 
   const { items: forms, tombstonedIds: deletedFormIds } = parsePublicFormsSnapshot(formsSnap);
@@ -2453,7 +2489,7 @@ export async function syncWorkspaceToFirestore(
     await saveWorkspaceConfigToFirestore(extras.settings, uid, configDocId);
   }
 
-  for (const form of forms.slice(0, 50)) {
+  for (const form of forms) {
     await publishPublicFormToFirestore(form, fallbackBranding, workspaceId, uid);
     formsSynced++;
   }
@@ -2490,7 +2526,7 @@ export async function syncWorkspaceToFirestore(
     };
     void syncStudentPortalIndexToFirestore({
       records: records.slice(0, 150),
-      forms: forms.slice(0, 50),
+      forms,
       settings: syncSettings,
       workspaceId,
       portalLabel:
@@ -2988,7 +3024,7 @@ export async function syncStaffPortalSnapshotToFirestore(
   const safeOwnerId = sanitizeFirestoreId(ownerId, 'admin');
   const docPath = `publicForms/${safePortalKey}`;
 
-  const safeForms = (payload.forms || []).slice(0, 60).map(sanitizeFormForStaffPortal);
+  const safeForms = (payload.forms || []).map(sanitizeFormForStaffPortal);
   const safeMinimalRecords = (payload.minimalRecords || [])
     .slice(0, 300)
     .map(sanitizeMinimalRecordForStaffPortal);

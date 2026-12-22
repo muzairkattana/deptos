@@ -393,7 +393,7 @@ export class StaffServerStore {
   }): { forms: number; records: number } {
     if (Array.isArray(payload.forms)) {
       const nextForms = new Map<string, DeptForm>();
-      for (const f of payload.forms.slice(0, 120)) {
+      for (const f of payload.forms) {
         if (!f || typeof f !== 'object') continue;
         const form = f as DeptForm;
         if (typeof form.id === 'string' && form.id.trim()) {

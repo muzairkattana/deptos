@@ -185,10 +185,10 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
   return (
     <div className="space-y-5 sm:space-y-6 lg:space-y-7">
       {/* Departmental Executive Hero Banner */}
-      <section className="rounded-[22px] sm:rounded-[26px] bg-luminous-banner border border-[var(--brand-border)]/80 p-4 sm:p-6 lg:p-7 shadow-[0_6px_22px_-12px_rgba(15,23,42,0.1)]">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 sm:gap-5">
-          <div className="flex items-center sm:items-start gap-3.5 sm:gap-4 min-w-0">
-            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border border-[var(--brand-border)] bg-white overflow-hidden flex items-center justify-center shadow-xs p-1.5 shrink-0">
+      <section className="rounded-[22px] sm:rounded-[26px] bg-luminous-banner border border-[var(--brand-border)]/80 p-5 sm:p-6 lg:p-7 shadow-[0_8px_24px_-18px_rgba(15,23,42,0.14)]">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 sm:gap-6">
+          <div className="flex items-center sm:items-start gap-4 min-w-0">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border border-[var(--brand-border)]/90 bg-white overflow-hidden flex items-center justify-center shadow-[0_4px_12px_-8px_rgba(15,23,42,0.15)] p-1.5 shrink-0">
               {settings.logoDataUrl ? (
                 <img
                   data-testid="home-department-logo"
@@ -202,26 +202,34 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.06em] text-[var(--brand-text-on-soft)] leading-snug line-clamp-2">
-                {settings.universityName}
+              <p className="text-[11px] sm:text-xs font-semibold tracking-[0.04em] text-[var(--brand-text-on-soft)] leading-snug line-clamp-2 flex flex-wrap items-center gap-x-2">
+                <span>{settings.universityName}</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="font-mono-tabular font-semibold text-slate-500">
+                  {settings.refPrefix}
+                </span>
               </p>
               <h1 className="font-display fluid-hero-title font-extrabold text-slate-900 tracking-tight text-balance mt-0.5 leading-tight">
                 {settings.departmentName}
               </h1>
-              <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <p className="text-xs text-slate-500 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 {portalRoleLabel && (
                   <>
-                    <span className="font-semibold text-[var(--brand-text-on-soft)]">
+                    <span className="font-semibold text-slate-800">
                       {portalRoleLabel}
                     </span>
-                    <span aria-hidden="true" className="text-slate-400">·</span>
+                    <span aria-hidden="true" className="text-slate-300">·</span>
                   </>
                 )}
                 <span>
-                  Coordinator: <strong className="font-semibold text-slate-800">{settings.adminName}</strong>
+                  Coordinator{' '}
+                  <strong className="font-semibold text-slate-700">{settings.adminName}</strong>
                 </span>
-                <span aria-hidden="true" className="text-slate-400">·</span>
-                <span className="font-mono-tabular font-semibold text-slate-700">{settings.refPrefix}</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="tabular-nums">
+                  <strong className="font-semibold text-slate-700">{stats.activeForms}</strong> active{' '}
+                  {stats.activeForms === 1 ? 'form' : 'forms'}
+                </span>
               </p>
             </div>
           </div>
@@ -230,7 +238,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('forms')}
-              className="min-h-[44px] px-4 sm:px-5 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors active:scale-[0.98] whitespace-nowrap"
+              className="min-h-[42px] px-4 sm:px-5 py-2.5 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors active:scale-[0.98] whitespace-nowrap"
             >
               <FilePlus2 className="w-4 h-4 shrink-0" />
               New Form
@@ -238,7 +246,7 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('records')}
-              className="min-h-[44px] px-4 sm:px-5 py-2.5 rounded-xl border border-slate-200/95 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-2xs transition-colors active:scale-[0.98] whitespace-nowrap"
+              className="min-h-[42px] px-4 sm:px-5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.98] whitespace-nowrap"
             >
               <ClipboardList className="w-4 h-4 shrink-0 text-[var(--brand-primary)]" />
               Records
@@ -247,25 +255,36 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {/* 4-Column Interactive KPI Strip (2x2 clean grid on mobile, 4-up on desktop) */}
+      {/* 4-Column Precision KPI Strip (single elevation + live ratio progress rails) */}
       <section aria-label="Organization key metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <button
           type="button"
           data-testid="home-kpi-active-forms"
           onClick={() => (onOpenActiveForms ? onOpenActiveForms() : onNavigate('forms'))}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-[var(--brand-border)] hover:bg-slate-50/40 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 p-4 sm:p-5 transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-slate-600 truncate">Active Forms</p>
-            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] flex items-center justify-center shrink-0">
-              <FilePlus2 className="w-4 h-4" />
-            </span>
+            <p className="text-xs font-semibold text-slate-500 truncate group-hover:text-slate-800 transition-colors">
+              Active Forms
+            </p>
+            <FilePlus2 className="w-4 h-4 text-slate-400 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
           </div>
-          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none tracking-tight">
             {stats.activeForms}
           </p>
-          <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 truncate">
-            <span className="tabular-nums font-semibold text-slate-700">{stats.totalForms}</span> configured
+          <div className="mt-3 h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--brand-primary)] transition-all duration-300"
+              style={{
+                width: `${stats.totalForms > 0 ? Math.min(100, Math.round((stats.activeForms / stats.totalForms) * 100)) : 0}%`,
+              }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] sm:text-xs text-slate-500 truncate flex items-center justify-between gap-1">
+            <span>
+              <span className="tabular-nums font-semibold text-slate-700">{stats.totalForms}</span> configured
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
           </p>
         </button>
 
@@ -273,19 +292,37 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           type="button"
           data-testid="home-kpi-submissions"
           onClick={() => (onOpenSubmissions ? onOpenSubmissions() : onNavigate('records'))}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-300 hover:bg-emerald-50/20 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 p-4 sm:p-5 transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-slate-600 truncate">Submissions</p>
-            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <FileSpreadsheet className="w-4 h-4" />
-            </span>
+            <p className="text-xs font-semibold text-slate-500 truncate group-hover:text-slate-800 transition-colors">
+              Submissions
+            </p>
+            <FileSpreadsheet className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 shrink-0 transition-colors" />
           </div>
-          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none tracking-tight">
             {stats.totalRecords}
           </p>
-          <p className="mt-1.5 text-[11px] sm:text-xs text-emerald-700 font-medium truncate">
-            <span className="tabular-nums font-semibold">{stats.verifiedRecords}</span> verified
+          <div className="mt-3 h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+              style={{
+                width: `${stats.totalRecords > 0 ? Math.min(100, Math.round((stats.verifiedRecords / stats.totalRecords) * 100)) : 0}%`,
+              }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] sm:text-xs text-slate-500 truncate flex items-center justify-between gap-1">
+            <span>
+              <span className="tabular-nums font-semibold text-emerald-700">
+                {stats.verifiedRecords}
+              </span>{' '}
+              verified
+            </span>
+            <span className="font-mono-tabular text-[10.5px] text-slate-400">
+              {stats.totalRecords > 0
+                ? `${Math.round((stats.verifiedRecords / stats.totalRecords) * 100)}%`
+                : '0%'}
+            </span>
           </p>
         </button>
 
@@ -293,20 +330,42 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           type="button"
           data-testid="home-kpi-needs-review"
           onClick={() => (onOpenNeedsReview ? onOpenNeedsReview() : onNavigate('records'))}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-amber-300 hover:bg-amber-50/20 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 p-4 sm:p-5 transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-slate-600 truncate">Needs Review</p>
-            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-              <AlertTriangle className="w-4 h-4" />
-            </span>
+            <p className="text-xs font-semibold text-slate-500 truncate group-hover:text-slate-800 transition-colors">
+              Needs Review
+            </p>
+            <AlertTriangle className="w-4 h-4 text-slate-400 group-hover:text-amber-600 shrink-0 transition-colors" />
           </div>
-          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none tracking-tight">
             {stats.pendingRecords + stats.flaggedRecords}
           </p>
-          <p className="mt-1.5 text-[11px] sm:text-xs text-amber-700 font-medium truncate">
-            <span className="tabular-nums font-semibold">{stats.duplicateGroups}</span> duplicate
-            {stats.duplicateGroups === 1 ? '' : 's'}
+          <div className="mt-3 h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-amber-500 transition-all duration-300"
+              style={{
+                width: `${
+                  stats.totalRecords > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          ((stats.pendingRecords + stats.flaggedRecords) / stats.totalRecords) * 100
+                        )
+                      )
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] sm:text-xs text-slate-500 truncate flex items-center justify-between gap-1">
+            <span>
+              <span className="tabular-nums font-semibold text-amber-700">
+                {stats.duplicateGroups}
+              </span>{' '}
+              duplicate{stats.duplicateGroups === 1 ? '' : 's'}
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-amber-600 shrink-0 transition-colors" />
           </p>
         </button>
 
@@ -314,51 +373,69 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
           type="button"
           data-testid="home-kpi-directory"
           onClick={onOpenContactsTool}
-          className="text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/40 p-3.5 sm:p-5 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group text-left rounded-2xl bg-white border border-slate-200/90 hover:border-slate-300 p-4 sm:p-5 transition-colors active:scale-[0.99]"
         >
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-slate-600 truncate">Directory</p>
-            <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
-              <Users className="w-4 h-4" />
-            </span>
+            <p className="text-xs font-semibold text-slate-500 truncate group-hover:text-slate-800 transition-colors">
+              Directory
+            </p>
+            <Users className="w-4 h-4 text-slate-400 group-hover:text-slate-900 shrink-0 transition-colors" />
           </div>
-          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none">
+          <p className="mt-2.5 fluid-kpi-value font-bold text-slate-900 font-mono-tabular leading-none tracking-tight">
             {stats.totalContacts}
           </p>
-          <p className="mt-1.5 text-[11px] sm:text-xs text-slate-500 truncate">
-            <span className="tabular-nums font-semibold text-slate-700">{stats.pinnedNotes}</span> pinned notes
+          <div className="mt-3 h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--brand-primary)] transition-all duration-300"
+              style={{
+                width: `${stats.totalContacts > 0 ? 100 : 0}%`,
+                opacity: stats.totalContacts > 0 ? 0.35 : 0,
+              }}
+            />
+          </div>
+          <p className="mt-2 text-[11px] sm:text-xs text-slate-500 truncate flex items-center justify-between gap-1">
+            <span>
+              <span className="tabular-nums font-semibold text-slate-700">{stats.pinnedNotes}</span>{' '}
+              pinned notes
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
           </p>
         </button>
       </section>
 
-      {/* Quick Action Shortcuts (Symmetrical 2x2 mobile, 4-up desktop) */}
-      <section aria-label="Quick tools" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+      {/* Unified Hairline-Divided Quick Tools Command Rail */}
+      <section
+        aria-label="Quick tools"
+        className="rounded-2xl bg-white border border-slate-200/90 overflow-hidden grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-100"
+      >
         <button
           type="button"
           onClick={onOpenQrScannerTool}
-          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-[var(--brand-primary)] text-left flex items-center gap-3 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group min-h-[68px] px-4 py-3.5 hover:bg-[var(--brand-soft-bg)]/45 text-left flex items-center gap-3 transition-colors"
         >
-          <div className="w-10 h-10 rounded-xl bg-[var(--brand-soft-bg)] group-hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
-            <QrCode className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-[var(--brand-soft-bg)] group-hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+            <QrCode className="w-[18px] h-[18px]" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">QR Scanner</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">QR Scanner</p>
             <p className="text-[11px] text-slate-500 truncate">Verify badge pass</p>
           </div>
+          <ArrowUpRight className="hidden sm:block w-3.5 h-3.5 text-slate-300 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
         </button>
 
         <button
           type="button"
           onClick={onOpenCertificatesTool}
-          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-400 text-left flex items-center gap-2.5 sm:gap-3 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group min-h-[68px] px-4 py-3.5 hover:bg-[var(--brand-soft-bg)]/45 text-left flex items-center gap-3 transition-colors"
         >
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 group-hover:bg-emerald-600 text-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
-            <Award className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 group-hover:bg-emerald-600 text-emerald-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+            <Award className="w-[18px] h-[18px]" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">Certificates</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">Certificates</p>
             <p className="text-[11px] text-slate-500 truncate">Design &amp; export</p>
           </div>
+          <ArrowUpRight className="hidden sm:block w-3.5 h-3.5 text-slate-300 group-hover:text-emerald-600 shrink-0 transition-colors" />
         </button>
 
         <button
@@ -370,29 +447,31 @@ const HomeViewInner: React.FC<HomeViewProps> = ({
             if (targetId) onOpenExport(targetId);
           }}
           disabled={forms.length === 0}
-          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-amber-400 disabled:opacity-50 text-left flex items-center gap-3 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group min-h-[68px] px-4 py-3.5 hover:bg-[var(--brand-soft-bg)]/45 disabled:opacity-45 text-left flex items-center gap-3 transition-colors"
         >
-          <div className="w-10 h-10 rounded-xl bg-amber-50 group-hover:bg-amber-600 text-amber-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
-            <Download className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-amber-50 group-hover:bg-amber-600 text-amber-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+            <Download className="w-[18px] h-[18px]" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">Official PDF</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">Official PDF</p>
             <p className="text-[11px] text-slate-500 truncate">Reports &amp; Excel</p>
           </div>
+          <ArrowUpRight className="hidden sm:block w-3.5 h-3.5 text-slate-300 group-hover:text-amber-600 shrink-0 transition-colors" />
         </button>
 
         <button
           type="button"
           onClick={onOpenContactsTool}
-          className="group min-h-[64px] p-3 sm:p-4 rounded-2xl bg-white border border-slate-200/90 hover:border-slate-400 text-left flex items-center gap-3 shadow-2xs transition-colors active:scale-[0.99]"
+          className="group min-h-[68px] px-4 py-3.5 hover:bg-[var(--brand-soft-bg)]/45 text-left flex items-center gap-3 transition-colors"
         >
-          <div className="w-10 h-10 rounded-xl bg-slate-100 group-hover:bg-slate-900 text-slate-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
-            <Users className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-[var(--brand-soft-bg)] group-hover:bg-[var(--brand-primary)] text-[var(--brand-text-on-soft)] group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+            <Users className="w-[18px] h-[18px]" />
           </div>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">CR Dispatch</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs sm:text-[13px] font-bold text-slate-900 truncate">CR Dispatch</p>
             <p className="text-[11px] text-slate-500 truncate">WhatsApp &amp; Email</p>
           </div>
+          <ArrowUpRight className="hidden sm:block w-3.5 h-3.5 text-slate-300 group-hover:text-[var(--brand-primary)] shrink-0 transition-colors" />
         </button>
       </section>
 

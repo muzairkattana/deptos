@@ -546,7 +546,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
       {/* Departmental Form Studio */}
       <section
         data-testid="form-studio-banner"
-        className="rounded-[22px] sm:rounded-[24px] bg-luminous-banner border border-sky-200/80 p-4 sm:p-6 text-slate-900 shadow-2xs"
+        className="rounded-[22px] sm:rounded-[24px] bg-luminous-banner border border-slate-200/90 p-5 sm:p-6 text-slate-900 shadow-[0_12px_32px_-24px_rgba(15,23,42,0.2)]"
       >
         <div className="flex flex-col gap-4">
           <div className="min-w-0 max-w-3xl">
@@ -578,7 +578,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
               data-testid="create-seminar-cert-form-btn"
               disabled={readOnly}
               onClick={handleCreateSeminarCertForm}
-              className="col-span-2 sm:col-span-1 min-h-[42px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="col-span-2 sm:col-span-1 min-h-[42px] px-4 py-2 rounded-xl bg-[var(--brand-soft-bg)] hover:bg-[var(--brand-primary)] border border-[var(--brand-border)] text-[var(--brand-text-on-soft)] hover:text-white text-xs font-semibold shadow-2xs disabled:opacity-40 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Award className="w-4 h-4 shrink-0" />
               Walk-In Cert Form
@@ -1138,7 +1138,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                     type="button"
                     data-testid="open-projector-qr-btn"
                     onClick={() => setProjectorOpen(true)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[var(--brand-primary)] hover:bg-[var(--brand-primary-hover)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                   >
                     <Maximize2 className="w-3.5 h-3.5 shrink-0" />
                     Projector QR Mode
@@ -1831,7 +1831,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                           onClick={() => updatePaymentConfig({ enabled: false })}
                           className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                             !payCfg.enabled
-                              ? 'bg-slate-900 text-white shadow-2xs'
+                              ? 'bg-[var(--brand-primary)] text-white shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
@@ -2013,7 +2013,6 @@ export const FormsView: React.FC<FormsViewProps> = ({
                   };
 
                   const handleAddOptionBlank = () => {
-                    if (currentOptions.length >= 40) return;
                     const nextOpts = [...currentOptions, `Option ${currentOptions.length + 1}`];
                     handleUpdateField(field.id, { options: nextOpts });
                   };
@@ -2183,7 +2182,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
                               </span>
                               <button
                                 type="button"
-                                disabled={readOnly || currentOptions.length >= 40}
+                                disabled={readOnly}
                                 onClick={handleAddOptionBlank}
                                 aria-label={`Increase options for ${field.label}`}
                                 title="Add option blank"
@@ -2236,7 +2235,7 @@ export const FormsView: React.FC<FormsViewProps> = ({
 
                           <button
                             type="button"
-                            disabled={readOnly || currentOptions.length >= 40}
+                            disabled={readOnly}
                             onClick={handleAddOptionBlank}
                             data-testid={`add-option-btn-${index}`}
                             className="w-full sm:w-auto min-h-[38px] px-3.5 rounded-xl border border-dashed border-[var(--brand-border)] bg-[var(--brand-soft-bg)]/60 hover:bg-[var(--brand-soft-bg)] text-[var(--brand-text-on-soft)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
